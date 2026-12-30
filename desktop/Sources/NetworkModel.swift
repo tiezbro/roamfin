@@ -1,0 +1,301 @@
+import Foundation
+import Darwin
+import CryptoKit
+
+enum NetMode: String, Codable, CaseIterable, Identifiable {
+    case auto, direct, split, full
+    var id: Self { self }
+    var title: String { switch self {
+    case .auto: "自动切换"; case .direct: "本地直连"; case .split: "智能分流"; case .full: "办公室出口"
+    }}
+    var symbol: String { switch self {
+    case .auto: "arrow.triangle.2.circlepath"; case .direct: "wifi"; case .split: "arrow.triangle.branch"; case .full: "building.2.fill"
+    }}
+    var detail: String { switch self {
+    case .auto: "在办公室使用当前网络，离开后自动启用智能分流。"
+    case .direct: "互联网使用当前网络，仍可通过 Tailscale 访问已授权的设备。"
+    case .split: "异地时国内 IPv4 走当地网关，其他公网流量交给办公室。在办公室使用本地网关。"
+    case .full: "将公网流量全部送到办公室，包括国内网站。"
+    }}
+}
+
+struct Profile: Codable, Equatable {
+    var mode: NetMode = .auto
+    var officeGateway = "192.168.50.2"
+    var officeMAC = "02:00:00:00:50:01"
+    var officeCIDR = "192.168.50.0/24"
+    var exitIP = "100.101.102.1"
+    var exitID = "nExampleGateway"
+    var autoSync = true
+    var syncHours = 6
+    var fallback = true
+    var failures = 3
+    var retrySeconds = 90
+    var lanEnabled = true
+    var viaOffice: [String] = []
+}
+
+struct Node: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var ip: String
+    var online: Bool
+    var isExit: Bool
+    var offers: [String]
+    var path: String
+}
+struct Reading {
+    var tailnet=Tailnet()
+    var localLink=LocalLink()
+    var link = "等待网络"
+    var device = "—"
+    var gateway = "—"
+    var mac = ""
+    var here = "—"
+    var tsIP = "—"
+    var running = false
+    var online = false
+    var worker = false
+    var userEnabled = false
+    var version = "loading"
+    var paused = false
+    var branch = "—"
+    var subnet = "—"
+    var internet = "—"
+    var exit = ""
+    var exitName = ""
+    var stateLine = ""
+    var total = 0
+    var managed = 0
+    var listDate: Date?
+    var rules: [String] = []
+    var nodes: [Node] = []
+    var dns = "—"
+    var stamp: Date?
+    var report = ""
+    var testTime: Date?
+    var testing = false
+    var configProblem = false
+    var split: Bool { !exit.isEmpty && managed > 0 && branch == device && internet.hasPrefix("utun") }
+    var isOffice: Bool { link == "办公室" }
+    // A configured gateway can be online without carrying this Mac's traffic.
+    func exitPeer(_ profile:Profile) -> TailDevice? {
+        guard tailnet.exitState == .inactive else{return tailnet.exit}
+        let candidates=tailnet.devices.filter{!$0.isLocal && $0.exitCapable}
+        return candidates.first{$0.id==profile.exitID && $0.ipv4==profile.exitIP} ?? candidates.first
+    }
+    var usingExit:Bool {
+        tailnet.exitState == .active && internet.hasPrefix("utun") && internet == tailnet.tunnel
+    }
+    var exitDisplay:String {
+        switch tailnet.exitState {
+        case .inactive:return "未启用"
+        case .active:return usingExit ? "使用中":"已选择"
+        case .selected:return "已选择"
+        case .unreachable:return "节点离线"
+        case .disconnected:return "未连接"
+        case .unknown:return tailnet.state == .checking || tailnet.state == .starting ? "读取中":"状态未知"
+        }
+    }
+    var displayWarnings:Int {
+        // The subnet section already reports this exact notice during office direct access.
+        let expected=isOffice && tailnet.exitState == .inactive && internet==device && device != "—" && tailnet.declinedRouteNotice
+        return max(0,tailnet.warnings - (expected ? 1:0))
+    }
+    var isCurrent: Bool { version == "current" }
+    var generationLabel: String {
+        switch version { case "readonly": "未绑定"; case "current": "图形版"; case "legacy": "原有服务"; case "missing": "未安装"; case "loading": "正在读取"; default: "版本未知" }
+    }
+    var headline: String {
+        guard stamp != nil else { return "正在读取网络" }
+        if device == "—" {return "等待网络连接"}
+        if !exit.isEmpty {
+            if !internet.hasPrefix("utun") {return "正在切换出口"}
+            return split ? "智能分流" : "正在使用出口节点"
+        }
+        if isOffice && internet==device {return "办公室直连"}
+        if internet==device {return "本地直连"}
+        return "其他网络路径"
+    }
+    var autoStatus: String {
+        if stamp == nil { return "正在读取" }
+        if version=="readonly" { return "只读模式" }
+        if testing { return "验收中" }
+        if paused { return "自动切换已暂停" }
+        if !running { return "用户服务未运行" }
+        if !online { return "Tailscale 未连接" }
+        return "已连接"
+    }
+    var good: Bool { running && online && !paused && !testing && device != "—" }
+}
+
+struct Notice: LocalizedError {
+    let text: String
+    init(_ s: String) { text = s }
+    var errorDescription: String? { text }
+}
+
+enum Local {
+    static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/roamfin/auto",isDirectory:true)
+    static let ts = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    static let fm = FileManager.default
+    static func path(_ s:String)->URL { dir.appendingPathComponent(s) }
+    static func resource(_ s:String) -> URL { (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent(s) }
+    static var agent: String { resource("agent-v2").path }
+    static func info(_ file:URL)->Date? { try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+    static func exists(_ file:URL) -> Bool { fm.fileExists(atPath:file.path) }
+
+    static func call(_ file:String, _ args:[String], stdin:Data?=nil, timeout:Double=5) throws -> (Int32,String) {
+        let p=Process(), output=Pipe(), inp=Pipe()
+        p.environment=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LC_ALL":"C","HOME":NSHomeDirectory(),"TAILSCALE_BE_CLI":"1"]
+        p.executableURL=URL(fileURLWithPath:file);p.arguments=args
+        p.standardOutput=output
+        p.standardError = file==agent ? output : FileHandle.nullDevice
+        p.standardInput = stdin == nil ? FileHandle.nullDevice : inp
+        try p.run()
+        let timer=DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline:.now()+timeout,execute:timer)
+        defer{timer.cancel()}
+        if let stdin {
+            DispatchQueue.global().async {
+                try? inp.fileHandleForWriting.write(contentsOf:stdin)
+                try? inp.fileHandleForWriting.close()
+            }
+        }
+        let bytes=output.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus,String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines))
+    }
+    static func output(_ exe:String,_ args:[String]) -> String {
+        guard let (code,s)=try? call(exe,args),code==0 else {return ""}
+        return s
+    }
+    static func lastLines(_ url:URL,limit:UInt64=96*1024) -> String {
+        guard let h=try? FileHandle(forReadingFrom:url) else{return ""}
+        defer{try? h.close()}
+        guard let end=try? h.seekToEnd() else{return ""}
+        try? h.seek(toOffset:end>limit ? end-limit : 0)
+        return String(decoding:(try? h.read(upToCount:Int(limit))) ?? Data(),as:UTF8.self)
+    }
+    static func job(_ service:String)->Bool {
+        output("/bin/launchctl",["print",service]).split(separator:"\n").contains{ $0.trimmingCharacters(in:.whitespaces)=="state = running" }
+    }
+    static func field(_ text:String, _ key:String) ->String? {
+        for line in text.components(separatedBy:.newlines) {
+            let fields=line.split(whereSeparator:\.isWhitespace)
+            if fields.count>=2 && fields.first==Substring(key) {return String(fields.last!)}
+        }
+        return nil
+    }
+    static func iface(_ ip:String)->String { field(output("/sbin/route",["-n","get",ip]),"interface:") ?? "—" }
+    static func canonical(_ mac:String)->String {
+        let words=mac.split(separator:":",omittingEmptySubsequences:false)
+        guard words.count==6 && words.allSatisfy({(1...2).contains($0.count) && $0.allSatisfy{ $0.isASCII && $0.isHexDigit }}) else{return ""}
+        let octets=words.compactMap{UInt8($0,radix:16)}
+        return octets.count==6 ? octets.map{String(format:"%02x",$0)}.joined(separator:":") : ""
+    }
+    static func inspect(_ settings:Profile) -> Reading {
+        var r=Reading()
+        let bound=ServiceController.canManage
+        r.version=bound ? ServiceController.generation() : "readonly"
+        r.userEnabled=bound && ServiceController.enabled()
+        r.running=job("gui/\(getuid())/io.github.tiezbro.roamfin.agent")
+        r.worker=job("system/io.github.tiezbro.roamfin.routes")
+        r.paused=exists(path("pause"))
+        r.testing=info(path("testing")).map{ Date().timeIntervalSince($0)<90 } ?? false
+        r.stateLine=lastLines(path("status")).trimmingCharacters(in:.whitespacesAndNewlines).split(separator:" ",maxSplits:1).last.map(String.init) ?? ""
+        let table=output("/usr/sbin/netstat",["-rn","-f","inet"])
+        for line in table.split(separator:"\n") {
+            let fields=line.split(whereSeparator:\.isWhitespace)
+            guard fields.count>=4 else{continue}
+            if fields[0]=="default" && fields[3].hasPrefix("en") && fields[2].contains("U") && r.device=="—" {
+                r.gateway=String(fields[1]); r.device=String(fields[3])
+            }
+            if fields[2].contains("1") && fields[2].contains("2") && fields[1]==Substring(r.gateway) {r.managed+=1}
+        }
+        if r.device != "—" {
+            let result=output("/usr/sbin/arp",["-n",r.gateway])
+            for line in result.split(separator:"\n") {
+                let f=line.split(whereSeparator:\.isWhitespace)
+                if f.count>=6 && f[2]=="at" && f[5]==Substring(r.device){r.mac=canonical(String(f[3]));break}
+            }
+            let ip=output("/usr/sbin/ipconfig",["getifaddr",r.device])
+            r.here=ip.isEmpty ? "—" : ip
+            if !bound {r.link="未绑定办公室"}
+            else if settings.officeGateway==r.gateway && r.mac.isEmpty {r.link="识别中"}
+            else { r.link = settings.officeGateway==r.gateway && canonical(settings.officeMAC)==r.mac ? "办公室":"外部网络" }
+        }
+        r.internet=iface("default")
+        r.branch=iface("180.101.49.44")
+        let first=settings.officeCIDR.split(separator:"/").first.map(String.init) ?? ""
+        if bound && !first.isEmpty {r.subnet=iface(first)}
+        let dns=output("/usr/sbin/scutil",["--dns"])
+        r.dns=field(dns,"nameserver[0]") ?? "—"
+        r.listDate=info(path("cn4.txt"))
+        r.rules=lastLines(path("cn4.txt"),limit:400000).split(separator:"\n").map(String.init)
+        r.total=r.rules.count
+        let file=path("install-verify.log")
+        r.testTime=info(file)
+        if let ln=lastLines(file).split(separator:"\n").last {
+            r.report=ln.hasSuffix("acceptance PASS") ? "通过":(ln.hasSuffix("acceptance FAIL") ? "未通过":"未完成")
+        }
+        r.localLink=LocalLink.read(device:r.device,resolvers:dns)
+        r.tailnet = tailnetSnapshot(routes:table)
+        r.online=r.tailnet.state == .running
+        if let ip=r.tailnet.local?.ip, !ip.isEmpty {r.tsIP=ip}
+        if let x=r.tailnet.exit {r.exit=x.id;r.exitName=x.name}
+        else if r.tailnet.unlistedExit {r.exit="other";r.exitName="其他出口"}
+        // Only gateways belong in the office configuration picker. The Tailscale
+        // page uses the full list, including ordinary peers such as Example VM.
+        for p in r.tailnet.devices where !p.isLocal && !p.ipv4.isEmpty && (p.exitCapable || p.id==settings.exitID) {
+            r.nodes.append(Node(id:p.id,name:p.name,ip:p.ipv4,online:p.online,isExit:p.exitCapable,offers:p.allowed,path:p.path))
+        }
+        r.stamp=Date()
+        return r
+    }
+    static func tailnetSnapshot(routes:String) -> Tailnet {
+        let app=URL(fileURLWithPath:ts)
+        guard fm.isExecutableFile(atPath:app.path) else{return Tailnet(state:.missing)}
+        let nc=output("/usr/sbin/scutil",["--nc","status","Tailscale"])
+        guard nc.hasPrefix("Connected") else {
+            return Tailnet(state:nc.hasPrefix("Connecting") ? .starting : nc.hasPrefix("Disconnected") ? .stopped : .unavailable)
+        }
+        let data=Data(output(ts,["status","--json"]).utf8)
+        // Avoid 'debug prefs', which also contains fields we never display.
+        func preference(_ key:String)->Bool? {
+            let raw=output(ts,["get","--json",key])
+            return (try? JSONDecoder().decode([String:Bool].self,from:Data(raw.utf8)))?[key]
+        }
+        let tunnel=iface("100.100.100.100")
+        let v6=output("/usr/sbin/netstat",["-rn","-f","inet6"])
+        return Tailnet.parse(data,routes:routes+"\n"+v6,acceptRoutes:preference("accept-routes"),
+                             acceptDNS:preference("accept-dns"),via:tunnel)
+    }
+    static func validated(_ profile:Profile) throws -> Profile {
+        let raw=try JSONEncoder().encode(profile)
+        let (code,result)=try call(agent,["validate"],stdin:raw)
+        guard code==0 else{throw Notice(String(result.prefix(180)))}
+        return try JSONDecoder().decode(Profile.self,from:Data(result.utf8))
+    }
+    static func write(_ content:Data,to file:URL) throws {
+        guard ServiceController.canManage else{throw Notice("当前为只读版本。")}
+        let parent=file.deletingLastPathComponent()
+        try fm.createDirectory(at:parent,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let temp=parent.appendingPathComponent(".msn-\(UUID().uuidString)")
+        guard fm.createFile(atPath:temp.path,contents:content,attributes:[.posixPermissions:0o600]) else {throw Notice("无法创建配置文件。")}
+        defer{try? fm.removeItem(at:temp)}
+        guard Darwin.rename(temp.path,file.path)==0 else{throw Notice("无法保存更改，原有文件已保留。")}
+    }
+    static func save(_ settings:Profile,expected:Profile) throws {
+        let file=path("settings.json")
+        let value=try validated(settings)
+        if exists(file){
+            let data=try Data(contentsOf:file)
+            guard let actual=try? JSONDecoder().decode(Profile.self,from:data),actual==expected else {throw Notice("设置在其他位置发生了变化，请刷新后重新编辑。")}
+            try write(data,to:dir.appendingPathComponent("settings-backups/\(Int(Date().timeIntervalSince1970))-\(UUID()).json"))
+        }else if expected != Profile(){throw Notice("配置已移除，请刷新后重试。")}
+        let encoder=JSONEncoder()
+        encoder.outputFormatting=[.prettyPrinted,.sortedKeys]
+        try write(encoder.encode(value),to:file)
+    }
+}

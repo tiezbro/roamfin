@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Roamfin</string>
+<key>CFBundleDisplayName</key><string>Roamfin</string>
+<key>CFBundleIdentifier</key><string>io.github.tiezbro.roamfin</string>
+<key>CFBundleExecutable</key><string>Roamfin</string>
+<key>CFBundleIconFile</key><string>Icon</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSLocalNetworkUsageDescription</key><string>按你的选择检测办公室内网服务的连通性，并从办公室旁路由读取国内地址库。</string>
+<key>NSHumanReadableCopyright</key><string>Roamfin · 源代码预览版</string>
+</dict></plist>

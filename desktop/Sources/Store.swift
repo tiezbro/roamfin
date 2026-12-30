@@ -1,0 +1,258 @@
+import SwiftUI
+import AppKit
+import ServiceManagement
+import UniformTypeIdentifiers
+
+enum Page:String,CaseIterable,Identifiable {
+    case overview="概览", mode="网络模式", office="办公室网络", rules="分流规则", lan="内网访问", tests="网络诊断", logs="运行日志",settings="设置", tailscale="Tailscale"
+    var id:Self{self}
+    var icon:String {switch self {
+    case .overview:"square.grid.2x2"
+    case .mode:"arrow.triangle.branch"
+    case .office:"building.2"
+    case .rules:"slider.horizontal.3"
+    case .lan:"server.rack"
+    case .tests:"waveform.path.ecg"
+    case .logs:"list.bullet.rectangle"
+    case .tailscale:"circle.grid.3x3"
+    case .settings:"gearshape"}}
+}
+struct Resource:Identifiable,Codable,Equatable {
+    var id=UUID()
+    var label:String
+    var url:String
+    var icon:String="globe"
+    static let initial: [Resource] = []
+    var address:URL? {
+        guard let u=URL(string:url), let h=u.host, !h.isEmpty, !h.hasPrefix("-"), !url.hasSuffix(":"), !url.contains("://:"), ["http","https"].contains(u.scheme?.lowercased() ?? ""),u.user==nil,u.password==nil,u.query==nil,u.fragment==nil,(1...65535).contains(u.port ?? 80) else{return nil}
+        return u
+    }
+}
+struct Outcome:Identifiable {
+    var id:String
+    var value:String
+    var good:Bool
+}
+enum Probe {
+    static func test(_ entry:Resource) -> Outcome {
+        guard let address=entry.address, let host=address.host, !host.hasPrefix("-") else {return Outcome(id:entry.label,value:"地址无效",good:false)}
+        let port=address.port ?? (address.scheme=="https" ? 443:80)
+        // Only an explicit TCP reachability check, no application data sent.
+        let t=Date()
+        let ok=(try? Local.call("/usr/bin/nc",["-z","-G","3","-w","3",host,String(port)]).0)==0
+        return Outcome(id:entry.label,value:ok ? "可连接 · \(max(1,Int(Date().timeIntervalSince(t)*1000))) ms":"未连通",good:ok)
+    }
+    static func check(_ key:String,_ profile:Profile) -> Outcome {
+        var ok=false, value="未连通"
+        switch key {
+        case "网关连接":
+            guard ServiceController.canManage else{return Outcome(id:key,value:"未绑定网关",good:false)}
+            let raw=(try? Local.call(Local.ts,["ping","--c=2","--timeout=2s",profile.exitIP],timeout:7).1) ?? ""
+            let ping=TailPing.read(raw)
+            ok=ping.ms != nil;value=ping.summary
+        case "DNS 解析":
+            let out=Local.output(Local.ts,["dns","query","--json","www.baidu.com","A"])
+            if let d=try? JSONSerialization.jsonObject(with:Data(out.utf8)) as? [String:Any],
+               let a=d["Answers"] as? [[String:Any]],!a.isEmpty {
+                ok=true;value="成功 · \(a.count) 条记录"
+            }else{value="没有返回记录"}
+        default:
+            let url=key=="百度" ? "https://www.baidu.com/" : key=="Google" ? "https://www.google.com/generate_204":"https://chatgpt.com/"
+            if let (_,s)=try? Local.call("/usr/bin/curl",["-q","--noproxy","*","-4","-s","-o","/dev/null","-w","%{http_code} %{remote_ip} %{time_total}","--max-time","9","--connect-timeout","6",url],timeout:11) {
+                let f=s.split(separator:" ")
+                if f.count==3 && f[0] != "000" {
+                    ok=["200","204","301","302","307","308"].contains(f[0])
+                    let iface=Local.iface(String(f[1]))
+                    value="HTTP \(f[0]) · \(iface) · "+String(format:"%.2f s",Double(f[2]) ?? 0)
+                }else{value="连接超时或失败"}
+            }
+        }
+        return Outcome(id:key,value:value,good:ok)
+    }
+    static let keys=(ServiceController.canManage ? ["网关连接"]:[]) + ["DNS 解析","百度","Google","ChatGPT"]
+}
+
+struct Request:Identifiable {
+    var id=UUID()
+    let title:String
+    let message:String
+    var action:String="确认"
+    var destructive=false
+    let body:()->Void
+}
+struct Feedback:Identifiable {
+    var id=UUID()
+    var title:String
+    var text:String
+}
+enum Sheet:Identifiable {
+    case network, rules, recovery, entry(Resource), ruleList
+    var id:String {switch self{case .network:"net";case .rules:"rules";case .recovery:"recovery";case .entry(let item):item.id.uuidString;case .ruleList:"rulelist"}}
+}
+
+@MainActor final class Store:ObservableObject {
+    @Published var page:Page? = .overview
+    @Published var last=Reading()
+    @Published var settings=Profile()
+    @Published var loading=false
+    @Published var busy=false
+    @Published var next:Request?
+    @Published var feedback:Feedback?
+    @Published var sheet:Sheet?
+    @Published var lan:[Resource]=Resource.initial
+    @Published var results=[String:Outcome]()
+    @Published var diagnosing=false
+    @Published var lanResults=[UUID:Outcome]()
+    @Published var scanning=false
+    @Published var lastTest:Date?
+    @Published var uiLogin=false
+    @Published var events=[String]()
+    @Published var logType=0
+    var preview=false
+    var readOnly:Bool { !preview && !ServiceController.canManage }
+    var selectedNode:Node? {readOnly ? nil : last.nodes.first{$0.id==settings.exitID && $0.ip==settings.exitIP}}
+    var suspended:Bool {last.paused || !last.running}
+    init(){
+        #if RENDER
+        preview=true
+        #else
+        if let data=UserDefaults.standard.data(forKey:"bookmarks"),let items=try? JSONDecoder().decode([Resource].self,from:data){lan=items}
+        #endif
+    }
+    func refresh(){
+        guard !loading && !preview else{return}
+        loading=true
+        uiLogin=SMAppService.mainApp.status == .enabled
+        Task {
+            let (profile,reading,logs)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[String]) in
+                let conf=Local.path("settings.json")
+                var cfg=Profile(), bad=false
+                if ServiceController.canManage && Local.exists(conf){
+                    if let data=try? Data(contentsOf:conf),let p=try? JSONDecoder().decode(Profile.self,from:data){cfg=p}else{bad=true}
+                }
+                var r=Local.inspect(cfg)
+                r.configProblem=bad
+                let texts=[Local.path("agent.log"), URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log")]
+                let lines=texts.flatMap { Local.lastLines($0).split(separator:"\n").map(String.init) }
+                return (cfg,r,Array(lines.sorted(by:>).prefix(500)))
+            }.value
+            last=reading;settings=profile;events=logs;loading=false
+        }
+    }
+    func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){
+        guard !busy && !preview && !readOnly else{return}
+        busy=true
+        Task {
+            do {
+                try await Task.detached(priority:.userInitiated){try task()}.value
+                feedback=Feedback(title:success,text:"状态将随后台下次检查更新。")
+            }catch{feedback=Feedback(title:"操作未完成",text:error.localizedDescription)}
+            busy=false;refresh()
+        }
+    }
+    func fail(_ s:String){feedback=Feedback(title:"请检查设置",text:s)}
+    func confirm(_ title:String,_ message:String,action:String="确认",danger:Bool=false,_ work:@escaping ()->Void){
+        guard !preview else{return}
+        next=Request(title:title,message:message,action:action,destructive:danger,body:work)
+    }
+    var readyToManage:Bool {!readOnly && last.isOffice && last.exit.isEmpty && !last.testing}
+    func install(){
+        guard readyToManage else{return fail("请连接办公室网络、取消出口并等候验收结束。")}
+        confirm("启用图形版管理？","将备份并替换这台 Mac 上的用户代理，保留现有配置并让它生效。登录服务会短暂重启，管理员路由服务和旁路由保持不变。",action:"备份并启用"){
+            self.execute("已启用图形版管理"){try ServiceController.install()}
+        }
+    }
+    func save(_ p:Profile){
+        guard !preview && !readOnly else{return}
+        guard !last.configProblem else{return fail("原有设置无法读取，为保护配置已停止写入。")}
+        let prior=settings
+        guard p != prior else{sheet=nil;return}
+        Task{
+            do {
+                let checked=try await Task.detached{try Local.validated(p)}.value
+                sheet=nil
+                let change=checked.mode != prior.mode ? "切换到「\(checked.mode.title)」？":"应用网络设置？"
+                let extra=checked.mode == .full ? "国内访问也将经过办公室。":""
+                confirm(change,"涉及网络路径的更改可能短暂中断连接。"+extra+"使用子网时，Tailscale 会接收已批准的路由。",action:"保存并应用"){
+                    self.execute("设置已保存"){
+                        guard ServiceController.generation()=="current" else {throw Notice("请先在设置中启用图形版管理。")}
+                        try Local.save(checked,expected:prior)
+                    }
+                }
+            }catch{fail(error.localizedDescription)}
+        }
+    }
+    func mode(_ m:NetMode){
+        if !last.isCurrent {return install()}
+        if m==settings.mode && !last.paused{return}
+        if last.paused{return pause()}
+        if m == .split && last.isOffice {return fail("办公室网关已经负责分流。智能分流会在外部网络启用。")}
+        if m == .split && !last.worker {return fail("请先在设置中安装路由组件。")}
+        var draft=settings;draft.mode=m;save(draft)
+    }
+    func pause(){
+        guard !readOnly else{return}
+        let was=last.paused
+        confirm(was ? "恢复网络管理？":"暂停网络管理？",was ? "将按已保存的模式重新检查网络。":"会清理应用管理的国内路由，并释放应用自动选择的出口。Tailscale 私网保留。",action:was ? "恢复":"暂停"){
+            self.execute(was ? "已请求恢复":"已请求暂停"){
+                guard ["legacy","current"].contains(ServiceController.generation()) else{throw Notice("未检测到受支持的服务。")}
+                let file=Local.path("pause")
+                if was{if Local.exists(file){try Local.fm.removeItem(at:file)}}
+                else{try Local.write(Data(),to:file)}
+            }
+        }
+    }
+    func sync(){
+        guard !readOnly else{return}
+        guard last.isOffice else{return fail("只在办公室网络下从旁路由同步。")}
+        let v=last.version
+        confirm("同步国内地址库？","使用现有的 SSH 身份读取办公室 OpenClash 规则，并在校验通过后更新本机副本。",action:"立即同步"){
+            self.execute("同步完成"){
+                guard ["current","legacy"].contains(v),ServiceController.generation()==v else{throw Notice("用户服务版本已发生变化。")}
+                let (rc,_)=try Local.call(Local.path("roamfin").path,["sync"],timeout:18)
+                if rc != 0{throw Notice("同步失败。请检查办公室连接、SSH 身份和地址库格式。")}
+            }
+        }
+    }
+    func runDiagnostics(){
+        guard !diagnosing && !preview else{return}
+        diagnosing=true;results.removeAll()
+        let p=settings
+        Task {
+            await withTaskGroup(of:Outcome.self) { g in
+                for key in Probe.keys {g.addTask{Probe.check(key,p)}}
+                for await o in g {results[o.id]=o}
+            }
+            diagnosing=false;lastTest=Date();refresh()
+        }
+    }
+    func scan(_ items:[Resource]){
+        guard !scanning && !preview else{return}
+        scanning=true
+        let group=Array(items.prefix(24))
+        for r in group{lanResults[r.id]=nil}
+        Task {
+            await withTaskGroup(of:(UUID,Outcome).self){q in
+                for r in group{q.addTask{(r.id,Probe.test(r))}}
+                for await (id,o) in q{lanResults[id]=o}
+            };scanning=false
+        }
+    }
+    func commitEntries(_ entries:[Resource]){
+        guard !preview else{return}
+        if let data=try? JSONEncoder().encode(entries){UserDefaults.standard.set(data,forKey:"bookmarks");lan=entries;sheet=nil}
+    }
+    func openPackage(_ name:String){
+        guard !preview && !readOnly else{return}
+        let u=Local.resource(name+".pkg")
+        if !Local.exists(u) || !NSWorkspace.shared.open(u){fail("无法打开安装包，请重新安装完整应用。")}
+    }
+    func login(_ flag:Bool){
+        guard !preview else{return}
+        do {
+            if flag{try SMAppService.mainApp.register()}else{try SMAppService.mainApp.unregister()}
+            uiLogin=SMAppService.mainApp.status == .enabled
+            if SMAppService.mainApp.status == .requiresApproval{SMAppService.openSystemSettingsLoginItems()}
+        }catch{fail(error.localizedDescription)}
+    }
+}

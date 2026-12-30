@@ -1,0 +1,10 @@
+{
+  "user": "studio",
+  "uid": 601,
+  "officeGateway": "10.77.0.1",
+  "officeMAC": "02:00:00:00:77:01",
+  "officeCIDR": "10.77.0.0/24",
+  "macIP": "100.72.0.20",
+  "exitIP": "100.72.0.30",
+  "exitID": "nSampleDevice01"
+}

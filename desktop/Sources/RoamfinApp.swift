@@ -1,0 +1,183 @@
+import SwiftUI
+import Combine
+import AppKit
+
+struct Dashboard:View{
+    @EnvironmentObject var s:Store
+    @State private var visibility=NavigationSplitViewVisibility.all
+    @AppStorage("pollSeconds") private var seconds=20
+    @Environment(\.openWindow) var openWindow
+    func link(_ page:Page)->some View {
+        Label {Text(page.rawValue).font(.system(size:13.5,weight:s.page==page ? .medium:.regular))}
+        icon:{
+            Image(systemName:page.icon).symbolVariant(.none).symbolRenderingMode(.monochrome)
+                .font(.system(size:16,weight:.regular)).frame(width:22,height:22)
+                .foregroundStyle(.primary)
+        }
+            .tag(page).padding(.vertical,4.5)
+    }
+    var sidebar:some View{
+        VStack(alignment:.leading,spacing:0){
+            HStack(spacing:8){
+                Image(nsImage:NSApplication.shared.applicationIconImage).resizable().frame(width:41,height:41)
+                Text("Roamfin").font(.system(size:16,weight:.semibold)).lineLimit(1)
+            }.padding(.leading,13).padding(.bottom,13).padding(.top,6)
+            List(selection:$s.page){
+                link(.overview)
+                Section("网络"){
+                    link(.mode)
+                    link(.tailscale)
+                    link(.office)
+                    link(.rules)
+                    link(.lan)
+                }
+                Section("工具"){
+                    link(.tests)
+                    link(.logs)
+                }
+                Section {link(.settings)}
+            }.listStyle(.sidebar)
+            VStack(alignment:.leading,spacing:6) {
+                Divider().padding(.bottom,6)
+                HStack(spacing:8){
+                    Image(systemName:"laptopcomputer").font(.system(size:17)).foregroundStyle(.secondary)
+                    VStack(alignment:.leading,spacing:3){
+                        Text("这台 Mac").font(.system(size:12.5,weight:.medium))
+                        Text(s.last.here).font(.system(size:11.5,design:.rounded)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Circle().fill(s.last.online ? Color.green:Color.secondary).frame(width:7,height:7)
+                        .accessibilityLabel(s.last.online ? "Tailscale 已连接":"Tailscale 未连接")
+                }
+            }.padding(.horizontal,19).padding(.bottom,18)
+        }.navigationSplitViewColumnWidth(min:201,ideal:222,max:270)
+    }
+    @ViewBuilder var detail:some View{
+        switch s.page ?? .overview{
+        case .overview:Overview()
+        case .tailscale:TailnetPage()
+        case .mode:ModePage()
+        case .office:OfficePage()
+        case .rules:RulesPage()
+        case .lan:LANPage()
+        case .tests:DiagnosticsPage()
+        case .logs:LogsPage()
+        case .settings:SettingsPage()
+        }
+    }
+    var body:some View{
+        NavigationSplitView(columnVisibility:$visibility){
+            sidebar
+        }detail:{
+            detail.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .navigationTitle((s.page ?? .overview).rawValue)
+                .toolbar{
+                    ToolbarItemGroup(placement:.primaryAction){
+                        if s.preview{Text("示例数据").font(.callout).foregroundStyle(.secondary)}
+                        if s.loading || s.busy{ProgressView().controlSize(.small)}
+                        Button{ s.refresh() }label:{Image(systemName:"arrow.clockwise")}
+                            .help("刷新状态 (⌘R)").keyboardShortcut("r").disabled(s.loading || s.busy)
+                        if s.page != .tests {
+                            Button{s.page = .tests}label:{Label("网络诊断",systemImage:"waveform.path.ecg").labelStyle(.titleAndIcon)}.help("查看网络诊断")
+                        }
+                    }
+                }
+        }.navigationSplitViewStyle(.balanced)
+            .frame(minWidth:875,minHeight:646)
+            .sheet(item:$s.sheet){sheet in EditSheet(sheet,profile:s.settings).environmentObject(s)}
+            .alert(item:$s.next){q in
+                let go:Alert.Button = q.destructive ? .destructive(Text(q.action),action:q.body):.default(Text(q.action),action:q.body)
+                return Alert(title:Text(q.title),message:Text(q.message),primaryButton:go,secondaryButton:.cancel(Text("取消")))
+            }.alert(item:$s.feedback){m in Alert(title:Text(m.title),message:Text(m.text),dismissButton:.default(Text("好")))}
+            .onAppear{s.refresh()}
+    }
+}
+struct MenuPanel:View{
+    @EnvironmentObject var s:Store
+    @Environment(\.openWindow) var openWindow
+    func show(_ p:Page,then action:(()->Void)?=nil){
+        let popup=NSApp.keyWindow
+        if let popup,popup.frame.width<500{popup.orderOut(nil)}
+        s.page=p
+        openWindow(id:"main")
+        NSApp.activate(ignoringOtherApps:true)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.2){action?()}
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:38,height:38)
+                VStack(alignment:.leading,spacing:3){
+                    Text(s.last.headline).font(.headline)
+                    StatusText(s.last.autoStatus,s.last.good ? .green:.orange)
+                }
+                Spacer()
+                Button{show(.mode){s.pause()}}label:{Image(systemName:s.last.paused ? "play.fill":"pause.fill").frame(width:18,height:18)}.buttonStyle(.glass).buttonBorderShape(.circle).disabled(s.readOnly || !s.last.running).help("暂停或恢复管理")
+            }
+            Divider()
+            Label(s.selectedNode?.path ?? "节点不可见",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
+            Button{show(.tailscale)}label:{
+                HStack{
+                    Label("Tailscale",systemImage:Page.tailscale.icon)
+                    Spacer()
+                    Text(s.last.tailnet.state.rawValue).foregroundStyle(.secondary).font(.callout)
+                    Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if s.last.isCurrent{
+                ForEach(NetMode.allCases){item in
+                    Button{show(.mode){s.mode(item)}}label:{
+                        HStack{Label(item.title,systemImage:item.symbol);Spacer();if item==s.settings.mode{Image(systemName:"checkmark")}}.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!s.last.running || s.last.paused)
+                }
+            }else{Button(s.readOnly ? "设置…":"管理用户代理…"){show(.settings)}}
+            Divider()
+            HStack{Button("打开 Roamfin"){show(.overview)};Spacer();Button("退出"){NSApp.terminate(nil)}}.buttonStyle(.borderless)
+        }.padding(16).frame(width:286).onAppear{s.refresh()}
+    }
+}
+#if !RENDER
+@main struct RoamfinApp:App{
+    private static let menuIcon:NSImage = {
+        let icon=NSImage(contentsOf:Local.resource("Menu.png")) ?? NSImage(systemSymbolName:"water.waves",accessibilityDescription:"Roamfin") ?? NSImage()
+        icon.size=NSSize(width:19,height:19)
+        icon.isTemplate=true
+        return icon
+    }()
+    @StateObject private var store=Store()
+    @AppStorage("style") var style=0
+    @AppStorage("showMenu") var showMenu=true
+    @Environment(\.openWindow) private var openWindow
+    let timer=Timer.publish(every:10,on:.main,in:.common).autoconnect()
+    func theme(){
+        NSApp.appearance=style==0 ? nil:NSAppearance(named:style==1 ? .aqua:.darkAqua)
+    }
+    var body:some Scene {
+        Window("Roamfin",id:"main"){
+            Dashboard().environmentObject(store)
+                .onAppear{theme()}
+                .onChange(of:style){theme()}
+                .onReceive(timer){time in
+                    let interval=UserDefaults.standard.integer(forKey:"pollSeconds")
+                    if time.timeIntervalSince(store.last.stamp ?? .distantPast)>=Double(interval>0 ? interval:20)-0.5{store.refresh()}
+                }
+        }.defaultSize(width:991,height:745)
+        .windowToolbarStyle(.unified)
+        .commands{
+            CommandGroup(replacing:.appSettings){
+                Button("设置…"){store.page = .settings;openWindow(id:"main");NSApp.activate(ignoringOtherApps:true)}.keyboardShortcut(",")
+            }
+            CommandMenu("网络"){
+                ForEach(Array(Page.allCases.enumerated()),id:\.offset){i,p in
+                    Button(p.rawValue){store.page=p;openWindow(id:"main")}.keyboardShortcut(KeyEquivalent(Character(String(i+1))))
+                }
+            }
+        }
+        MenuBarExtra(isInserted:$showMenu){
+            MenuPanel().environmentObject(store)
+        } label:{
+            Image(nsImage:Self.menuIcon).accessibilityLabel("Roamfin")
+        }.menuBarExtraStyle(.window)
+    }
+}
+#endif
