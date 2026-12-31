@@ -226,6 +226,24 @@ struct ModelTests {
         print("PASS  Utilities: MAC rendering, route/DNS fields, bookmark serialization and URL constraints")
     }
 
+    static func checkLogCatalog() throws {
+        let records=RuntimeLogCatalog.rows([
+            .agent:"2027/01/01 07:20:00 selected exit\nplain unchanged message\n2027/01/01 07:21:00 refreshed",
+            .installation:"07:19:40 verified helper\nundated installation detail",
+            .worker:"2027-01-01 07:22:00 route ready"
+        ])
+        let all=RuntimeLogCatalog.category(records,type:0)
+        try expect(all.count==6 && all.first?.source == .worker,"all categories and newest timestamp")
+        try expect(RuntimeLogCatalog.category(records,type:2).count==2,"install category")
+        try expect(RuntimeLogCatalog.matching(all,query:" REFRESHED ").count==1,"trim/case-insensitive search")
+        try expect(RuntimeLogCatalog.matching(all,query:"路由服务").count==1,"source search")
+        try expect(RuntimeLogCatalog.matching(all,query:"missing").isEmpty,"no match")
+        try expect(all.contains(where:{$0.message=="plain unchanged message" && $0.timestamp==nil}),"untimed message retained")
+        try expect(all.first?.timestamp=="2027-01-01 07:22:00" && all.first?.message=="route ready","timestamp separation")
+        try expect(RuntimeLogCatalog.category(Array(repeating:all[0],count:700),type:0).count==500,"bounded display")
+        print("PASS Runtime logs: category merge, chronological sorting, search, timestamps and bounded output")
+    }
+
     static func main() {
         do {
             guard CommandLine.arguments.count == 2 else {
@@ -236,6 +254,7 @@ struct ModelTests {
             try checkViewState()
             try checkExitDisplay()
             try checkUtilities()
+            try checkLogCatalog()
         } catch {
             FileHandle.standardError.write(Data("FAIL  \(error)\n".utf8))
             exit(1)

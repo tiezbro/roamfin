@@ -96,65 +96,113 @@ struct DiagnosticsPage:View {
 struct LogsPage:View {
     @EnvironmentObject var s:Store
     @State private var query=""
-    @State private var raw=""
-    var lines:[String]{
-        let all=s.logType==0 ? s.events:raw.split(separator:"\n").reversed().map(String.init)
-        return all.filter{query.isEmpty || $0.localizedCaseInsensitiveContains(query)}
+    private var category:[RuntimeLogRow] {
+        RuntimeLogCatalog.category(RuntimeLogCatalog.recent(s.diagnosticLog+s.logRows),type:s.logType)
+    }
+    private var lines:[RuntimeLogRow] { RuntimeLogCatalog.matching(category,query:query) }
+    private var searching:Bool {!query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+    private var revealURL:URL {
+        switch s.logType {
+        case 1:return Local.path("agent.log")
+        case 2:return Local.path("install-verify.log")
+        case 3:return URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log")
+        default:return Local.exists(Local.dir) ? Local.dir : Local.profileDir
+        }
+    }
+    private var canReveal:Bool {!s.preview && Local.exists(revealURL)}
+    private func reveal(){
+        if s.logType==0{NSWorkspace.shared.open(revealURL)}
+        else{NSWorkspace.shared.activateFileViewerSelecting([revealURL])}
+    }
+    private var tabs:some View {
+        Picker("日志类别",selection:$s.logType){
+            Text("全部运行").tag(0);Text("自动切换").tag(1);Text("安装验收").tag(2);Text("路由服务").tag(3)
+        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:410,alignment:.leading)
+    }
+    private var exportButton:some View {
+        Button{export()}label:{Label("导出",systemImage:"square.and.arrow.up")}
+            .disabled(lines.isEmpty || s.preview)
+            .help("导出当前筛选结果到本机文件")
+    }
+    private var search:some View {
+        HStack(spacing:9){
+            Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("搜索日志",text:$query).textFieldStyle(.plain).accessibilityLabel("搜索日志")
+            if !query.isEmpty{
+                Button{query=""}label:{Image(systemName:"xmark.circle.fill")}
+                    .buttonStyle(.plain).accessibilityLabel("清除搜索").help("清除搜索")
+            }
+        }.padding(.horizontal,12).padding(.vertical,10)
+            .background(Color.pane,in:RoundedRectangle(cornerRadius:10))
+            .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.hair,lineWidth:1))
+    }
+    private var empty:some View {
+        VStack(spacing:10){
+            Image(systemName:searching && !category.isEmpty ? "magnifyingglass":"doc.text")
+                .font(.system(size:30,weight:.regular)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(s.loading && category.isEmpty ? "正在读取日志…" : searching && !category.isEmpty ? "没有匹配的日志":"暂无日志")
+                .font(.headline)
+            if s.loading && category.isEmpty {ProgressView().controlSize(.small)}
+            else {
+                Text(searching && !category.isEmpty ? "试试其他关键词，或清除当前搜索。" :
+                     s.hasGeneric && s.genericProfile?.runtimeState=="not-activated" ? "通用后台尚未激活，当前类别没有运行记录。" : "该类别暂时没有本机记录。")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                if searching && !category.isEmpty {Button("清除搜索"){query=""}}
+                else if !s.preview {Button("刷新日志"){s.refresh()}.disabled(s.loading)}
+            }
+        }.padding(24).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     var body:some View{
-        VStack(spacing:15){
-            HStack{
-                Picker("日志",selection:$s.logType){
-                    Text("全部运行").tag(0);Text("自动切换").tag(1);Text("安装验收").tag(2);Text("路由服务").tag(3)
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:390)
-                Spacer()
-                Button{export()}label:{Label("导出",systemImage:"square.and.arrow.up")}.disabled(lines.isEmpty)
+        VStack(alignment:.leading,spacing:14){
+            ViewThatFits(in:.horizontal){
+                HStack(spacing:12){tabs;Spacer(minLength:12);exportButton}
+                VStack(alignment:.leading,spacing:10){tabs;HStack{Spacer();exportButton}}
             }
-            HStack{
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索日志",text:$query).textFieldStyle(.plain)
-                if !query.isEmpty{Button{query=""}label:{Image(systemName:"xmark.circle.fill")}.buttonStyle(.plain)}
-            }.padding(9).background(Color.pane,in:RoundedRectangle(cornerRadius:10))
-            if lines.isEmpty{
-                ContentUnavailableView(query.isEmpty ? "暂无记录":"没有匹配的日志",systemImage:"doc.text.magnifyingglass")
-            }else{
-                ScrollView{
-                    LazyVStack(alignment:.leading,spacing:0){
-                        ForEach(Array(lines.enumerated()),id:\.offset){i,line in
-                            let day=line.hasPrefix("20") && line.count>20
-                            let n=day ? 19:8
-                            let dated=line.prefix(n).contains(":")
-                            let isError=["fail","killed","error","超时","失败","异常"].contains(where:line.lowercased().contains)
-                            VStack(alignment:.leading,spacing:5){
-                                if dated{Text(line.prefix(n)).font(.system(size:11.5,design:.monospaced)).foregroundStyle(.secondary)}
-                                Text(dated ? String(line.dropFirst(n+1)):line)
-                                    .font(.system(size:13,design:s.logType==2 ? .monospaced:.default))
-                                    .foregroundStyle(isError ? Color.orange:Color.primary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                            }.padding(.vertical,12).frame(maxWidth:.infinity,alignment:.leading)
-                            Divider()
+            search
+            Group{
+                if lines.isEmpty{empty}
+                else{
+                    ScrollView{
+                        LazyVStack(alignment:.leading,spacing:0){
+                            ForEach(Array(lines.enumerated()),id:\.offset){i,row in
+                                VStack(alignment:.leading,spacing:5){
+                                    HStack(spacing:8){
+                                        if let stamp=row.timestamp{Text(stamp).font(.system(size:11.5,design:.monospaced)).foregroundStyle(.secondary)}
+                                        Text(row.source.title).font(.caption).foregroundStyle(.secondary)
+                                        if row.hasWarningTerm{Image(systemName:"exclamationmark.triangle").font(.caption).foregroundStyle(.orange).accessibilityLabel("含异常关键词").help("该日志包含异常关键词，请查看上下文。")}
+                                    }
+                                    Text(row.message)
+                                        .font(.system(size:13,design:row.source == .installation ? .monospaced:.default))
+                                        .foregroundStyle(.primary).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                                }.padding(.horizontal,16).padding(.vertical,11).frame(maxWidth:.infinity,alignment:.leading)
+                                if i != lines.count-1{Divider().padding(.leading,16)}
+                            }
                         }
-                    }.padding(.horizontal,18)
-                }.background(Color.pane,in:RoundedRectangle(cornerRadius:16)).clipShape(RoundedRectangle(cornerRadius:16))
+                    }
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background(Color.pane,in:RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(Color.hair,lineWidth:1))
+                .clipShape(RoundedRectangle(cornerRadius:12))
+                .layoutPriority(1)
+            HStack{
+                Text(searching ? "显示 \(lines.count) / \(category.count) 条" : "最近 \(category.count) 条")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("· 本机记录").font(.callout).foregroundStyle(.secondary).help("本次诊断仅在当前应用会话中保存；其他类别读取本机日志。")
+                Spacer(minLength:8)
+                Button("在访达中显示"){reveal()}.disabled(!canReveal)
+                    .help(canReveal ? "打开本机日志或配置位置":"本机记录目录尚不存在")
             }
-            HStack{Text("最近 \(lines.count) 条 · 仅存于本机").font(.callout).foregroundStyle(.secondary);Spacer();Button("在访达中显示"){NSWorkspace.shared.open(Local.dir)}.disabled(s.preview)}
         }.padding(.horizontal,28).padding(.vertical,20)
-        .onAppear{read()}.onChange(of:s.logType){read()}.onChange(of:s.last.stamp){read()}
-    }
-    func read(){
-        if s.preview{raw=s.events.joined(separator:"\n");return}
-        switch s.logType{
-        case 1:raw=Local.lastLines(Local.path("agent.log"))
-        case 2:raw=Local.lastLines(Local.path("install-verify.log"))
-        case 3:raw=Local.lastLines(URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log"))
-        default:raw=""
-        }
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
     func export(){
         let panel=NSSavePanel()
         panel.nameFieldStringValue="Roamfin 日志.txt"
         panel.allowedContentTypes=[.plainText]
         if panel.runModal() == .OK,let url=panel.url{
-            do{try lines.joined(separator:"\n").write(to:url,atomically:true,encoding:.utf8)}catch{s.fail(error.localizedDescription)}
+            let report=lines.map{"[\($0.source.title)] \($0.raw)"}.joined(separator:"\n")
+            do{try report.write(to:url,atomically:true,encoding:.utf8)}catch{s.fail(error.localizedDescription)}
         }
     }
 }

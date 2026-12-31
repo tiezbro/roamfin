@@ -138,8 +138,64 @@ struct Notice: LocalizedError {
     var errorDescription: String? { text }
 }
 
+// A log row retains its source and unmodified line for search/export. Only
+// recognized timestamps become a separate visual field; unknown text is intact.
+enum RuntimeLogSource: Int, CaseIterable, Sendable {
+    case agent=1, installation=2, worker=3, diagnostic=4
+    var title:String {
+        switch self {case .agent:"自动切换";case .installation:"安装验收";case .worker:"路由服务";case .diagnostic:"本次诊断"}
+    }
+}
+
+struct RuntimeLogRow: Equatable, Sendable {
+    let source:RuntimeLogSource
+    let raw:String
+    var timestamp:String? {
+        guard let end=raw.range(of:#"^\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?=\s|$)|^\d{2}:\d{2}:\d{2}(?=\s|$)"#,options:.regularExpression) else{return nil}
+        return String(raw[end])
+    }
+    var message:String {
+        guard let stamp=timestamp else{return raw}
+        let value=String(raw.dropFirst(stamp.count)).trimmingCharacters(in:.whitespaces)
+        return value.isEmpty ? raw : value
+    }
+    var hasWarningTerm:Bool {["fail","killed","error","超时","失败","异常"].contains{raw.localizedCaseInsensitiveContains($0)}}
+    var sortTimestamp:String? {
+        guard let stamp=timestamp,stamp.count==19 else{return nil}
+        return stamp.replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:"T",with:" ")
+    }
+}
+enum RuntimeLogCatalog {
+    static let limit=500
+    static func rows(_ sources:[RuntimeLogSource:String])->[RuntimeLogRow] {
+        let records=RuntimeLogSource.allCases.flatMap{source in
+            (sources[source] ?? "").split(whereSeparator:\.isNewline).reversed().prefix(limit).map{RuntimeLogRow(source:source,raw:String($0))}
+        }
+        return recent(records)
+    }
+    static func recent(_ records:[RuntimeLogRow])->[RuntimeLogRow] {
+        records.enumerated().map{(offset:$0.offset,element:$0.element,stamp:$0.element.sortTimestamp)}.sorted{a,b in
+            switch(a.stamp,b.stamp){
+            case let (x?,y?) where x != y:return x>y
+            case (_?,nil):return true
+            case (nil,_?):return false
+            default:return a.offset<b.offset
+            }
+        }.map(\.element)
+    }
+    static func category(_ records:[RuntimeLogRow],type:Int)->[RuntimeLogRow] {
+        Array(records.filter{type==0 || $0.source.rawValue==type}.prefix(limit))
+    }
+    static func matching(_ records:[RuntimeLogRow],query:String)->[RuntimeLogRow] {
+        let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !term.isEmpty else{return records}
+        return records.filter{$0.raw.localizedCaseInsensitiveContains(term) || $0.source.title.localizedCaseInsensitiveContains(term)}
+    }
+}
+
 enum Local {
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/roamfin/auto",isDirectory:true)
+    static let profileDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/roamfin/profile-v1",isDirectory:true)
     static let ts = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
     static let fm = FileManager.default
     static func path(_ s:String)->URL { dir.appendingPathComponent(s) }

@@ -141,7 +141,8 @@ enum Sheet:Identifiable {
     @Published var scanning=false
     @Published var lastTest:Date?
     @Published var uiLogin=false
-    @Published var events=[String]()
+    @Published var logRows=[RuntimeLogRow]()
+    @Published var diagnosticLog=[RuntimeLogRow]()
     @Published var logType=0
     private let pathMonitor=NWPathMonitor()
     private var pathUpdate:Task<Void,Never>?
@@ -193,7 +194,7 @@ enum Sheet:Identifiable {
         loading=true
         uiLogin=SMAppService.mainApp.status == .enabled
         Task {
-            let (profile,reading,logs,generic)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[String],GenericProfileStatus?) in
+            let (profile,reading,logs,generic)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[RuntimeLogRow],GenericProfileStatus?) in
                 let conf=Local.path("settings.json")
                 var cfg=Profile(), bad=false
                 if ServiceController.canManage && Local.exists(conf){
@@ -202,11 +203,14 @@ enum Sheet:Identifiable {
                 let generic=GenericProfileStatus.read()
                 var r=Local.inspect(cfg,generic:generic)
                 r.configProblem=bad
-                let texts=[Local.path("agent.log"), URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log")]
-                let lines=texts.flatMap { Local.lastLines($0).split(separator:"\n").map(String.init) }
-                return (cfg,r,Array(lines.sorted(by:>).prefix(500)),generic)
+                let logs=RuntimeLogCatalog.rows([
+                    .agent:Local.lastLines(Local.path("agent.log")),
+                    .installation:Local.lastLines(Local.path("install-verify.log")),
+                    .worker:Local.lastLines(URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log"))
+                ])
+                return (cfg,r,logs,generic)
             }.value
-            last=reading;settings=profile;events=logs;genericProfile=generic;loading=false
+            last=reading;settings=profile;logRows=logs;genericProfile=generic;loading=false
         }
     }
     func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){
@@ -295,7 +299,11 @@ enum Sheet:Identifiable {
                 for key in keys {g.addTask{Probe.check(key,p,generic:generic)}}
                 for await o in g {results[o.id]=o}
             }
-            diagnosing=false;lastTest=Date();refresh()
+            let now=Date()
+            let date=ISO8601DateFormatter.string(from:now,timeZone:.current,formatOptions:[.withFullDate,.withTime,.withSpaceBetweenDateAndTime]).prefix(19)
+            let message=keys.compactMap{key in results[key].map{RuntimeLogRow(source:.diagnostic,raw:"\(date) \($0.id) · \($0.value)")}}
+            diagnosticLog=Array((message+diagnosticLog).prefix(100))
+            diagnosing=false;lastTest=now;refresh()
         }
     }
     func scan(_ items:[Resource]){
