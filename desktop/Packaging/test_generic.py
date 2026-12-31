@@ -24,7 +24,7 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\ncase "$1" in\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
+            "worker":'#!/bin/sh\ncase "$1" in\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
             "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1,"policyEpoch":1}',
             "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install","helper-build":"fixture-build"
         }.items():
@@ -34,7 +34,7 @@ class GenericInstall(unittest.TestCase):
         self.checksum()
         self.base=self.fs/"Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes"
         self.db=self.fs/"private/var/db/roamfin"
-        self.status=self.fs/"private/var/run/roamfin"
+        self.status=self.fs/"private/var/db/roamfin-status"
         self.plist=self.fs/"Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"
     def checksum(self):
         (self.candidate/"checksums").write_text("".join(
@@ -63,7 +63,9 @@ launchctl(){
       if grep -q worker-v1 "$3"; then
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
-      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" > "$TESTDIR/private/var/run/roamfin/worker-status-v1.json"; fi
+      status_dir="$TESTDIR/private/var/db/roamfin-status"
+      if [ ! -d "$status_dir" ]; then status_dir="$TESTDIR/private/var/run/roamfin"; fi
+      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" > "$status_dir/worker-status-v1.json"; fi
       else [ ! -f "$TESTDIR/deny-old" ] || return 1; touch "$TESTDIR/job"; fi
       ;;
     bootout) rm -f "$TESTDIR/job";;
@@ -85,7 +87,22 @@ launchctl(){
         self.assertEqual((self.base/"roamfin").read_bytes(),(self.candidate/"worker").read_bytes())
         self.assertTrue((self.status/"worker-status-v1.json").exists())
         self.assertTrue((self.db/"attestation-v1.json").exists())
-        self.assertFalse((self.fs/"private/var/run/roamfin-install-v1.lock").exists())
+        self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.lock").exists())
+    def test_clean_install_with_group_writable_run_dir(self):
+        (self.fs/"private/var/run").chmod(0o775)
+        self.run_fixture(True)
+        self.assertTrue((self.status/"worker-status-v1.json").exists())
+        self.assertFalse((self.fs/"private/var/run/roamfin").exists())
+        self.run_fixture(True,"uninstall")
+        self.assert_clean()
+    def test_refuse_ambiguous_or_old_lock(self):
+        (self.fs/"private/var/run/roamfin-install-v1.lock").mkdir()
+        self.run_fixture(False)
+        self.assert_clean()
+        (self.fs/"private/var/run/roamfin-install-v1.lock").rmdir()
+        (self.fs/"private/var/run/roamfin").mkdir()
+        self.run_fixture(False)
+        self.assertFalse(self.base.exists())
     def test_bootstrap_failure_and_missing_runtime(self):
         for marker in ("deny","no-status"):
             flag=self.fs/marker;flag.touch()
@@ -204,8 +221,13 @@ launchctl(){
         self.assertTrue((archive/"tools").exists())
         self.assertTrue((self.fs/"job").exists())
 
-    def prepare_generic_upgrade(self):
+    def prepare_generic_upgrade(self,old_layout=False):
         self.run_fixture(True)
+        if old_layout:
+            legacy=self.fs/"private/var/run/roamfin"
+            self.status.rename(legacy)
+            path=self.base/"roamfin"
+            path.write_text(path.read_text().replace(',"statusLayout":"db-v1"',''))
         prior={"worker":self.base/"roamfin","msroute":self.base/"msroute","agent-v2":self.base/"agent-v2","worker.plist":self.plist}
         (self.candidate/"upgrade-baseline").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+name+"\n" for name,f in prior.items()))
         (self.candidate/"old-fingerprint").write_text("a"*64)
@@ -216,6 +238,28 @@ launchctl(){
         (self.candidate/"helper-build").write_text("fixture-build-2")
         self.checksum()
 
+    def test_upgrade_from_trusted_run_layout(self):
+        self.prepare_generic_upgrade(old_layout=True)
+        self.run_fixture(True)
+        self.assertTrue((self.status/"worker-status-v1.json").exists())
+        self.assertFalse((self.fs/"private/var/run/roamfin").exists())
+        archives=list((self.fs/"private/var/backups").glob("roamfin-v1-upgrade.*"))
+        self.assertEqual(len(archives),1)
+        self.assertTrue((archives[0]/"status/worker-status-v1.json").exists())
+    def test_upgrade_old_layout_failure_restores_exact_path(self):
+        self.prepare_generic_upgrade(old_layout=True)
+        (self.fs/"no-status").touch()
+        self.run_fixture(False)
+        self.assertTrue((self.fs/"private/var/run/roamfin/worker-status-v1.json").exists())
+        self.assertFalse(self.status.exists())
+        self.assertTrue((self.fs/"job").exists())
+    def test_upgrade_from_untrusted_run_parent_refused(self):
+        self.prepare_generic_upgrade(old_layout=True)
+        (self.fs/"private/var/run").chmod(0o775)
+        self.run_fixture(False)
+        self.assertTrue((self.fs/"private/var/run/roamfin/worker-status-v1.json").exists())
+        self.assertFalse(self.status.exists())
+        self.assertTrue((self.fs/"job").exists())
     def test_generic_upgrade_archives_previous_epoch(self):
         self.prepare_generic_upgrade()
         self.run_fixture(True)

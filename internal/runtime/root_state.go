@@ -4,17 +4,55 @@ package runtime
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
 
 const systemStateDir = "/private/var/db/roamfin"
-const systemStatusDir = "/private/var/run/roamfin"
+
+// macOS may make /private/var/run writable by a system group. Never place
+// privileged transaction locks or new authoritative worker status there.
+const systemStatusDir = "/private/var/db/roamfin-status"
+const legacyStatusDir = "/private/var/run/roamfin"
+const StatusLayout = "db-v1"
+
+// Resolve only one status layout. A legacy directory is usable only under
+// a trusted parent; malformed/ambiguous state never falls back.
+func statusDir(current, legacy string, uid uint32) (string, error) {
+	_, ce := os.Lstat(current)
+	_, le := os.Lstat(legacy)
+	if ce == nil && le == nil {
+		return "", errors.New("ambiguous worker status layout")
+	}
+	if ce != nil && !os.IsNotExist(ce) {
+		return "", ce
+	}
+	if le != nil && !os.IsNotExist(le) {
+		return "", le
+	}
+	path := current
+	if ce != nil {
+		if le != nil {
+			return "", ce
+		}
+		path = legacy
+	}
+	if e := rootDir(filepath.Dir(path), uid); e != nil {
+		return "", e
+	}
+	if e := rootDir(path, uid); e != nil {
+		return "", e
+	}
+	return path, nil
+}
 
 type WorkerStatus struct {
 	Protocol           int       `json:"protocol"`
@@ -26,6 +64,7 @@ type WorkerStatus struct {
 	BindingFingerprint string    `json:"bindingFingerprint"`
 	ObservedAt         time.Time `json:"observedAt"`
 	AllowPreservedExit bool      `json:"allowPreservedExit,omitempty"`
+	BootSession        string    `json:"bootSession,omitempty"`
 }
 
 func rootDir(dir string, uid uint32) error {
@@ -134,20 +173,52 @@ func SaveSystemFloor(g Gate) error {
 	}
 	return rootWrite(systemStateDir, "worker-floor-v1.json", 0, false, g)
 }
+func bootSessionHash() (string, error) {
+	raw, e := currentBootSession()
+	if e != nil || strings.TrimSpace(raw) == "" {
+		return "", errors.New("boot session unavailable")
+	}
+	h := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(h[:]), nil
+}
+func validateWorkerStatus(s WorkerStatus, legacy bool, boot string, now time.Time) error {
+	age := now.Sub(s.ObservedAt)
+	if s.Protocol != Protocol || s.Epoch == 0 || s.Generation == 0 || age < 0 || age > 2*LeaseDuration {
+		return errors.New("worker status stale")
+	}
+	// Persistent status is valid only in the current boot. An existing v0.2.0
+	// status in the trusted ephemeral legacy layout has no boot field.
+	if (!legacy || s.BootSession != "") && (boot == "" || s.BootSession != boot) {
+		return errors.New("worker status from another boot")
+	}
+	return nil
+}
 func PublishSystemStatus(s WorkerStatus) error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errors.New("root worker required")
 	}
+	if e := rootDir(filepath.Dir(systemStatusDir), 0); e != nil {
+		return e
+	}
+	boot, e := bootSessionHash()
+	if e != nil {
+		return e
+	}
+	s.BootSession = boot
 	return rootWrite(systemStatusDir, "worker-status-v1.json", 0, true, s)
 }
 func ReadSystemStatus(now time.Time) (WorkerStatus, error) {
 	var s WorkerStatus
-	if e := rootRead(systemStatusDir, "worker-status-v1.json", 0, true, &s); e != nil {
+	dir, e := statusDir(systemStatusDir, legacyStatusDir, 0)
+	if e != nil {
 		return s, e
 	}
-	age := now.Sub(s.ObservedAt)
-	if s.Protocol != Protocol || s.Epoch == 0 || s.Generation == 0 || age < 0 || age > 2*LeaseDuration {
-		return WorkerStatus{}, errors.New("worker status stale")
+	if e := rootRead(dir, "worker-status-v1.json", 0, true, &s); e != nil {
+		return s, e
+	}
+	boot, _ := bootSessionHash()
+	if e := validateWorkerStatus(s, dir == legacyStatusDir, boot, now); e != nil {
+		return WorkerStatus{}, e
 	}
 	return s, nil
 }

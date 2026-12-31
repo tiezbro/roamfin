@@ -12,13 +12,17 @@ trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] &&
 trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted candidate file"; }
 base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
 db=/private/var/db/roamfin
-status=/private/var/run/roamfin
+db_status=/private/var/db/roamfin-status
+run_status=/private/var/run/roamfin
+status="$db_status"
+prior_status=""
 plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 job=system/io.github.tiezbro.roamfin.routes
-lock=/private/var/run/roamfin-install-v1.lock
+lock=/private/var/db/roamfin-install-v1.lock
+old_lock=/private/var/run/roamfin-install-v1.lock
 source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 [ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'install only on the current startup volume'
-for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run; do trusted_dir "$dir"; done
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db; do trusted_dir "$dir"; done
 trusted_dir "$source_dir"
 trusted_file "$source_dir/checksums"
 verify(){
@@ -33,17 +37,33 @@ verify(){
 for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build; do verify "$name"; done
 operation=$(cat "$source_dir/operation")
 case "$operation" in clean-install) ;; migrate-site) verify migration-baseline ;; upgrade-generic) verify upgrade-baseline; verify old-fingerprint; verify old-epoch ;; *) die "unsupported installation operation";; esac
+# Read only the exact verified candidate executable. Old archive workers lack
+# statusLayout and can only be restored on a trusted old run directory.
+protocol_json=$("$source_dir/worker" protocol-v1) || die 'candidate protocol unavailable'
+[ "$(printf '%s' "$protocol_json" | plutil -extract protocol raw -o - -)" = 1 ] || die 'candidate protocol mismatch'
+layout=$(printf '%s' "$protocol_json" | plutil -extract statusLayout raw -o - - 2>/dev/null || true)
+case "$layout" in db-v1) status="$db_status";; ""|run-v1) trusted_dir /private/var/run; status="$run_status";; *) die 'unknown candidate status layout';; esac
+if present "$db_status" && present "$run_status"; then die 'ambiguous existing worker status'; fi
+if present "$db_status"; then prior_status="$db_status"; elif present "$run_status"; then trusted_dir /private/var/run; prior_status="$run_status"; fi
+if present "$old_lock"; then die 'previous transaction recovery pending'; fi
 uid=$(cat "$source_dir/login-uid")
 [[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login identity'
 [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
 fingerprint=$(cat "$source_dir/binding-fingerprint")
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid binding fingerprint'
 mkdir -m 0700 "$lock" || die 'another installation or unresolved recovery exists'
+legacy_lock=no
+if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+    if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi
+    legacy_lock=yes
+fi
+release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rmdir "$lock"; }
+
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
 legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no
 cleanup(){
     rc=$?
-    if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
+    if [ "$committed" = yes ]; then release_locks || true; return; fi
     if [ "$attempted_bootstrap" = yes ] && launchctl print "$job" >/dev/null 2>&1; then
         launchctl bootout "$job" >/dev/null 2>&1 || { printf '%s\n' 'Roamfin: unresolved worker; installation guard retained' >&2; return; }
     fi
@@ -63,7 +83,7 @@ cleanup(){
         if present "$db"; then restore_ok=no; else mv "$legacy_backup/state" "$db" || restore_ok=no; fi
     fi
     if [ "$legacy_status" = yes ]; then
-        if present "$status"; then restore_ok=no; else mv "$legacy_backup/status" "$status" || restore_ok=no; fi
+        if present "$prior_status"; then restore_ok=no; else mv "$legacy_backup/status" "$prior_status" || restore_ok=no; fi
     fi
     if [ "$legacy_plist" = yes ]; then
         if present "$plist"; then restore_ok=no; else mv "$legacy_backup/worker.plist" "$plist" || restore_ok=no; fi
@@ -71,7 +91,7 @@ cleanup(){
     if [ "$legacy_stopped" = yes ] && [ "$restore_ok" = yes ]; then launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no; fi
     if [ "$restore_ok" = yes ]; then
         if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running" "$legacy_backup/old-fingerprint" "$legacy_backup/old-epoch"; rmdir "$legacy_backup" 2>/dev/null || true; fi
-        rmdir "$lock" || true
+        release_locks || true
     else
         printf '%s\n' 'Roamfin: migration recovery incomplete; backup and guard retained' >&2
     fi
@@ -83,7 +103,7 @@ trap cleanup EXIT
 "$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
 if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'existing user agent is running'; fi
 if [ "$operation" = clean-install ]; then
-    for target in "$base" "$db" "$status" "$plist"; do
+    for target in "$base" "$db" "$db_status" "$run_status" "$plist"; do
         if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
     done
     if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
@@ -92,7 +112,7 @@ elif [ "$operation" = migrate-site ]; then
     # an active, partial, unknown, or already-generic installation.
     for dir in "$base" "$db" /private/var/backups; do trusted_dir "$dir"; done
     trusted_file "$db/attested"
-    if present "$db/attestation-v1.json" || present "$status" || present "$db/msroute.ledger"; then die 'legacy worker not idle or generic installation already exists'; fi
+    if present "$db/attestation-v1.json" || present "$db_status" || present "$run_status" || present "$db/msroute.ledger"; then die 'legacy worker not idle or generic installation already exists'; fi
     verify_legacy(){
         file=$1; name=$2; trusted_file "$file"
         expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/migration-baseline")
@@ -124,14 +144,15 @@ elif [ "$operation" = migrate-site ]; then
 else
     # An upgrade requires the existing root attestation and policy epoch,
     # canonical active fingerprint, and exact installed binaries.
-    for dir in "$base" "$db" "$status" /private/var/backups; do trusted_dir "$dir"; done
+    [ -n "$prior_status" ] || die 'prior worker status unavailable'
+    for dir in "$base" "$db" "$prior_status" /private/var/backups; do trusted_dir "$dir"; done
     trusted_file "$db/attestation-v1.json"
-    trusted_file "$status/worker-status-v1.json"
+    trusted_file "$prior_status/worker-status-v1.json"
     old_fingerprint=$(cat "$source_dir/old-fingerprint")
     old_epoch=$(cat "$source_dir/old-epoch")
     [[ "$old_fingerprint" =~ ^[0-9a-f]{64}$ ]] && [[ "$old_epoch" =~ ^[0-9]{1,20}$ ]] || die 'invalid prior binding or epoch'
-    [ "$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json")" = "$old_fingerprint" ] || die 'old worker binding changed'
-    [ "$(plutil -extract epoch raw -o - "$status/worker-status-v1.json")" = "$old_epoch" ] || die 'old worker epoch changed'
+    [ "$(plutil -extract bindingFingerprint raw -o - "$prior_status/worker-status-v1.json")" = "$old_fingerprint" ] || die 'old worker binding changed'
+    [ "$(plutil -extract epoch raw -o - "$prior_status/worker-status-v1.json")" = "$old_epoch" ] || die 'old worker epoch changed'
     verify_upgrade(){
         file=$1; name=$2; trusted_file "$file"
         expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/upgrade-baseline")
@@ -144,6 +165,9 @@ else
         verify_upgrade "$base/msroute" msroute
         verify_upgrade "$base/agent-v2" agent-v2
         verify_upgrade "$plist" worker.plist
+        prior_protocol=$("$base/roamfin" protocol-v1) || die 'prior protocol unavailable'
+        prior_layout=$(printf '%s' "$prior_protocol" | plutil -extract statusLayout raw -o - - 2>/dev/null || true)
+        case "$prior_layout" in db-v1) [ "$prior_status" = "$db_status" ] || die 'prior status layout mismatch';; ""|run-v1) [ "$prior_status" = "$run_status" ] || die 'prior status layout mismatch';; *) die 'unknown prior layout';; esac
         "$source_dir/worker" verify-upgrade-v1 "$source_dir/attestation.json" "$old_fingerprint" "$old_epoch" || die 'generic binding or epoch changed'
         "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'user agent still configured or active'
     }
@@ -161,7 +185,7 @@ else
     fi
     mv "$base" "$legacy_backup/tools"; legacy_base=yes
     mv "$db" "$legacy_backup/state"; legacy_db=yes
-    mv "$status" "$legacy_backup/status"; legacy_status=yes
+    mv "$prior_status" "$legacy_backup/status"; legacy_status=yes
     mv "$plist" "$legacy_backup/worker.plist"; legacy_plist=yes
     install -o root -g wheel -m 0600 "$source_dir/upgrade-baseline" "$legacy_backup/baseline.sha256"
     actual=$(shasum -a 256 "$legacy_backup/state/attestation-v1.json")

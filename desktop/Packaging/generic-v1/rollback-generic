@@ -7,6 +7,7 @@ umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset ENV BASH_ENV CDPATH
+present(){ [ -e "$1" ] || [ -L "$1" ]; }
 die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
 trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die 'untrusted root directory'; }
 trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die 'untrusted root file'; }
@@ -20,12 +21,16 @@ verify(){
 }
 base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
 db=/private/var/db/roamfin
-status=/private/var/run/roamfin
+status=/private/var/db/roamfin-status
+run_status=/private/var/run/roamfin
 plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 backup_root=/private/var/backups
 source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 [ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'rollback only on current startup volume'
-for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
+if present "$status" && present "$run_status"; then die 'ambiguous worker status'; fi
+if ! present "$status"; then trusted_dir /private/var/run; status="$run_status"; fi
+if present /private/var/run/roamfin-install-v1.lock; then die 'prior transaction recovery pending'; fi
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
 for item in login-uid backup-id upgrade-postinstall; do verify "$source_dir/$item" "$item" "$source_dir/checksums"; done
 uid=$(cat "$source_dir/login-uid")
 [[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] && [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login changed'
@@ -47,7 +52,7 @@ trusted_file "$status/worker-status-v1.json"
 old_fingerprint=$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json")
 old_epoch=$(plutil -extract epoch raw -o - "$status/worker-status-v1.json")
 [[ "$old_fingerprint" =~ ^[0-9a-f]{64}$ ]] && [[ "$old_epoch" =~ ^[0-9]{1,20}$ ]] || die 'current worker identity unavailable'
-stage=$(mktemp -d /private/var/run/roamfin-restore-stage.XXXXXXXX)
+stage=$(mktemp -d /private/var/db/roamfin-restore-stage.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 # The current exact root helper validates archived authority and requires the
 # user's currently verified profile to match it. No old epoch is restored.

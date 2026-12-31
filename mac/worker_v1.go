@@ -152,7 +152,9 @@ func workerV1() error {
 	}, func() { _ = controller.Stop(); status("stopped") })
 	return nil
 }
-func printWorkerProtocol() { fmt.Printf("{\"protocol\":%d,\"build\":%q}\n", rt.Protocol, buildID) }
+func printWorkerProtocol() {
+	fmt.Printf("{\"protocol\":%d,\"build\":%q,\"statusLayout\":%q}\n", rt.Protocol, buildID, rt.StatusLayout)
+}
 
 func verifyProvisionV1(path string) error {
 	a, e := rt.LoadProvisionCandidate(path)

@@ -12,14 +12,19 @@ trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] &&
 trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root file"; }
 base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
 db=/private/var/db/roamfin
-status=/private/var/run/roamfin
+status=/private/var/db/roamfin-status
+run_status=/private/var/run/roamfin
 plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 job=system/io.github.tiezbro.roamfin.routes
-lock=/private/var/run/roamfin-install-v1.lock
+lock=/private/var/db/roamfin-install-v1.lock
+old_lock=/private/var/run/roamfin-install-v1.lock
 backup_root=/private/var/backups
 source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 [ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'uninstall only on the current startup volume'
-for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
+if present "$status" && present "$run_status"; then die 'ambiguous worker status'; fi
+if ! present "$status"; then trusted_dir /private/var/run; status="$run_status"; fi
+if present /private/var/run/roamfin-install-v1.lock; then die 'prior transaction recovery pending'; fi
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
 trusted_file "$source_dir/checksums"
 trusted_file "$db/attestation-v1.json"
 verify(){
@@ -42,10 +47,17 @@ uid=$(cat "$source_dir/login-uid")
 [ "$(plutil -extract protocol raw -o - "$db/attestation-v1.json")" = 1 ] || die 'unknown installed protocol'
 if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'deactivate the user agent first'; fi
 mkdir -m 0700 "$lock" || die 'installation or recovery in progress'
+legacy_lock=no
+if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+    if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi
+    legacy_lock=yes
+fi
+release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rmdir "$lock"; }
+
 backup=""; stopped=no; moved_base=no; moved_db=no; moved_status=no; moved_plist=no; committed=no
 cleanup(){
     rc=$?
-    if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
+    if [ "$committed" = yes ]; then release_locks || true; return; fi
     restore_ok=yes
     if [ "$moved_plist" = yes ]; then mv "$backup/worker.plist" "$plist" || restore_ok=no; fi
     if [ "$moved_status" = yes ]; then mv "$backup/status" "$status" || restore_ok=no; fi
@@ -56,7 +68,7 @@ cleanup(){
     fi
     if [ "$restore_ok" = yes ]; then
         [ -z "$backup" ] || rmdir "$backup" 2>/dev/null || true
-        rmdir "$lock" || true
+        release_locks || true
     else
         printf '%s\n' 'Roamfin: recovery incomplete; backup and guard retained' >&2
     fi
