@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestInstallModesIgnoreStrictUmask(t *testing.T) {
@@ -94,5 +97,15 @@ func TestArchiveFallbackAndResume(t *testing.T) {
 	}
 	if _, e = archiveDirectory(src, primary, "", func(_, _ string) error { return syscall.EXDEV }); !errors.Is(e, syscall.EXDEV) {
 		t.Fatalf("unexpected non-fallback result: %v", e)
+	}
+}
+
+func TestPublisherCredentialDropsSupplementaryGroups(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("root credential transition fixture required")
+	}
+	out, e := trustedCommand(context.Background(), "/usr/bin/id", []string{"-G"}, publisherCredential(65534, 65534), 5*time.Second)
+	if e != nil || strings.TrimSpace(string(out)) != "65534" {
+		t.Fatalf("unexpected supplementary groups: %q %v", out, e)
 	}
 }

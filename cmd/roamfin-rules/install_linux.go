@@ -156,8 +156,15 @@ func dedicatedAccount() (*syscall.Credential, error) {
 	if !valid {
 		return nil, errors.New("service account must be non-login")
 	}
-	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true}, nil
+	return publisherCredential(uint32(uid), uint32(gid)), nil
 }
+
+// Drop inherited supplementary groups as well as effective UID/GID. A
+// root SSH session must not lend its privileged groups to publisher commands.
+func publisherCredential(uid, gid uint32) *syscall.Credential {
+	return &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}
+}
+
 func unitPath(manager, name string) string {
 	if manager == "systemd" {
 		return "/etc/systemd/system/" + name
