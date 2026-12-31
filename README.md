@@ -28,7 +28,7 @@ The current development branch adds the general-purpose Base Network workflow, w
 - An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
 - Independent signed rule collection, including active OpenClash evidence, trusted local CIDR files and pinned HTTPS sources; last valid snapshots expire rather than being silently renewed on failure.
 - Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
-- Explicit local installation, legacy migration, deactivation, archive and rollback candidates. No background service starts just by opening the app.
+- The public DMG and PKG install only the application. Explicit local installation, legacy migration, deactivation, archive and rollback use separately verified candidates; no service starts by installing or opening the public app.
 
 These are development and offline verification results, not a release or claim of real-device acceptance. See [development verification](docs/v0.2-development.md), [18-scenario acceptance status](docs/v0.2-acceptance-status.md), and [candidate release notes](docs/release-v0.2.0-draft.md).
 

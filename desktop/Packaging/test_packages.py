@@ -48,12 +48,13 @@ class Packaging(unittest.TestCase):
         resources.mkdir()
         shutil.copyfile(HERE.parent/'build'/cls.version/'optional/helpers.sha256',resources/'helpers.sha256')
         cls.archives = {}
-        for script, args in [('pkg', [cls.app]), ('helper', []), ('uninstall', [])]:
-            pkg = cls.home / f'{script}.pkg'
+        for mode, script, args in [('pkg', 'pkg', [cls.app]), ('site-pkg', 'pkg', ['--legacy-site', cls.app]),
+                                   ('helper', 'helper', []), ('uninstall', 'uninstall', [])]:
+            pkg = cls.home / f'{mode}.pkg'
             run(HERE / f'build-{script}.sh', *args, pkg)
-            dest = cls.home / f'expanded-{script}'
+            dest = cls.home / f'expanded-{mode}'
             run('/usr/sbin/pkgutil', '--expand-full', pkg, dest)
-            cls.archives[script] = dest
+            cls.archives[mode] = dest
 
     @classmethod
     def tearDownClass(cls):
@@ -100,6 +101,8 @@ launchctl() {
 }
 """
         f = self.fs / ('fixture-'+stage)
+        if mode == 'pkg':
+            prelude=prelude.replace('else echo 60501; fi;', 'else return 1; fi;')
         f.write_text("testdir="+str(self.fs)+"\n"+prelude+src)
         res=sp.run(['/bin/sh',f,'test.pkg','/Applications',volume],cwd=self.fs,
                    capture_output=True,text=True,timeout=10,env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin'})
@@ -107,8 +110,8 @@ launchctl() {
         return res
 
     def install_fresh(self):
-        self.sandbox('pkg','preinstall')
-        self.sandbox('pkg','postinstall')
+        self.sandbox('site-pkg','preinstall')
+        self.sandbox('site-pkg','postinstall')
         self.assertEqual(digest(self.pl),digest(ROOT / 'mac/worker.plist'))
         self.assertEqual(digest(self.base/'msroute'),digest(ROOT / 'route/msroute'))
         self.assertTrue((self.fs/'worker').exists())
@@ -124,7 +127,7 @@ launchctl() {
             self.assertEqual(metadata.getroot().get('auth'),'root')
             self.assertEqual(metadata.getroot().get('relocatable'),'false')
             self.assertEqual(metadata.getroot().get('version'),self.version)
-            if mode=='pkg':
+            if mode in ('pkg','site-pkg'):
                 self.assertEqual(metadata.getroot().get('install-location'),'/Applications')
                 self.assertEqual(doc.findtext('title'),'Roamfin')
                 self.assertEqual(metadata.getroot().get('identifier'),'io.github.tiezbro.roamfin.package.app')
@@ -136,8 +139,29 @@ launchctl() {
                 self.assertTrue(os.access(contents/'MacOS/Roamfin',os.X_OK))
             else:
                 self.assertFalse((component/'Payload').exists())
-            if mode!='uninstall':
+            if mode in ('site-pkg','helper'):
                 self.assertEqual(digest(component/'Scripts/worker'),digest(ROOT/'roamfin'))
+            if mode == 'pkg':
+                scripts=component/'Scripts'
+                self.assertEqual({p.name for p in scripts.iterdir()}, {'preinstall'})
+                pre=(scripts/'preinstall').read_text()
+                for forbidden in ('roamfin-example', '60501', 'PrivilegedHelperTools', 'launchctl', 'prepare_install'):
+                    self.assertNotIn(forbidden,pre)
+
+    def test_public_app_clean_and_legacy_host_no_side_effects(self):
+        # No fixed account present, no existing worker, app-only preflight must succeed.
+        shutil.rmtree(self.fs/'Users')
+        self.sandbox('pkg','preinstall')
+        for path in (self.base,self.pl,self.db,self.fs/'jobs'):
+            self.assertFalse(path.exists())
+        # Existing partial or foreign route installation is not the app package's business.
+        self.base.mkdir()
+        (self.base/'roamfin').write_text('different worker')
+        self.pl.write_text('different service')
+        self.sandbox('pkg','preinstall')
+        self.assertEqual((self.base/'roamfin').read_text(),'different worker')
+        self.assertEqual(self.pl.read_text(),'different service')
+        self.assertFalse((self.fs/'jobs').exists())
 
     def test_compatible_no_service_touch(self):
         self.install_fresh()
@@ -145,7 +169,8 @@ launchctl() {
         (self.fs/SESSION/'active').touch()
         (self.db/'msroute.ledger').touch()
         hashes=[(file,file.stat().st_ino,digest(file)) for file in [self.base/'msroute',self.base/'roamfin',self.pl]]
-        for mode in ('pkg','helper'):
+        self.sandbox('pkg','preinstall')
+        for mode in ('site-pkg','helper'):
             self.sandbox(mode,'preinstall')
             self.sandbox(mode,'postinstall')
         self.assertFalse((self.fs/'jobs').exists())
@@ -165,7 +190,8 @@ launchctl() {
         plist.write_bytes(plistlib.dumps(config))
         original = digest(plist)
         self.sandbox('pkg','preinstall')
-        self.sandbox('pkg','postinstall')
+        self.sandbox('site-pkg','preinstall')
+        self.sandbox('site-pkg','postinstall')
         self.assertEqual(digest(plist),original)
         dest = apps / 'Roamfin.app'
         shutil.copytree(self.app,dest)
@@ -177,13 +203,14 @@ launchctl() {
     def test_partial_or_changed_state(self):
         self.install_fresh()
         self.pl.write_text('modified')
-        self.sandbox('pkg','preinstall',ok=False)
+        self.sandbox('pkg','preinstall')
+        self.sandbox('site-pkg','preinstall',ok=False)
         self.sandbox('helper','postinstall',ok=False)
         self.sandbox('uninstall','postinstall',ok=False)
         self.assertFalse((self.fs/'jobs').exists())
         self.assertEqual(self.pl.read_text(),'modified')
         self.pl.unlink()
-        self.sandbox('pkg','postinstall',ok=False)
+        self.sandbox('site-pkg','postinstall',ok=False)
 
     def test_offline_and_symlinks(self):
         self.sandbox('pkg','preinstall',volume='/Volumes/Other',ok=False)

@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+legacy=no
+if [ "${1:-}" = --legacy-site ]; then legacy=yes; shift; fi
 version=$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 app="$PWD/build/$version/Roamfin.app"
@@ -19,7 +21,11 @@ finish(){
 trap finish EXIT
 codesign --verify --deep --strict "$app"
 cmp "$app/Contents/Resources/helpers.sha256" "$PWD/build/$version/optional/helpers.sha256"
-Packaging/build-pkg.sh "$app" "$tmp/$name.pkg"
+if [ "$legacy" = yes ]; then
+    Packaging/build-pkg.sh --legacy-site "$app" "$tmp/$name.pkg"
+else
+    Packaging/build-pkg.sh "$app" "$tmp/$name.pkg"
+fi
 pkgutil --expand-full "$tmp/$name.pkg" "$tmp/expanded"
 installed=$(find "$tmp/expanded" -type d -name Roamfin.app | head -1)
 test -n "$installed"

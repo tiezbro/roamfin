@@ -10,6 +10,7 @@ Roamfin now separates a locally verified Base Network from the Mac and its accou
 - Versioned signed team profiles and device-bound mTLS; members use personal accounts and do not need SSH.
 - A separately supervised gateway rule publisher for supported OpenWrt/Linux devices. Active OpenClash rule observation, explicit CIDR sources and pinned HTTPS sources retain the last verified snapshot until expiry.
 - Explicit clean-install, legacy migration, generic upgrade/re-authorization, deactivation, uninstall and fresh-epoch archive rollback candidates; independent gateway recovery before activation.
+- The public PKG installs only the app on a supported Mac; no site account is required and no route service is installed.
 - Existing DHCP and route ownership behavior is covered by regression tests.
 
 ## Scope and verification

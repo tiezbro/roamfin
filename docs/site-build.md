@@ -32,7 +32,7 @@ Review the private tree before building. Run these commands only after the prepa
 ```sh
 cd "$HOME/PrivateRoamfin/build-01" && \
   ./desktop/build.sh && \
-  ./desktop/package-release.sh
+  ./desktop/package-release.sh --legacy-site
 ```
 
-Check the resulting files in `desktop/dist/0.1.1/` locally. The private PKG contains privileged components. Review the target account and gateway before installing. Do not run a second controller alongside an existing installation. The DMG alone does not install the route helper. Never attach private artifacts to an issue, CI run or public release.
+Check the resulting files in `desktop/dist/<version>/` locally. The explicit `--legacy-site` option retains the private site-bound installer with privileged components. Without it the application PKG installs only the app; the verified generic setup uses a separate explicit authorization. Review the target account and gateway before installing. Do not run a second controller alongside an existing installation. The DMG alone does not install the route helper. Never attach private artifacts to an issue, CI run or public release.

@@ -36,7 +36,7 @@ header() {
     printf '%s\n' '#!/bin/sh' "worker_hash=$worker_hash" "route_hash=$route_hash" "plist_hash=$plist_hash"
     cat "$root/scripts/common.sh"
 }
-if [ "$mode" = app ] || [ "$mode" = helper ]; then
+if [ "$mode" = site-app ] || [ "$mode" = helper ]; then
     check "$project/roamfin" "$worker_hash"
     check "$project/route/msroute" "$route_hash"
     check "$project/mac/worker.plist" "$plist_hash"
@@ -46,11 +46,27 @@ if [ "$mode" = app ] || [ "$mode" = helper ]; then
     check "$scripts/worker" "$worker_hash"
     check "$scripts/msroute" "$route_hash"
     check "$scripts/worker.plist" "$plist_hash"
-    { header; if [ "$mode" = app ]; then cat "$root/scripts/app-check.sh"; fi; echo prepare_install; } > "$scripts/preinstall"
+    { header; if [ "$mode" = site-app ]; then cat "$root/scripts/app-check.sh"; fi; echo prepare_install; } > "$scripts/preinstall"
     { header; cat "$root/scripts/install.sh"; } > "$scripts/postinstall"
 fi
+if [ "$mode" = app ]; then
+    # A public application install never assumes a site account or creates a
+    # service. Generic root installation is generated only after verification.
+    cat > "$scripts/preinstall" <<'EOF'
+#!/bin/sh
+set -eu
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+die() { printf '%s\n' "Roamfin: $*" >&2; exit 1; }
+present() { [ -e "$1" ] || [ -L "$1" ]; }
+owned() { [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ]; }
+[ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die '仅支持通过 macOS 安装器安装到当前启动卷。'
+EOF
+    cat "$root/scripts/app-check.sh" >> "$scripts/preinstall"
+fi
 case "$mode" in
-    app)
+    app|site-app)
         app=$3
         [ -d "$app" ] && [ ! -L "$app" ] || die 'Expected an application bundle'
         info=$app/Contents/Info.plist
@@ -68,8 +84,13 @@ case "$mode" in
         set -- --root "$tmp/payload" --component-plist "$tmp/components.plist" --install-location /Applications
         title='Roamfin'
         intro='安装 Roamfin'
-        copy='把 Roamfin 安装到“应用程序”文件夹。若旧版 Roamfin 正在运行，请先退出旧版应用。已有路由组件通过校验后会原样保留，正在运行的服务将继续工作。'
-        detail='此包使用构建时绑定的账户。示例配置仅供验证构建。安装器会添加缺失的路由组件，保留已有用户代理。'
+        if [ "$mode" = site-app ]; then
+            copy='把 Roamfin 安装到“应用程序”文件夹。已有路由组件通过校验后会原样保留。'
+            detail='此私有包使用构建时绑定的账户，并会安装缺失的旧版路由组件。'
+        else
+            copy='只把 Roamfin 安装到“应用程序”文件夹，不启动或修改网络服务。'
+            detail='创建或加入 Base Network 后，可从已核验配置单独准备并授权安装路由组件。'
+        fi
         ending='打开“应用程序”中的 Roamfin，查看网络状态和连接设置。'
         ;;
     helper)
@@ -93,10 +114,12 @@ case "$mode" in
     *) die 'unknown package type' ;;
 esac
 for stage in preinstall postinstall; do
+    [ -f "$scripts/$stage" ] || continue
     /bin/sh -n "$scripts/$stage"
     chmod 755 "$scripts/$stage"
 done
 id=io.github.tiezbro.roamfin.package.$mode
+[ "$mode" != site-app ] || id=io.github.tiezbro.roamfin.package.app
 pkgbuild --identifier "$id" --version "$version" --ownership recommended --scripts "$scripts" "$@" "$tmp/Payload.pkg"
 for page in welcome conclusion; do
     if [ "$page" = welcome ]; then heading=$intro; body=$copy; secondary=$detail
