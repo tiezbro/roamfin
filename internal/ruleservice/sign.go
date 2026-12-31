@@ -74,6 +74,18 @@ func InitPublisherKey(dir string) (string, error) {
 type BuildSnapshot func(revision uint64) (contract.RuleSnapshot, error)
 
 func SignCandidate(dir, base string, now time.Time, build BuildSnapshot) (contract.RuleSnapshot, error) {
+	return signCandidate(dir, base, now, 0, build)
+}
+
+// SignCandidateIfNeeded avoids repeated durable flash writes when content and
+// source are unchanged and the previous signed observation remains fresh.
+func SignCandidateIfNeeded(dir, base string, now time.Time, renewBefore time.Duration, build BuildSnapshot) (contract.RuleSnapshot, error) {
+	if renewBefore <= 0 {
+		return contract.RuleSnapshot{}, errors.New("invalid renewal window")
+	}
+	return signCandidate(dir, base, now, renewBefore, build)
+}
+func signCandidate(dir, base string, now time.Time, renewBefore time.Duration, build BuildSnapshot) (contract.RuleSnapshot, error) {
 	var empty contract.RuleSnapshot
 	if e := privateDir(dir); e != nil {
 		return empty, e
@@ -100,6 +112,7 @@ func SignCandidate(dir, base string, now time.Time, build BuildSnapshot) (contra
 	}
 	pub := key.Public().(ed25519.PublicKey)
 	var floor uint64
+	var latest contract.RuleSnapshot
 	for _, name := range []string{"current.json", "candidate.json"} {
 		raw, e := readPrivate(dir, name, contract.MaxWire)
 		if os.IsNotExist(e) {
@@ -114,6 +127,7 @@ func SignCandidate(dir, base string, now time.Time, build BuildSnapshot) (contra
 		}
 		if v.Revision > floor {
 			floor = v.Revision
+			latest = v
 		}
 	}
 	if floor == ^uint64(0) {
@@ -125,6 +139,12 @@ func SignCandidate(dir, base string, now time.Time, build BuildSnapshot) (contra
 	}
 	if s.BaseID != base || s.Revision != floor+1 {
 		return empty, errors.New("source built wrong revision")
+	}
+	if e = s.Validate(now); e != nil {
+		return empty, e
+	}
+	if renewBefore > 0 && latest.Digest == s.Digest && latest.Source == s.Source && latest.Issued <= now.Unix() && latest.Expires > now.Add(renewBefore).Unix() {
+		return latest, nil
 	}
 	raw, e := contract.SignRules(s, key, now)
 	if e != nil {
@@ -224,4 +244,14 @@ func SignTeamDocument(dir string, p contract.TeamProfile, now time.Time) ([]byte
 		_ = df.Sync()
 	}
 	return wire, nil
+}
+
+// PublisherPublicKey reads an already initialized key without creating or
+// replacing publisher state.
+func PublisherPublicKey(dir string) (ed25519.PublicKey, error) {
+	k, e := publisherKey(dir)
+	if e != nil {
+		return nil, e
+	}
+	return k.Public().(ed25519.PublicKey), nil
 }

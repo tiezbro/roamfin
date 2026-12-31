@@ -71,6 +71,9 @@ func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey) e
 	}
 }
 func run(args []string, out io.Writer, executor func(string, string, string, ed25519.PublicKey) error) error {
+	if len(args) > 0 && args[0] == "capture-openclash" {
+		return captureCommand(args[1:], out, readOpenClashTable)
+	}
 	if len(args) > 0 && (args[0] == "init-tls" || args[0] == "grant" || args[0] == "revoke") {
 		return enrollmentCommand(args[0], args[1:], out, time.Now())
 	}
@@ -113,6 +116,27 @@ func run(args []string, out io.Writer, executor func(string, string, string, ed2
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "service" {
+		if e := configuredService(ctx, os.Args[2:], os.Stdout); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "capture-watch" {
+		if e := captureLoop(ctx, os.Args[2:], os.Stdout, readOpenClashTable); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "watch" {
+		if e := watchCommand(ctx, os.Args[2:], os.Stdout); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if e := run(os.Args[1:], os.Stdout, func(dir, bind, base string, key ed25519.PublicKey) error { return serve(ctx, dir, bind, base, key) }); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
