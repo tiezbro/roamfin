@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/tiezbro/roamfin/internal/gateway"
+	gs "github.com/tiezbro/roamfin/internal/gatewayservice"
+)
+
+func localArtifact(path string) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("artifact path must be absolute")
+	}
+	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() > 32<<20 {
+		return nil, errors.New("artifact invalid")
+	}
+	b, e := io.ReadAll(io.LimitReader(f, (32<<20)+1))
+	if e != nil || len(b) > 32<<20 {
+		return nil, errors.New("artifact exceeds limit")
+	}
+	return b, nil
+}
+func writeProposal(path string, raw []byte) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("proposal output must be absolute")
+	}
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if _, e = f.Write(raw); e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	return f.Close()
+}
+func remoteCommand(command string, args []string, out io.Writer, now time.Time) error {
+	f := flag.NewFlagSet(command, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	host := f.String("host", "", "direct management IPv4")
+	port := f.Int("port", 22, "SSH port")
+	pin := f.String("host-key", "", "independently verified SSH key SHA-256 hex")
+	identity := f.String("identity", "", "optional absolute SSH identity path")
+	artifact := f.String("artifact", "", "Linux rule binary")
+	sha := f.String("artifact-sha256", "", "trusted artifact SHA-256")
+	config := f.String("config", "", "canonical gateway config")
+	proposal := f.String("proposal", "", "local private proposal path")
+	digest := f.String("digest", "", "confirmed proposal SHA-256")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 || *proposal == "" {
+		return errors.New("invalid gateway deployment arguments")
+	}
+	ctx := context.Background()
+	switch command {
+	case "gateway-prepare":
+		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || *config == "" || *digest != "" {
+			return errors.New("gateway-prepare requires host pin, artifact hash, config and new proposal path")
+		}
+		if _, e := os.Lstat(*proposal); !os.IsNotExist(e) {
+			return errors.New("proposal already exists")
+		}
+		raw, e := safeRead(*config)
+		if e != nil {
+			return e
+		}
+		c, e := gs.Decode(raw)
+		if e != nil {
+			return e
+		}
+		image, e := localArtifact(*artifact)
+		if e != nil {
+			return e
+		}
+		h := gateway.PinnedHost{Address: *host, Port: *port, Fingerprint: *pin}
+		run, close, e := gateway.OpenPinnedTransport(ctx, h, *identity)
+		if e != nil {
+			return e
+		}
+		defer close()
+		p, e := gateway.PrepareRemote(ctx, h, image, *sha, c, run)
+		if e != nil {
+			return e
+		}
+		raw, e = json.Marshal(p)
+		if e != nil {
+			return e
+		}
+		if e = writeProposal(*proposal, raw); e != nil {
+			return e
+		}
+		d, e := p.Digest()
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"status": "proposal-only", "digest": d, "taskId": p.Plan.Task, "expires": p.Plan.Expires})
+	case "gateway-apply", "gateway-status":
+		if *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *digest == "" {
+			return errors.New("gateway-apply requires saved proposal and confirmed digest")
+		}
+		raw, e := safeRead(*proposal)
+		if e != nil {
+			return e
+		}
+		p, e := gateway.DecodeRemoteProposal(raw)
+		if e != nil {
+			return e
+		}
+		d, e := p.Digest()
+		if e != nil || d != *digest {
+			return errors.New("proposal digest changed")
+		}
+		if command == "gateway-apply" && (now.Unix() < p.Plan.Issued || now.Unix() >= p.Plan.Expires) {
+			return errors.New("proposal expired")
+		}
+		run, close, e := gateway.OpenPinnedTransport(ctx, p.Host, *identity)
+		if e != nil {
+			return e
+		}
+		defer close()
+		var result []byte
+		if command == "gateway-status" {
+			result, e = gateway.RemoteStatus(ctx, p, *digest, run)
+		} else {
+			result, e = gateway.ApplyRemote(ctx, p, *digest, now, run)
+		}
+		if e != nil {
+			return e
+		}
+		_, e = out.Write(result)
+		return e
+	default:
+		return errors.New("unknown gateway deployment command")
+	}
+}

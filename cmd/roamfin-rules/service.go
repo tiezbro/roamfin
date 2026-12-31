@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/user"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/tiezbro/roamfin/internal/gatewayservice"
 	"github.com/tiezbro/roamfin/internal/ruleservice"
@@ -61,6 +63,12 @@ func configuredService(ctx context.Context, args []string, out io.Writer) error 
 	switch *component {
 	case "watch":
 		return watchCommand(ctx, cfg.WatchArgs(), out)
+	case "health":
+		v, e := ruleservice.ProbePublished(ctx, gatewayservice.StateDir, cfg.Base, cfg.Endpoint, time.Now())
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(v)
 	case "serve":
 		bind, e := cfg.Bind()
 		if e != nil {

@@ -38,7 +38,7 @@ if [ "$(running clash)" = yes ] || [ "$(running mihomo)" = yes ]; then printf 'e
 if command -v nft >/dev/null 2>&1 && nft -j list table inet fw4 >/dev/null 2>&1; then printf 'fw4=yes\n'; else printf 'fw4=no\n'; fi
 if [ -x /sbin/procd ]; then printf 'service-manager=procd\n'; elif command -v systemctl >/dev/null 2>&1; then printf 'service-manager=systemd\n'; else printf 'service-manager=unknown\n'; fi
 if [ -r /proc/sys/net/ipv4/ip_forward ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]; then printf 'forwarding=yes\n'; else printf 'forwarding=no\n'; fi
-if [ -x /usr/local/bin/roamfin-rules ]; then printf 'publisher=yes\n'; else printf 'publisher=no\n'; fi
+if [ -x /usr/lib/roamfin-gateway/roamfin-rules ]; then printf 'publisher=yes\n'; else printf 'publisher=no\n'; fi
 if command -v ip >/dev/null 2>&1; then
   gateway=$(ip -4 route show default | awk '$1=="default" && $2=="via" {print $3; count++} END {if(count!=1) exit 1}' || true)
   printf 'default-gateway=%s\n' "$gateway"

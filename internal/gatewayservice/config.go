@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Binary      = "/usr/local/lib/roamfin-gateway/roamfin-rules"
+	Binary      = "/usr/lib/roamfin-gateway/roamfin-rules"
 	ConfigPath  = "/etc/roamfin-gateway/config.json"
 	StateDir    = "/etc/roamfin-gateway/state"
 	CaptureDir  = "/var/run/roamfin-gateway-capture"
@@ -150,13 +150,13 @@ START=95
 STOP=10
 start_service() {
  procd_open_instance serve
- procd_set_param command /usr/local/lib/roamfin-gateway/roamfin-rules service --component serve
+ procd_set_param command /usr/lib/roamfin-gateway/roamfin-rules service --component serve
  procd_set_param user roamfin
  procd_set_param group roamfin
  procd_set_param respawn 3600 5 0
  procd_close_instance
  procd_open_instance watch
- procd_set_param command /usr/local/lib/roamfin-gateway/roamfin-rules service --component watch
+ procd_set_param command /usr/lib/roamfin-gateway/roamfin-rules service --component watch
  procd_set_param user roamfin
  procd_set_param group roamfin
  procd_set_param respawn 3600 5 0
@@ -164,7 +164,7 @@ start_service() {
 `
 		if source == "openclash" {
 			script += ` procd_open_instance capture
- procd_set_param command /usr/local/lib/roamfin-gateway/roamfin-rules service --component capture
+ procd_set_param command /usr/lib/roamfin-gateway/roamfin-rules service --component capture
  procd_set_param respawn 3600 5 0
  procd_close_instance
 `

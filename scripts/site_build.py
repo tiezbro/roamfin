@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/gateway.go", "cmd/roamfinctl/enrollment.go", "internal/gateway/probe.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
+    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/gateway.go", "cmd/roamfinctl/remote.go", "cmd/roamfinctl/enrollment.go", "internal/gateway/probe.go", "internal/gateway/remote.go", "internal/gatewayservice/config.go", "internal/gatewayservice/transaction.go", "internal/rulesource/source.go", "internal/rulesource/openclash.go", "internal/rulesource/https.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go", "internal/config/legacy.go",
     "internal/installplan/plan.go", "internal/installplan/uninstall_darwin.go", "internal/installplan/stage.go", "internal/installplan/package_darwin.go",

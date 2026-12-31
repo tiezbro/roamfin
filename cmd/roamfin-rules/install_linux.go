@@ -1,0 +1,701 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	gs "github.com/tiezbro/roamfin/internal/gatewayservice"
+)
+
+const (
+	txnDir       = "/etc/roamfin-gateway-transaction"
+	guardBinary  = txnDir + "/guard"
+	guardService = "roamfin-gateway-guard"
+)
+
+type outputLimit struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *outputLimit) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.Len() {
+		return 0, errors.New("command output limit")
+	}
+	return b.Buffer.Write(p)
+}
+func trustedCommand(ctx context.Context, path string, args []string, cred *syscall.Credential, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	if cred != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
+	}
+	var out outputLimit
+	out.limit = 65536
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = time.Second
+	if e := cmd.Run(); e != nil {
+		return nil, errors.New("gateway command failed")
+	}
+	return out.Bytes(), nil
+}
+func readBounded(path string, limit int64) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("absolute file required")
+	}
+	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() < 1 || st.Size() > limit || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return nil, errors.New("invalid input file")
+	}
+	raw, e := io.ReadAll(io.LimitReader(f, limit+1))
+	if e != nil || int64(len(raw)) > limit {
+		return nil, errors.New("input size limit")
+	}
+	return raw, nil
+}
+func hashBytes(raw []byte) string { v := sha256.Sum256(raw); return hex.EncodeToString(v[:]) }
+func executableImage() ([]byte, error) {
+	path, e := os.Executable()
+	if e != nil {
+		return nil, e
+	}
+	return readBounded(path, 32<<20)
+}
+func gatewayManager() string {
+	if st, e := os.Stat("/sbin/procd"); e == nil && st.Mode().IsRegular() {
+		return "procd"
+	}
+	if st, e := os.Stat("/usr/bin/systemctl"); e == nil && st.Mode().IsRegular() {
+		return "systemd"
+	}
+	return ""
+}
+func hostObservation(ctx context.Context, c gs.Config) (string, error) {
+	bind, e := c.Bind()
+	if e != nil {
+		return "", e
+	}
+	host, _, e := net.SplitHostPort(bind)
+	if e != nil {
+		return "", e
+	}
+	path := "/usr/bin/tailscale"
+	if _, e = os.Stat(path); e != nil {
+		path = "/usr/sbin/tailscale"
+	}
+	raw, e := trustedCommand(ctx, path, []string{"ip", "-4"}, nil, 5*time.Second)
+	if e != nil || strings.TrimSpace(string(raw)) != host {
+		return "", errors.New("configured Tailnet IP not observed on host")
+	}
+	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if e != nil || len(boot) == 0 || len(boot) > 256 {
+		return "", errors.New("host boot identity unavailable")
+	}
+	// A plan is invalidated by reboot or a changed local Tailnet address.
+	return hashBytes([]byte(strings.TrimSpace(string(boot)) + "|" + host + "|" + runtime.GOARCH)), nil
+}
+func dedicatedAccount() (*syscall.Credential, error) {
+	u, e := user.Lookup(gs.ServiceUser)
+	if e != nil {
+		return nil, errors.New("create dedicated unprivileged roamfin account before installation")
+	}
+	g, e := user.LookupGroup(gs.ServiceUser)
+	if e != nil {
+		return nil, errors.New("dedicated service group missing")
+	}
+	uid, e := strconv.ParseUint(u.Uid, 10, 32)
+	if e != nil || uid == 0 {
+		return nil, errors.New("invalid service UID")
+	}
+	gid, e := strconv.ParseUint(g.Gid, 10, 32)
+	if e != nil || gid == 0 || g.Gid != u.Gid {
+		return nil, errors.New("invalid service GID")
+	}
+	raw, e := readBounded("/etc/passwd", 1<<20)
+	if e != nil {
+		return nil, e
+	}
+	valid := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		part := strings.Split(line, ":")
+		if len(part) == 7 && part[0] == gs.ServiceUser && part[2] == u.Uid && part[3] == u.Gid {
+			valid = part[6] == "/bin/false" || part[6] == "/sbin/nologin" || part[6] == "/usr/sbin/nologin"
+		}
+	}
+	if !valid {
+		return nil, errors.New("service account must be non-login")
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true}, nil
+}
+func unitPath(manager, name string) string {
+	if manager == "systemd" {
+		return "/etc/systemd/system/" + name
+	}
+	return "/etc/init.d/" + name
+}
+func guardFile(manager string) gs.ServiceFile {
+	if manager == "systemd" {
+		return gs.ServiceFile{Name: guardService + ".service", Contents: "[Unit]\nDescription=Roamfin independent installation recovery\nBefore=roamfin-gateway-serve.service roamfin-gateway-watch.service roamfin-gateway-capture.service\n[Service]\nType=simple\nExecStart=" + guardBinary + " gateway-guard\nRestart=on-failure\nRestartSec=2\n[Install]\nWantedBy=multi-user.target\n", Mode: 0644}
+	}
+	return gs.ServiceFile{Name: guardService, Contents: "#!/bin/sh /etc/rc.common\nSTART=94\nUSE_PROCD=1\nstart_service() {\n procd_open_instance\n procd_set_param command " + guardBinary + " gateway-guard\n procd_set_param respawn 3600 2 0\n procd_close_instance\n}\n", Mode: 0755}
+}
+func absent(path string) bool { _, e := os.Lstat(path); return os.IsNotExist(e) }
+func writeNew(path string, raw []byte, mode os.FileMode) error {
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if _, e = f.Write(raw); e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	d, e := os.Open(filepath.Dir(path))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func rootDirectory(path string) error {
+	st, e := os.Lstat(path)
+	if e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != 0 {
+		return errors.New("unsafe root directory")
+	}
+	return nil
+}
+func unitOp(ctx context.Context, manager, name, op string) error {
+	if manager == "systemd" {
+		_, e := trustedCommand(ctx, "/usr/bin/systemctl", []string{op, name}, nil, 12*time.Second)
+		return e
+	}
+	_, e := trustedCommand(ctx, unitPath(manager, name), []string{op}, nil, 12*time.Second)
+	return e
+}
+func reload(ctx context.Context, manager string) error {
+	if manager == "systemd" {
+		_, e := trustedCommand(ctx, "/usr/bin/systemctl", []string{"daemon-reload"}, nil, 12*time.Second)
+		return e
+	}
+	return nil
+}
+
+type LinuxInstaller struct {
+	ctx    context.Context
+	image  []byte
+	cred   *syscall.Credential
+	lock   *os.File
+	health []byte
+}
+
+func (l *LinuxInstaller) close() {
+	if l.lock != nil {
+		l.lock.Close()
+		l.lock = nil
+	}
+}
+func (l *LinuxInstaller) preflight(p gs.InstallPlan) error {
+	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
+	if e != nil {
+		return e
+	}
+	for _, path := range []string{txnDir, filepath.Dir(gs.ConfigPath), filepath.Dir(gs.Binary), gs.CaptureDir, unitPath(p.Manager, guardFile(p.Manager).Name)} {
+		if !absent(path) {
+			return errors.New("existing gateway installation or recovery state; clean install blocked")
+		}
+	}
+	for _, f := range files {
+		if !absent(unitPath(p.Manager, f.Name)) {
+			return errors.New("existing service file; clean install blocked")
+		}
+	}
+	for _, path := range []string{"/etc", filepath.Dir(unitPath(p.Manager, files[0].Name)), "/usr/lib"} {
+		if e = rootDirectory(path); e != nil {
+			return errors.New("required root-owned parent missing")
+		}
+	}
+	for _, path := range []string{"/etc", "/usr/lib"} {
+		var stat syscall.Statfs_t
+		if e = syscall.Statfs(path, &stat); e != nil || uint64(stat.Bavail)*uint64(stat.Bsize) < uint64(len(l.image)*2+10*1024*1024) {
+			return errors.New("gateway needs sufficient persistent space for binary and recovery")
+		}
+	}
+	return nil
+}
+func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) error {
+	if e := l.preflight(p); e != nil {
+		return e
+	}
+	if e := os.Mkdir(txnDir, 0700); e != nil {
+		return e
+	}
+	var e error
+	l.lock, e = os.OpenFile(txnDir+"/lock", os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return e
+	}
+	if e = syscall.Flock(int(l.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return e
+	}
+	plan, _ := json.Marshal(p)
+	for _, file := range []struct {
+		path string
+		data []byte
+		mode os.FileMode
+	}{
+		{txnDir + "/plan.json", plan, 0600}, {txnDir + "/deadline", []byte(strconv.FormatInt(deadline.Unix(), 10)), 0600}, {guardBinary, l.image, 0700},
+	} {
+		if e = writeNew(file.path, file.data, file.mode); e != nil {
+			return e
+		}
+	}
+	guard := guardFile(p.Manager)
+	if e = writeNew(unitPath(p.Manager, guard.Name), []byte(guard.Contents), os.FileMode(guard.Mode)); e != nil {
+		return e
+	}
+	if e = reload(l.ctx, p.Manager); e != nil {
+		return e
+	}
+	if e = unitOp(l.ctx, p.Manager, guard.Name, "enable"); e != nil {
+		return e
+	}
+	if e = unitOp(l.ctx, p.Manager, guard.Name, "start"); e != nil {
+		return e
+	}
+	// Marker is produced by the separately supervised tool before it waits.
+	for at := time.Now(); time.Since(at) < 10*time.Second; {
+		if data, e := readBounded(txnDir+"/guard-ready", 128); e == nil && string(data) == p.Task {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("rollback guard did not acknowledge")
+}
+func (l *LinuxInstaller) Install(p gs.InstallPlan) error {
+	if e := os.Mkdir(filepath.Dir(gs.Binary), 0755); e != nil {
+		return e
+	}
+	if e := os.Mkdir(filepath.Dir(gs.ConfigPath), 0755); e != nil {
+		return e
+	}
+	if e := os.Mkdir(gs.StateDir, 0700); e != nil {
+		return e
+	}
+	if e := os.Chown(gs.StateDir, int(l.cred.Uid), int(l.cred.Gid)); e != nil {
+		return e
+	}
+	if e := writeNew(gs.Binary, l.image, 0755); e != nil {
+		return e
+	}
+	config, _ := json.Marshal(p.Config)
+	if e := writeNew(gs.ConfigPath, config, 0644); e != nil {
+		return e
+	}
+	if _, e := trustedCommand(l.ctx, gs.Binary, []string{"init-key", "--state", gs.StateDir}, l.cred, 8*time.Second); e != nil {
+		return e
+	}
+	if _, e := trustedCommand(l.ctx, gs.Binary, []string{"init-tls", "--state", gs.StateDir, "--endpoint", p.Config.Endpoint}, l.cred, 8*time.Second); e != nil {
+		return e
+	}
+	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
+	if e != nil {
+		return e
+	}
+	for _, f := range files {
+		if e = writeNew(unitPath(p.Manager, f.Name), []byte(f.Contents), os.FileMode(f.Mode)); e != nil {
+			return e
+		}
+	}
+	return reload(l.ctx, p.Manager)
+}
+func (l *LinuxInstaller) Start(p gs.InstallPlan) error {
+	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
+	if e != nil {
+		return e
+	}
+	for _, f := range files {
+		if e = unitOp(l.ctx, p.Manager, f.Name, "start"); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (l *LinuxInstaller) Verify(p gs.InstallPlan, deadline time.Time) error {
+	for time.Now().Before(deadline.Add(-20 * time.Second)) {
+		raw, e := trustedCommand(l.ctx, gs.Binary, []string{"service", "--component", "health"}, l.cred, 12*time.Second)
+		if e == nil {
+			l.health = raw
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return errors.New("gateway mTLS health not verified")
+}
+func (l *LinuxInstaller) Enable(p gs.InstallPlan) error {
+	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
+	if e != nil {
+		return e
+	}
+	for _, f := range files {
+		if e = unitOp(l.ctx, p.Manager, f.Name, "enable"); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (l *LinuxInstaller) Commit(p gs.InstallPlan) error {
+	if len(l.health) == 0 {
+		return errors.New("no service health evidence")
+	}
+	if e := writeNew(txnDir+"/health.json", l.health, 0600); e != nil {
+		return e
+	}
+	if e := writeNew(txnDir+"/committed", []byte(p.Task), 0600); e != nil {
+		return e
+	}
+	// Once the terminal receipt is durable the guard must never roll back.
+	// A failed disable leaves it inert on later boots; no success is undone.
+	guard := guardFile(p.Manager)
+	_ = unitOp(context.Background(), p.Manager, guard.Name, "stop")
+	_ = unitOp(context.Background(), p.Manager, guard.Name, "disable")
+	return nil
+}
+func (l *LinuxInstaller) Rollback(p gs.InstallPlan) error {
+	// The original SSH context may have disappeared. Recovery is independent.
+	return rollbackGateway(context.Background(), p)
+}
+func rollbackGateway(ctx context.Context, p gs.InstallPlan) error {
+	if !absent(txnDir + "/committed") {
+		return errors.New("successful installation is not an interrupted transaction")
+	}
+	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
+	if e != nil {
+		return e
+	}
+	// Refuse to stop, disable or remove unknown/changed service definitions.
+	for _, f := range files {
+		path := unitPath(p.Manager, f.Name)
+		if absent(path) {
+			continue
+		}
+		if raw, e := readBounded(path, 65536); e != nil || !bytes.Equal(raw, []byte(f.Contents)) {
+			return errors.New("service definition changed; manual review")
+		}
+	}
+	for i := len(files) - 1; i >= 0; i-- {
+		f := files[i]
+		path := unitPath(p.Manager, f.Name)
+		if absent(path) {
+			continue
+		}
+		if e = unitOp(ctx, p.Manager, f.Name, "stop"); e != nil {
+			return e
+		}
+		if e = unitOp(ctx, p.Manager, f.Name, "disable"); e != nil {
+			return e
+		}
+		if e = os.Remove(path); e != nil {
+			return e
+		}
+	}
+	if e = reload(ctx, p.Manager); e != nil {
+		return e
+	}
+	// Preserve generated keys/config and binary for inspection. Never remove
+	// another installation or recursively delete data from an unknown path.
+	for _, pair := range [][2]string{{filepath.Dir(gs.ConfigPath), txnDir + "/archived-config"}, {filepath.Dir(gs.Binary), txnDir + "/archived-binary"}} {
+		if absent(pair[0]) {
+			continue
+		}
+		if !absent(pair[1]) || rootDirectory(pair[0]) != nil {
+			return errors.New("recovery archive conflict")
+		}
+		if e = os.Rename(pair[0], pair[1]); e != nil {
+			return e
+		}
+	}
+	if absent(txnDir + "/rolled-back") {
+		return writeNew(txnDir+"/rolled-back", []byte(p.Task), 0600)
+	}
+	return nil
+}
+func guardRun(ctx context.Context) error {
+	raw, e := readBounded(txnDir+"/plan.json", 32768)
+	if e != nil {
+		return e
+	}
+	p, e := gs.DecodePlan(raw)
+	if e != nil {
+		return e
+	}
+	image, e := executableImage()
+	if e != nil || hashBytes(image) != p.Artifact {
+		return errors.New("guard artifact mismatch")
+	}
+	if !absent(txnDir+"/committed") || !absent(txnDir+"/rolled-back") {
+		return idleGuard(ctx)
+	}
+	deadlineRaw, e := readBounded(txnDir+"/deadline", 128)
+	if e != nil {
+		return e
+	}
+	deadline, e := strconv.ParseInt(string(deadlineRaw), 10, 64)
+	if e != nil {
+		return e
+	}
+	if absent(txnDir + "/guard-ready") {
+		if e = writeNew(txnDir+"/guard-ready", []byte(p.Task), 0600); e != nil {
+			return e
+		}
+	}
+	// Cap the waiting interval even after clock changes or reboot.
+	limit := time.Now().Add(gs.GuardDuration)
+	for time.Now().Unix() < deadline && time.Now().Before(limit) {
+		if !absent(txnDir+"/committed") || !absent(txnDir+"/rolled-back") {
+			return idleGuard(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	f, e := os.OpenFile(txnDir+"/lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	for {
+		if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e == nil {
+			break
+		}
+		if !absent(txnDir+"/committed") || !absent(txnDir+"/rolled-back") {
+			return idleGuard(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	if !absent(txnDir+"/committed") || !absent(txnDir+"/rolled-back") {
+		f.Close()
+		return idleGuard(ctx)
+	}
+	if e = rollbackGateway(context.Background(), p); e != nil {
+		return e
+	}
+	f.Close()
+	return idleGuard(ctx)
+}
+func idleGuard(ctx context.Context) error { <-ctx.Done(); return nil }
+func provisionAccount(ctx context.Context, manager string) error {
+	if _, e := dedicatedAccount(); e == nil {
+		return nil
+	}
+	// No replacement, password changes, or account repair. A name conflict
+	// requires the administrator to inspect it rather than overwriting it.
+	if _, e := user.Lookup(gs.ServiceUser); e == nil {
+		return errors.New("existing account is not suitable")
+	}
+	if _, e := user.LookupGroup(gs.ServiceUser); e == nil {
+		return errors.New("existing group needs explicit review")
+	}
+	switch manager {
+	case "systemd":
+		shell := "/usr/sbin/nologin"
+		if _, e := os.Stat(shell); e != nil {
+			shell = "/sbin/nologin"
+		}
+		if _, e := trustedCommand(ctx, "/usr/sbin/useradd", []string{"--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", shell, gs.ServiceUser}, nil, 15*time.Second); e != nil {
+			return e
+		}
+	case "procd":
+		if _, e := trustedCommand(ctx, "/usr/sbin/addgroup", []string{"-S", gs.ServiceUser}, nil, 10*time.Second); e != nil {
+			return e
+		}
+		if _, e := trustedCommand(ctx, "/usr/sbin/adduser", []string{"-S", "-D", "-H", "-s", "/bin/false", "-G", gs.ServiceUser, gs.ServiceUser}, nil, 10*time.Second); e != nil {
+			return errors.New("service account creation incomplete; inspect dedicated group")
+		}
+	default:
+		return errors.New("unsupported service manager")
+	}
+	_, e := dedicatedAccount()
+	return e
+}
+func transactionStatus(digest string) (map[string]any, error) {
+	raw, e := readBounded(txnDir+"/plan.json", 32768)
+	if e != nil {
+		return nil, e
+	}
+	p, e := gs.DecodePlan(raw)
+	if e != nil {
+		return nil, e
+	}
+	actual, e := p.Digest()
+	if e != nil || actual != digest {
+		return nil, errors.New("transaction differs from confirmed plan")
+	}
+	status := "guard-not-acknowledged"
+	if !absent(txnDir + "/guard-ready") {
+		status = "pending-recovery-or-install"
+	}
+	if !absent(txnDir + "/rolled-back") {
+		status = "rolled-back"
+	}
+	result := map[string]any{"status": status, "taskId": p.Task}
+	if !absent(txnDir + "/committed") {
+		result["status"] = "committed"
+		health, e := readBounded(txnDir+"/health.json", 65536)
+		if e != nil {
+			return nil, e
+		}
+		var v json.RawMessage
+		if e = json.Unmarshal(health, &v); e != nil {
+			return nil, e
+		}
+		result["health"] = v
+	}
+	return result, nil
+}
+func gatewayInstallCommand(ctx context.Context, command string, args []string, out io.Writer) error {
+	if os.Geteuid() != 0 || os.Getuid() != 0 {
+		return errors.New("gateway transaction requires explicit root authorization")
+	}
+	if command == "gateway-account" {
+		if len(args) != 1 || args[0] != "--create-roamfin" {
+			return errors.New("explicit dedicated account creation confirmation required")
+		}
+		if e := provisionAccount(ctx, gatewayManager()); e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"status": "dedicated-account-verified"})
+	}
+	if command == "gateway-status" {
+		f := flag.NewFlagSet(command, flag.ContinueOnError)
+		f.SetOutput(io.Discard)
+		d := f.String("digest", "", "exact gateway plan digest")
+		if e := f.Parse(args); e != nil || f.NArg() != 0 || *d == "" {
+			return errors.New("gateway-status requires plan digest")
+		}
+		v, e := transactionStatus(*d)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(v)
+	}
+	if command == "gateway-guard" {
+		if len(args) != 0 {
+			return errors.New("invalid guard arguments")
+		}
+		return guardRun(ctx)
+	}
+	f := flag.NewFlagSet(command, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	config := f.String("config", "", "canonical gateway config")
+	plan := f.String("plan", "", "canonical gateway plan")
+	digest := f.String("digest", "", "confirmed gateway plan digest")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 {
+		return errors.New("invalid gateway transaction arguments")
+	}
+	image, e := executableImage()
+	if e != nil {
+		return e
+	}
+	manager := gatewayManager()
+	if manager == "" {
+		return errors.New("unsupported gateway service manager")
+	}
+	cred, e := dedicatedAccount()
+	if e != nil {
+		return e
+	}
+	l := &LinuxInstaller{ctx: ctx, image: image, cred: cred}
+	defer l.close()
+	switch command {
+	case "gateway-plan":
+		if *config == "" || *plan != "" || *digest != "" {
+			return errors.New("gateway-plan requires config only")
+		}
+		raw, e := readBounded(*config, 16384)
+		if e != nil {
+			return e
+		}
+		c, e := gs.Decode(raw)
+		if e != nil {
+			return e
+		}
+		target, e := hostObservation(ctx, c)
+		if e != nil {
+			return e
+		}
+		p, e := gs.NewInstallPlan(manager, runtime.GOARCH, target, hashBytes(image), c, time.Now())
+		if e != nil {
+			return e
+		}
+		if e = l.preflight(p); e != nil {
+			return e
+		}
+		raw, e = json.Marshal(p)
+		if e != nil {
+			return e
+		}
+		_, e = out.Write(raw)
+		return e
+	case "gateway-apply":
+		if *config != "" || *plan == "" || *digest == "" {
+			return errors.New("gateway-apply requires exact approved plan and digest")
+		}
+		raw, e := readBounded(*plan, 32768)
+		if e != nil {
+			return e
+		}
+		p, e := gs.DecodePlan(raw)
+		if e != nil {
+			return e
+		}
+		target, e := hostObservation(ctx, p.Config)
+		if e != nil {
+			return e
+		}
+		if e = gs.ExecuteClean(p, *digest, manager, runtime.GOARCH, target, hashBytes(image), time.Now, l); e != nil {
+			return e
+		}
+		_, e = fmt.Fprintln(out, string(l.health))
+		return e
+	default:
+		return errors.New("unknown gateway command")
+	}
+}

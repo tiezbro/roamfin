@@ -116,6 +116,13 @@ func run(args []string, out io.Writer, executor func(string, string, string, ed2
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if len(os.Args) > 1 && (os.Args[1] == "gateway-plan" || os.Args[1] == "gateway-apply" || os.Args[1] == "gateway-guard" || os.Args[1] == "gateway-status" || os.Args[1] == "gateway-account") {
+		if e := gatewayInstallCommand(ctx, os.Args[1], os.Args[2:], os.Stdout); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "service" {
 		if e := configuredService(ctx, os.Args[2:], os.Stdout); e != nil {
 			fmt.Fprintln(os.Stderr, e)
