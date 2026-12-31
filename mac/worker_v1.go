@@ -130,6 +130,10 @@ func workerV1() error {
 			fail("profile-or-lease-unavailable")
 			return
 		}
+		if input.Profile.Preferences.Mode != "auto" && input.Profile.Preferences.Mode != "split" {
+			fail("mode-does-not-authorize-split")
+			return
+		}
 		link := rt.LinkEvidence{Gateway: p.Gateway, MAC: p.MAC, Interface: p.Interface, Source: p.Source, Prefix: p.Prefix, Generation: generation, ObservedAt: now, Stable: true, DefaultTailscale: tunnel, ExitID: exit.ID, ExitIPv4: exit.IPv4, ExitOnline: exit.Online}
 		sink.exitID, sink.exitIP, sink.deviceID, sink.tailnetID = input.Profile.Base.ExitID, input.Profile.Base.ExitIPv4, o.DeviceID, o.TailnetID
 		if e = controller.Tick(a, input.Profile.Base, input.Profile.Binding, o, link, input.Lease, input.SignedRules, time.Now()); e != nil {
