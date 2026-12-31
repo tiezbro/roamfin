@@ -180,6 +180,11 @@ func writeNew(path string, raw []byte, mode os.FileMode) error {
 	if _, e = f.Write(raw); e != nil {
 		return e
 	}
+	// The SSH transport deliberately inherits umask 077. Public program and
+	// config modes must not be silently narrowed by the caller's umask.
+	if e = f.Chmod(mode); e != nil {
+		return e
+	}
 	if e = f.Sync(); e != nil {
 		return e
 	}
@@ -193,6 +198,24 @@ func writeNew(path string, raw []byte, mode os.FileMode) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// Create with an initially private mode and set permissions on the opened
+// directory, independent of the caller's umask; never chmod existing paths.
+func mkdirNew(path string, mode os.FileMode) error {
+	if e := os.Mkdir(path, 0700); e != nil {
+		return e
+	}
+	d, e := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	if e = d.Chmod(mode); e != nil {
+		return e
+	}
+	return d.Sync()
+}
+
 func rootDirectory(path string) error {
 	st, e := os.Lstat(path)
 	if e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != 0 {
@@ -308,13 +331,13 @@ func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) error {
 	return errors.New("rollback guard did not acknowledge")
 }
 func (l *LinuxInstaller) Install(p gs.InstallPlan) error {
-	if e := os.Mkdir(filepath.Dir(gs.Binary), 0755); e != nil {
+	if e := mkdirNew(filepath.Dir(gs.Binary), 0755); e != nil {
 		return e
 	}
-	if e := os.Mkdir(filepath.Dir(gs.ConfigPath), 0755); e != nil {
+	if e := mkdirNew(filepath.Dir(gs.ConfigPath), 0755); e != nil {
 		return e
 	}
-	if e := os.Mkdir(gs.StateDir, 0700); e != nil {
+	if e := mkdirNew(gs.StateDir, 0700); e != nil {
 		return e
 	}
 	if e := os.Chown(gs.StateDir, int(l.cred.Uid), int(l.cred.Gid)); e != nil {
@@ -400,6 +423,40 @@ func (l *LinuxInstaller) Rollback(p gs.InstallPlan) error {
 	// The original SSH context may have disappeared. Recovery is independent.
 	return rollbackGateway(context.Background(), p)
 }
+
+// Move only a newly owned directory. The fallback is a fixed same-parent
+// path for the confirmed task, never a copy or an overwrite. Return the
+// observed archive path even when recovery is resumed after the rename.
+func archiveDirectory(src, primary, fallback string, rename func(string, string) error) (string, error) {
+	hasPrimary := !absent(primary)
+	hasFallback := fallback != "" && !absent(fallback)
+	if (hasPrimary && rootDirectory(primary) != nil) || (hasFallback && rootDirectory(fallback) != nil) || (hasPrimary && hasFallback) {
+		return "", errors.New("recovery archive conflict")
+	}
+	if absent(src) {
+		if hasPrimary {
+			return primary, nil
+		}
+		if hasFallback {
+			return fallback, nil
+		}
+		return "", nil
+	}
+	if hasPrimary || hasFallback || rootDirectory(src) != nil {
+		return "", errors.New("recovery archive conflict")
+	}
+	if e := rename(src, primary); e != nil {
+		if !errors.Is(e, syscall.EXDEV) || fallback == "" {
+			return "", e
+		}
+		if e = rename(src, fallback); e != nil {
+			return "", e
+		}
+		return fallback, nil
+	}
+	return primary, nil
+}
+
 func rollbackGateway(ctx context.Context, p gs.InstallPlan) error {
 	if !absent(txnDir + "/committed") {
 		return errors.New("successful installation is not an interrupted transaction")
@@ -439,15 +496,26 @@ func rollbackGateway(ctx context.Context, p gs.InstallPlan) error {
 	}
 	// Preserve generated keys/config and binary for inspection. Never remove
 	// another installation or recursively delete data from an unknown path.
-	for _, pair := range [][2]string{{filepath.Dir(gs.ConfigPath), txnDir + "/archived-config"}, {filepath.Dir(gs.Binary), txnDir + "/archived-binary"}} {
-		if absent(pair[0]) {
-			continue
-		}
-		if !absent(pair[1]) || rootDirectory(pair[0]) != nil {
-			return errors.New("recovery archive conflict")
-		}
-		if e = os.Rename(pair[0], pair[1]); e != nil {
-			return e
+	if _, e = archiveDirectory(filepath.Dir(gs.ConfigPath), txnDir+"/archived-config", "", os.Rename); e != nil {
+		return e
+	}
+	// /usr and /etc need not share a filesystem. On EXDEV, retain the exact
+	// binary tree beside its original path on the same filesystem and record
+	// that deterministic, task-scoped location in the private transaction.
+	binaryDir := filepath.Dir(gs.Binary)
+	fallback := filepath.Join(filepath.Dir(binaryDir), ".roamfin-gateway-archive-"+p.Task)
+	archived, e := archiveDirectory(binaryDir, txnDir+"/archived-binary", fallback, os.Rename)
+	if e != nil {
+		return e
+	}
+	if archived == fallback {
+		receipt := txnDir + "/binary-archive"
+		if absent(receipt) {
+			if e = writeNew(receipt, []byte(fallback), 0600); e != nil {
+				return e
+			}
+		} else if b, e := readBounded(receipt, 4096); e != nil || string(b) != fallback {
+			return errors.New("recovery archive receipt conflict")
 		}
 	}
 	if absent(txnDir + "/rolled-back") {
