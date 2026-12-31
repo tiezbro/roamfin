@@ -1,0 +1,143 @@
+// The generic v1 worker is an explicitly provisioned alternative to the
+// legacy site worker. It cannot start without a root-owned attestation,
+// shared controller lock and private state. No installer activates it yet.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"reflect"
+	"strings"
+	"time"
+
+	cfg "github.com/tiezbro/roamfin/internal/config"
+	"github.com/tiezbro/roamfin/internal/identity"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
+)
+
+var buildID = "development"
+
+type physicalPath = identity.PhysicalPath
+
+func parsePhysicalDefaults(text string) (string, string, error) {
+	return identity.ParsePhysicalDefaults(text)
+}
+func readPhysicalV1() (physicalPath, error) { return identity.ObservePhysical() }
+func observedTunnel(ip string) bool         { return identity.DefaultTunnel(ip) }
+
+type v1Sink struct {
+	uid                                 uint32
+	exitID, exitIP, deviceID, tailnetID string
+}
+
+func (s *v1Sink) matches(c rt.Candidate) bool {
+	if !time.Now().Before(c.ExpiresAt) {
+		return false
+	}
+	path, e := readPhysicalV1()
+	if e != nil || path.Gateway != c.Gateway || path.Interface != c.Interface || path.Source != c.Source {
+		return false
+	}
+	obs, exit, e := identity.ObserveAsUID(s.uid)
+	return e == nil && obs.DeviceID == s.deviceID && obs.TailnetID == s.tailnetID && exit.Online && exit.ID == s.exitID && exit.IPv4 == s.exitIP && observedTunnel(obs.IPv4.String())
+}
+func (s *v1Sink) Apply(c rt.Candidate) error {
+	if len(c.Prefixes) == 0 || !s.matches(c) {
+		return errors.New("route evidence changed before apply")
+	}
+	text := strings.Join(c.Prefixes, "\n") + "\n"
+	if len(text) > 400000 {
+		return errors.New("rule file too large")
+	}
+	if e := atomic(cidrFile, text); e != nil {
+		return e
+	}
+	if !s.matches(c) {
+		return errors.New("route evidence changed before apply")
+	}
+	if _, e := run(35, admin+"/msroute", "apply", cidrFile, c.Gateway); e != nil {
+		return e
+	}
+	if !s.matches(c) {
+		return errors.New("route evidence changed during apply")
+	}
+	return nil
+}
+func (s *v1Sink) Clear() error { return clear() }
+func workerV1() error {
+	a, e := rt.LoadSystemAttestation()
+	if e != nil {
+		return e
+	}
+	lock, e := rt.AcquireSystemController()
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	floor, e := rt.LoadSystemFloor(a.PolicyEpoch)
+	if e != nil {
+		return e
+	}
+	sink := &v1Sink{uid: a.UID}
+	controller := rt.Controller{Floor: floor, Sink: sink, Persist: rt.SaveSystemFloor}
+	var last physicalPath
+	var lastObs identity.Observation
+	var lastExit identity.ExitObservation
+	var lastTunnel bool
+	generation := uint64(1)
+	status := func(state string) {
+		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now()}); e != nil {
+			log.Print("v1 worker status unavailable")
+			_ = controller.Stop()
+		}
+	}
+	fail := func(reason string) { _ = controller.Stop(); status(reason) }
+	loop(func() {
+		current, e := rt.LoadSystemAttestation()
+		if e != nil || !reflect.DeepEqual(current, a) {
+			fail("attestation-changed")
+			return
+		}
+		o, exit, e := identity.ObserveAsUID(a.UID)
+		if e != nil {
+			last = physicalPath{}
+			generation++
+			fail("identity-unavailable")
+			return
+		}
+		p, e := readPhysicalV1()
+		if e != nil {
+			last = physicalPath{}
+			generation++
+			fail("network-waiting")
+			return
+		}
+		tunnel := observedTunnel(o.IPv4.String())
+		if p != last || o != lastObs || exit != lastExit || tunnel != lastTunnel {
+			last, lastObs, lastExit, lastTunnel = p, o, exit, tunnel
+			generation++
+			fail("network-settling")
+			return
+		}
+		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now()}); e != nil {
+			fail("status-unavailable")
+			return
+		}
+		now := time.Now()
+		input, e := cfg.LoadWorkerInput(a.UID, o, now)
+		if e != nil {
+			fail("profile-or-lease-unavailable")
+			return
+		}
+		link := rt.LinkEvidence{Gateway: p.Gateway, MAC: p.MAC, Interface: p.Interface, Source: p.Source, Prefix: p.Prefix, Generation: generation, ObservedAt: now, Stable: true, DefaultTailscale: tunnel, ExitID: exit.ID, ExitIPv4: exit.IPv4, ExitOnline: exit.Online}
+		sink.exitID, sink.exitIP, sink.deviceID, sink.tailnetID = input.Profile.Base.ExitID, input.Profile.Base.ExitIPv4, o.DeviceID, o.TailnetID
+		if e = controller.Tick(a, input.Profile.Base, input.Profile.Binding, o, link, input.Lease, input.SignedRules, time.Now()); e != nil {
+			status("route-not-authorized")
+			return
+		}
+		status("route-active")
+	}, func() { _ = controller.Stop(); status("stopped") })
+	return nil
+}
+func printWorkerProtocol() { fmt.Printf("{\"protocol\":%d,\"build\":%q}\n", rt.Protocol, buildID) }

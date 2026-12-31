@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
 	"log"
 	"net"
 	"os"
@@ -410,8 +411,23 @@ func main() {
 	if len(os.Args) != 2 {
 		log.Fatal("use agent, status, sync, worker or cleanup")
 	}
+	if os.Args[1] == "protocol-v1" {
+		printWorkerProtocol()
+		return
+	}
 	if os.Getuid() == 0 {
+		if os.Args[1] == "worker-v1" {
+			if err := workerV1(); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if os.Args[1] == "worker" {
+			lock, err := rt.AcquireSystemController()
+			if err != nil {
+				log.Fatal(err)
+			}
+			defer lock.Close()
 			worker()
 			return
 		}

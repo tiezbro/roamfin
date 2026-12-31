@@ -86,3 +86,58 @@ func ParseStatus(raw []byte) (Observation, error) {
 	out.Online = true
 	return out, nil
 }
+
+// ExitObservation is independent selected-peer evidence from status JSON.
+// It does not prove that the system default route actually uses the tunnel.
+type ExitObservation struct {
+	ID, IPv4 string
+	Online   bool
+}
+
+func ParseSelectedExit(raw []byte) (ExitObservation, error) {
+	if len(raw) == 0 || len(raw) > maxStatus {
+		return ExitObservation{}, errors.New("status unavailable")
+	}
+	var s struct {
+		BackendState   string
+		ExitNodeStatus *struct {
+			ID     string
+			Online bool
+		}
+		Peer map[string]struct {
+			ID           string
+			Online       bool
+			TailscaleIPs []string
+		}
+	}
+	if json.Unmarshal(raw, &s) != nil || s.BackendState != "Running" || s.ExitNodeStatus == nil || !s.ExitNodeStatus.Online || !isNodeID(s.ExitNodeStatus.ID) {
+		return ExitObservation{}, errors.New("selected exit not observed")
+	}
+	var result ExitObservation
+	for _, p := range s.Peer {
+		if p.ID != s.ExitNodeStatus.ID || !p.Online {
+			continue
+		}
+		if result.ID != "" {
+			return ExitObservation{}, errors.New("ambiguous selected peer")
+		}
+		result.ID = p.ID
+		for _, v := range p.TailscaleIPs {
+			ip, e := netip.ParseAddr(v)
+			if e != nil {
+				return ExitObservation{}, errors.New("invalid selected peer address")
+			}
+			if ip.Is4() {
+				if !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || ip.String() == "100.100.100.100" || result.IPv4 != "" {
+					return ExitObservation{}, errors.New("ambiguous selected peer address")
+				}
+				result.IPv4 = ip.String()
+			}
+		}
+	}
+	if result.ID == "" || result.IPv4 == "" {
+		return ExitObservation{}, errors.New("selected peer unavailable")
+	}
+	result.Online = true
+	return result, nil
+}

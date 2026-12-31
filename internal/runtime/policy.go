@@ -48,6 +48,19 @@ func BaseDigest(base contract.BaseNetwork) (string, error) {
 	return hex.EncodeToString(d[:]), nil
 }
 
+func BindingFingerprint(a Attestation) string {
+	b, _ := json.Marshal([]any{a.UID, a.BaseID, a.DeviceID, a.TailnetID, a.Role, a.PublisherKey, a.BaseDigest})
+	d := sha256.Sum256(b)
+	return hex.EncodeToString(d[:])
+}
+func ProfileFingerprint(base contract.BaseNetwork, b contract.LocalBinding) (string, error) {
+	d, e := BaseDigest(base)
+	if e != nil {
+		return "", e
+	}
+	return BindingFingerprint(Attestation{UID: b.UID, BaseID: b.BaseID, DeviceID: b.DeviceID, TailnetID: b.TailnetID, Role: b.Role, PublisherKey: b.PublisherKey, BaseDigest: d}), nil
+}
+
 type LinkEvidence struct {
 	Gateway   string
 	MAC       string

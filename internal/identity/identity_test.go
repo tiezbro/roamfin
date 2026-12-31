@@ -65,3 +65,18 @@ func TestFailClosed(t *testing.T) {
 		t.Fatal("ambiguous address accepted")
 	}
 }
+
+func TestSelectedExitRequiresPeer(t *testing.T) {
+	m := makeStatus(1, "100.101.102.10")
+	m["ExitNodeStatus"] = map[string]any{"ID": "nExampleGateway", "Online": true}
+	raw, _ := json.Marshal(m)
+	if _, e := ParseSelectedExit(raw); e == nil {
+		t.Fatal("unlisted peer accepted")
+	}
+	m["Peer"] = map[string]any{"one": map[string]any{"ID": "nExampleGateway", "Online": true, "TailscaleIPs": []string{"100.101.102.1"}}}
+	raw, _ = json.Marshal(m)
+	exit, e := ParseSelectedExit(raw)
+	if e != nil || exit.IPv4 != "100.101.102.1" || !exit.Online {
+		t.Fatal(exit, e)
+	}
+}

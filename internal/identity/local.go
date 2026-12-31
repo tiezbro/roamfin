@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -60,4 +61,38 @@ func ObserveLocal() (User, Observation, error) {
 	}
 	obs, e := ParseStatus(out.Bytes())
 	return u, obs, e
+}
+
+// ObserveAsUID is used only by a root-owned worker. The official CLI is
+// executed with the attested login's UID/GID and no root supplementary groups.
+func ObserveAsUID(uid uint32) (Observation, ExitObservation, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || uid < 501 {
+		return Observation{}, ExitObservation{}, errors.New("root worker identity required")
+	}
+	u, e := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if e != nil || u.Uid != strconv.FormatUint(uint64(uid), 10) || !filepath.IsAbs(u.HomeDir) {
+		return Observation{}, ExitObservation{}, errors.New("attested login unavailable")
+	}
+	gid, e := strconv.ParseUint(u.Gid, 10, 32)
+	if e != nil || gid == 0 {
+		return Observation{}, ExitObservation{}, errors.New("attested group unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tailscaleCLI, "status", "--json")
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TAILSCALE_BE_CLI=1", "HOME=" + u.HomeDir}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
+	cmd.WaitDelay = time.Second
+	var out limitedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	if e = cmd.Run(); e != nil {
+		return Observation{}, ExitObservation{}, errors.New("attested login status unavailable")
+	}
+	o, e := ParseStatus(out.Bytes())
+	if e != nil {
+		return Observation{}, ExitObservation{}, e
+	}
+	exit, _ := ParseSelectedExit(out.Bytes())
+	return o, exit, nil
 }
