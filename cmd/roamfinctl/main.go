@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/contract"
+	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
 )
 
@@ -36,14 +38,20 @@ type localUser struct {
 type identityProbe func() (localUser, identity.Observation, error)
 
 type inspector struct {
-	Protocol       int    `json:"protocol"`
-	UID            int    `json:"uid,omitempty"`
-	Identity       string `json:"identity"`
-	DeviceID       string `json:"deviceId,omitempty"`
-	TailnetBinding string `json:"tailnetBinding,omitempty"`
-	IPv4           string `json:"ipv4,omitempty"`
+	Protocol         int    `json:"protocol"`
+	UID              int    `json:"uid,omitempty"`
+	Identity         string `json:"identity"`
+	DeviceID         string `json:"deviceId,omitempty"`
+	TailnetBinding   string `json:"tailnetBinding,omitempty"`
+	IPv4             string `json:"ipv4,omitempty"`
+	LocalFingerprint string `json:"localFingerprint,omitempty"`
 }
 
+func fingerprint(u localUser, o identity.Observation) string {
+	raw, _ := json.Marshal([]string{strconv.Itoa(u.UID), o.DeviceID, o.TailnetID})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
 func systemUser() (localUser, error) {
 	uid := os.Getuid()
 	if uid < 501 || uid != os.Geteuid() {
@@ -112,7 +120,7 @@ type verification struct {
 
 func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	if len(args) == 0 {
-		return errors.New("usage: roamfinctl inspect | verify | version")
+		return errors.New("usage: roamfinctl inspect | plan | verify | version")
 	}
 	switch args[0] {
 	case "version":
@@ -131,8 +139,57 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			v.DeviceID = o.DeviceID
 			v.TailnetBinding = o.TailnetID
 			v.IPv4 = o.IPv4.String()
+			v.LocalFingerprint = fingerprint(u, o)
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "plan":
+		flags := flag.NewFlagSet("plan", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		role := flags.String("role", "", "administrator, team-member or shared-exit")
+		base := flags.String("base", "", "Base Network ID")
+		task := flags.String("task", "", "task ID (generated when omitted)")
+		source := flags.String("inventory", "", "locally prepared inventory JSON")
+		if e := flags.Parse(args[1:]); e != nil || flags.NArg() != 0 || *base == "" || *source == "" {
+			return errors.New("plan requires --role --base --inventory")
+		}
+		u, observed, e := probe()
+		if e != nil || !observed.Online || u.UID < 501 {
+			return errors.New("local identity not observed")
+		}
+		raw, e := safeRead(*source)
+		if e != nil {
+			return e
+		}
+		var inv deploy.Inventory
+		if json.Unmarshal(raw, &inv) != nil {
+			return errors.New("invalid inventory")
+		}
+		canonical, e := json.Marshal(inv)
+		if e != nil || !bytes.Equal(canonical, raw) {
+			return errors.New("inventory must be canonical; unknown fields rejected")
+		}
+		if inv.Local.Scope != deploy.Local || inv.Local.Identity != fingerprint(u, observed) {
+			return errors.New("local inventory identity changed")
+		}
+		if *task == "" {
+			*task, e = contract.NewID()
+			if e != nil {
+				return e
+			}
+		}
+		p, e := deploy.BuildPlan(*task, *base, uint32(u.UID), contract.Role(*role), inv)
+		if e != nil {
+			return e
+		}
+		d, e := p.Digest()
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(struct {
+			Status string      `json:"status"`
+			Plan   deploy.Plan `json:"plan"`
+			Digest string      `json:"digest"`
+		}{"proposal-only", p, d})
 	case "verify":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)

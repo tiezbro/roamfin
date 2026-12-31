@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/tiezbro/roamfin/internal/contract"
+	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
 	"net/netip"
 	"os"
@@ -63,5 +64,27 @@ func TestVerify(t *testing.T) {
 	}
 	if e = run([]string{"apply"}, &b, nil, now); e == nil {
 		t.Fatal("unimplemented mutation exposed")
+	}
+}
+
+func TestPlanReadOnly(t *testing.T) {
+	u := localUser{UID: 503}
+	o := identity.Observation{Online: true, DeviceID: "nExampleLocal", TailnetID: "sample"}
+	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
+	inv := deploy.Inventory{Local: deploy.Target{Scope: deploy.Local, Identity: fingerprint(u, o)}, Components: map[deploy.Component]deploy.State{deploy.LocalWorker: deploy.Missing, deploy.LocalAgent: deploy.Ready}}
+	raw, _ := json.Marshal(inv)
+	path := filepath.Join(t.TempDir(), "inventory")
+	if e := os.WriteFile(path, raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	args := []string{"plan", "--role", "team-member", "--base", "00000000000000000000000000000001", "--inventory", path}
+	var out bytes.Buffer
+	if e := run(args, &out, probe, time.Now()); e != nil || !bytes.Contains(out.Bytes(), []byte("proposal-only")) {
+		t.Fatal(e)
+	}
+	// Local identity is re-observed before planning, not taken from the inventory.
+	o.DeviceID = "nDifferent"
+	if e := run(args, &out, probe, time.Now()); e == nil {
+		t.Fatal("stale inventory accepted")
 	}
 }

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
     "cmd/roamfinctl/main.go", "internal/identity/identity.go",
+    "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/contract/contract.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "desktop/build.sh", "desktop/package-release.sh",
