@@ -357,3 +357,10 @@ func validFingerprint(v string) bool {
 	b, e := hex.DecodeString(v)
 	return e == nil && len(b) == 32 && strings.ToLower(v) == v
 }
+
+// HasEnrollment validates only the local signed enrollment and actual key.
+// It deliberately does not contact the server or prove server-side access.
+func HasEnrollment(dir string, pinned ed25519.PublicKey, base, endpoint string, role contract.Role, now time.Time) bool {
+	_, _, e := readEnrollment(dir, pinned, base, endpoint, role, now)
+	return e == nil
+}

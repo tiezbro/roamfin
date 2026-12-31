@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"strconv"
 	"syscall"
@@ -34,22 +35,35 @@ type localUser = identity.User
 type identityProbe func() (localUser, identity.Observation, error)
 
 type inspector struct {
-	Protocol         int    `json:"protocol"`
-	UID              int    `json:"uid,omitempty"`
-	Identity         string `json:"identity"`
-	DeviceID         string `json:"deviceId,omitempty"`
-	TailnetBinding   string `json:"tailnetBinding,omitempty"`
-	IPv4             string `json:"ipv4,omitempty"`
-	LocalFingerprint string `json:"localFingerprint,omitempty"`
-	ProfileStatus    string `json:"profileStatus,omitempty"`
-	ProfileName      string `json:"profileName,omitempty"`
-	ProfileMode      string `json:"profileMode,omitempty"`
-	ProfileRole      string `json:"profileRole,omitempty"`
-	ProfileRevision  uint64 `json:"profileRevision,omitempty"`
-	ProfileFallback  bool   `json:"profileFallback"`
-	RuntimeState     string `json:"runtimeState,omitempty"`
-	AgentState       string `json:"agentState,omitempty"`
-	AgentBuild       string `json:"agentBuild,omitempty"`
+	Protocol         int      `json:"protocol"`
+	UID              int      `json:"uid,omitempty"`
+	Identity         string   `json:"identity"`
+	DeviceID         string   `json:"deviceId,omitempty"`
+	TailnetBinding   string   `json:"tailnetBinding,omitempty"`
+	IPv4             string   `json:"ipv4,omitempty"`
+	LocalFingerprint string   `json:"localFingerprint,omitempty"`
+	ProfileStatus    string   `json:"profileStatus,omitempty"`
+	ProfileName      string   `json:"profileName,omitempty"`
+	ProfileMode      string   `json:"profileMode,omitempty"`
+	ProfileRole      string   `json:"profileRole,omitempty"`
+	ProfileRevision  uint64   `json:"profileRevision,omitempty"`
+	ProfileFallback  bool     `json:"profileFallback"`
+	RuntimeState     string   `json:"runtimeState,omitempty"`
+	AgentState       string   `json:"agentState,omitempty"`
+	AgentBuild       string   `json:"agentBuild,omitempty"`
+	ExitID           string   `json:"profileExitId,omitempty"`
+	ExitIP           string   `json:"profileExitIPv4,omitempty"`
+	LAN              []string `json:"profileLan,omitempty"`
+	Location         string   `json:"profileLocation,omitempty"`
+	RuleRevision     uint64   `json:"ruleRevision,omitempty"`
+	RuleCount        int      `json:"ruleCount,omitempty"`
+	RuleExpires      int64    `json:"ruleExpires,omitempty"`
+	RuleSample       string   `json:"ruleSample,omitempty"`
+	Enrollment       string   `json:"enrollmentStatus,omitempty"`
+	WorkerObserved   int64    `json:"workerObservedAt,omitempty"`
+	AgentObserved    int64    `json:"agentObservedAt,omitempty"`
+	ObservedGateway  string   `json:"profileObservedGateway,omitempty"`
+	ObservedMAC      string   `json:"profileObservedMac,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -126,13 +140,39 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						v.ProfileRole = string(p.Binding.Role)
 						v.ProfileRevision = p.Preferences.Revision
 						v.ProfileFallback = p.Preferences.AllowFallback
+						v.ExitID = p.Base.ExitID
+						v.ExitIP = p.Base.ExitIPv4
+						v.LAN = p.Base.LAN
+						v.Location = "waiting"
+						v.Enrollment = "not-enrolled"
+						if ruleservice.HasEnrollment(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now) {
+							v.Enrollment = "locally-verified"
+						}
+						cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: ed25519.PublicKey(p.Binding.PublisherKey)}
+						if rule, e := cache.Current(now); e == nil {
+							if effective, e := rule.EffectiveDirect(); e == nil && len(effective) > 0 {
+								v.RuleRevision = rule.Revision
+								v.RuleCount = len(effective)
+								v.RuleExpires = rule.Expires
+								if first, e := netip.ParsePrefix(effective[0]); e == nil {
+									v.RuleSample = first.Addr().String()
+								}
+							}
+						}
 						v.RuntimeState = "not-activated"
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
 							if worker, e := rt.ReadSystemStatus(now); e == nil && worker.BindingFingerprint == fp {
 								v.RuntimeState = worker.State
+								v.WorkerObserved = worker.ObservedAt.Unix()
 								if agent, e := store.AgentStatus(uint32(u.UID), fp, now); e == nil && agent.Build == worker.Build {
 									v.AgentState = agent.State
+									v.AgentObserved = agent.ObservedAt.Unix()
 									v.AgentBuild = agent.Build
+									if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
+										v.Location = agent.Location
+										v.ObservedGateway = agent.PhysicalGateway
+										v.ObservedMAC = agent.PhysicalMAC
+									}
 								}
 							}
 						}

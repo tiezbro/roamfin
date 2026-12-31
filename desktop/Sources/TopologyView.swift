@@ -74,7 +74,7 @@ struct TopologyView:View {
     @State private var selected:Point = .base
     @AppStorage("baseNetworkName") var alias=""
     private var r:Reading{s.last}
-    private var map:RouteMap {RouteMap(r,profile:s.settings,bound:!s.readOnly)}
+    private var map:RouteMap {RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound)}
     private struct Info {
         let title, state, detail:String
         let tone:Color
@@ -92,9 +92,13 @@ struct TopologyView:View {
                         "物理网关  ·  "+r.gateway+"    网络识别  ·  "+r.link,map.physical)
         case .china:
             let label=map.domestic == .local ? "本地直连":map.domestic == .tunnel ? "经出口":"未确认"
+            if s.hasGeneric {
+                let sample=s.genericProfile?.ruleSample ?? "未有有效签名样本"
+                return Info("国内 IPv4",label,"签名样本 "+sample+" 经 "+r.branch+"；有效直连网段 "+r.total.formatted()+"，后台 "+(s.genericProfile?.runtimeState ?? "未激活")+"。",map.domestic)
+            }
             return Info("国内 IPv4",label,"样本 180.101.49.44 经 "+r.branch+"。OpenClash 地址库 "+r.total.formatted()+" 条，托管路由 "+r.managed.formatted()+" 条。",map.domestic)
         case .base:
-            let name=s.readOnly ? "未绑定" : alias.isEmpty ? (s.selectedNode?.name ?? s.settings.exitIP):alias
+            let name=s.hasGeneric ? (s.genericProfile?.profileName ?? "Base Network") : !s.evidenceBound ? "未绑定" : alias.isEmpty ? (s.selectedNode?.name ?? s.evidenceProfile.exitIP):alias
             let peer=s.selectedNode
             let value=map.base == .local ? "局域网直连" : map.base == .tunnel ? peer?.path ?? "经隧道":peer?.online == true ? "在线 · 备用":peer == nil ? "未检测到":"节点离线"
             let note=map.base == .local ? "本地网关匹配。":map.base == .tunnel ? "Tailscale 路由已确认。":"未确认经该节点转发。"
@@ -104,7 +108,8 @@ struct TopologyView:View {
             return Info("公网出口",label,"默认网卡  ·  "+r.internet+"    Exit Node  ·  "+r.exitDisplay+(r.exit.isEmpty ? "":"  ·  "+r.exitName),map.egress)
         case .lan:
             let label=map.subnet == .local ? "局域网直连":map.subnet == .tunnel ? "子网已接收":"未确认"
-            return Info("内网访问",label,(s.readOnly ? "未绑定":s.settings.officeCIDR)+"  ·  "+r.subnet+"    服务连通性需另行测试。",map.subnet)
+            let prefix=s.hasGeneric ? ((s.genericProfile?.profileLan ?? []).first ?? "未授权内网") : (!s.evidenceBound ? "未绑定":s.evidenceProfile.officeCIDR)
+            return Info("内网访问",label,prefix+"  ·  "+r.subnet+"    代表网段的路径证据；服务连通性需另行测试。",map.subnet)
         }
     }
     private func node(_ item:Point,_ width:CGFloat)->some View{
@@ -168,8 +173,13 @@ struct TopologyView:View {
                 }.padding(.horizontal,16).padding(.vertical,12)
             }.clipShape(RoundedRectangle(cornerRadius:16))
             HStack(spacing:16){
-                StatusText(r.running ? "自动切换服务运行中":"自动切换服务未运行",r.running ? .green:.orange)
-                StatusText(r.worker ? "路由服务运行中":"路由服务未运行",r.worker ? .green:.orange)
+                if s.hasGeneric{
+                    StatusText(s.genericProfile?.agentFresh()==true ? "通用用户代理已观察到":"通用用户代理未确认",s.genericProfile?.agentFresh()==true ? .green:.orange)
+                    StatusText(s.genericProfile?.workerFresh()==true ? "通用路由后台已观察到":"通用路由后台未确认",s.genericProfile?.workerFresh()==true ? .green:.orange)
+                }else{
+                    StatusText(r.running ? "自动切换服务运行中":"自动切换服务未运行",r.running ? .green:.orange)
+                    StatusText(r.worker ? "路由服务运行中":"路由服务未运行",r.worker ? .green:.orange)
+                }
                 Spacer()
                 Button("管理服务…"){s.page = .tests}.controlSize(.small)
             }.padding(.horizontal,4)

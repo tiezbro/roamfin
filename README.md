@@ -4,8 +4,8 @@
 <p align="center">
 <a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">Download v0.1.1</a> ·
 <a href="README.zh-CN.md">简体中文</a> ·
-<a href="docs/screenshots.md">All nine screens</a> ·
-<a href="docs/site-build.md">Private build</a> ·
+<a href="docs/screenshots.md">v0.1.1 gallery</a> ·
+<a href="docs/site-build.md">Legacy private build</a> ·
 <a href="LICENSE">MIT</a>
 </p>
 
@@ -19,6 +19,18 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 |---|---|
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
+
+## v0.2.0 development candidate (not released)
+
+The current development branch adds the general-purpose Base Network workflow, without embedding a site profile. The latest published download above remains v0.1.1. The candidate includes:
+
+- Eleven native pages, a live network map backed by observed route samples, and the four network modes. Unbound systems remain read-only.
+- An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
+- Independent signed rule collection, including active OpenClash evidence, trusted local CIDR files and pinned HTTPS sources; last valid snapshots expire rather than being silently renewed on failure.
+- Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
+- Explicit local installation, legacy migration, deactivation, archive and rollback candidates. No background service starts just by opening the app.
+
+These are development and offline verification results, not a release or claim of real-device acceptance. See [development verification](docs/v0.2-development.md), [18-scenario acceptance status](docs/v0.2-acceptance-status.md), and [candidate release notes](docs/release-v0.2.0-draft.md).
 
 ## Get started
 
@@ -45,4 +57,4 @@ With Xcode 26, Go 1.24 or later and Python 3.10 or later installed, run these co
 ./desktop/preview.sh
 ```
 
-The first builds the app, checks the source and runs offline tests. The second builds a separate preview with synthetic data. Neither installs a service. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Notices](NOTICE).
+The first builds the app and Linux gateway artifacts, checks the source and runs offline tests. The second builds a separate preview with synthetic data. Neither installs a service. The candidate can be previewed with the `--generic` argument. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md) and [Notices](NOTICE).

@@ -389,6 +389,9 @@ type AgentStatus struct {
 	Build              string    `json:"build"`
 	BindingFingerprint string    `json:"bindingFingerprint"`
 	State              string    `json:"state"`
+	Location           string    `json:"location,omitempty"`
+	PhysicalGateway    string    `json:"physicalGateway,omitempty"`
+	PhysicalMAC        string    `json:"physicalMac,omitempty"`
 	PID                int       `json:"pid"`
 	ObservedAt         time.Time `json:"observedAt"`
 }

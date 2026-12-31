@@ -76,7 +76,8 @@ struct Reading {
     var testTime: Date?
     var testing = false
     var configProblem = false
-    var split: Bool { !exit.isEmpty && managed > 0 && branch == device && usingExit }
+    var genericSplitActive:Bool?
+    var split: Bool { !exit.isEmpty && (genericSplitActive ?? (managed > 0)) && branch == device && usingExit }
     var isOffice: Bool { link == "Base Network" }
     // A configured gateway can be online without carrying this Mac's traffic.
     func exitPeer(_ profile:Profile) -> TailDevice? {
@@ -198,7 +199,7 @@ enum Local {
         let octets=words.compactMap{UInt8($0,radix:16)}
         return octets.count==6 ? octets.map{String(format:"%02x",$0)}.joined(separator:":") : ""
     }
-    static func inspect(_ settings:Profile) -> Reading {
+    static func inspect(_ settings:Profile,generic:GenericProfileStatus?=nil) -> Reading {
         var r=Reading()
         let bound=ServiceController.canManage
         r.version=bound ? ServiceController.generation() : "readonly"
@@ -230,14 +231,28 @@ enum Local {
             else { r.link = settings.officeGateway==r.gateway && canonical(settings.officeMAC)==r.mac ? "Base Network":"外部网络" }
         }
         r.internet=iface("default")
-        r.branch=iface("180.101.49.44")
-        let first=settings.officeCIDR.split(separator:"/").first.map(String.init) ?? ""
-        if bound && !first.isEmpty {r.subnet=iface(first)}
+        if let generic,generic.profileStatus=="profile-saved" {
+            let locationMatches=generic.agentFresh() && generic.profileObservedGateway==r.gateway && !r.mac.isEmpty && generic.profileObservedMac==r.mac
+            switch locationMatches ? generic.profileLocation : "waiting"{
+            case "base":r.link="Base Network"
+            case "away":r.link="外部网络"
+            case "conflict":r.link="网段或网关冲突"
+            default:r.link="识别中"
+            }
+            if let sample=generic.ruleSample,let expiry=generic.ruleExpires,expiry>Int64(Date().timeIntervalSince1970) {r.branch=iface(sample)}
+            if let first=generic.profileLan?.first?.split(separator:"/").first {r.subnet=iface(String(first))}
+            r.genericSplitActive=generic.workerFresh() && generic.runtimeState=="route-active"
+        }else{
+            r.branch=iface("180.101.49.44")
+            let first=settings.officeCIDR.split(separator:"/").first.map(String.init) ?? ""
+            if bound && !first.isEmpty {r.subnet=iface(first)}
+        }
         let dns=output("/usr/sbin/scutil",["--dns"])
         r.dns=field(dns,"nameserver[0]") ?? "—"
         r.listDate=info(path("cn4.txt"))
         r.rules=lastLines(path("cn4.txt"),limit:400000).split(separator:"\n").map(String.init)
         r.total=r.rules.count
+        if let generic,generic.profileStatus=="profile-saved" {r.rules=[];r.total=generic.ruleCount ?? 0;r.managed=0;r.listDate=nil}
         let file=path("install-verify.log")
         r.testTime=info(file)
         if let ln=lastLines(file).split(separator:"\n").last {
@@ -251,7 +266,7 @@ enum Local {
         else if r.tailnet.unlistedExit {r.exit="other";r.exitName="其他出口"}
         // Only gateways belong in the office configuration picker. The Tailscale
         // page uses the full list, including ordinary peers such as Example VM.
-        for p in r.tailnet.devices where !p.isLocal && !p.ipv4.isEmpty && (p.exitCapable || p.id==settings.exitID) {
+        for p in r.tailnet.devices where !p.isLocal && !p.ipv4.isEmpty && (p.exitCapable || p.id==(generic?.profileExitId ?? settings.exitID)) {
             r.nodes.append(Node(id:p.id,name:p.name,ip:p.ipv4,online:p.online,isExit:p.exitCapable,offers:p.allowed,path:p.path))
         }
         r.stamp=Date()
@@ -315,8 +330,31 @@ struct GenericProfileStatus: Decodable, Sendable {
     let runtimeState: String?
     let agentState: String?
     let agentBuild: String?
+    let profileExitId:String?
+    let profileExitIPv4:String?
+    let profileLan:[String]?
+    let profileLocation:String?
+    let ruleRevision:UInt64?
+    let ruleCount:Int?
+    let ruleExpires:Int64?
+    let ruleSample:String?
+    let enrollmentStatus:String?
+    let workerObservedAt:Int64?
+    let agentObservedAt:Int64?
+    let profileObservedGateway:String?
+    let profileObservedMac:String?
+    func workerFresh(now:Date=Date())->Bool{
+        guard let at=workerObservedAt else{return false}
+        let age=now.timeIntervalSince1970-Double(at)
+        return age>=0 && age<=25
+    }
+    func agentFresh(now:Date=Date())->Bool{
+        guard let at=agentObservedAt else{return false}
+        let age=now.timeIntervalSince1970-Double(at)
+        return age>=0 && age<=25
+    }
     enum CodingKeys: String, CodingKey {
-        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, profileExitId, profileExitIPv4, profileLan, profileLocation, ruleRevision, ruleCount, ruleExpires, ruleSample, enrollmentStatus, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac
     }
     static func read() -> Self? {
         guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 12), rc == 0,

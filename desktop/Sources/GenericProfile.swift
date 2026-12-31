@@ -32,7 +32,7 @@ struct GenericModeControls: View {
         }
     }
     var body: some View {
-        if let value = status, value.profileStatus == "profile-saved" {
+        if let value = status ?? (s.preview ? s.genericProfile:nil), value.profileStatus == "profile-saved" {
             BoxGroup("通用 Base Network 模式", foot:"设置保存至本机通用配置。路由启用仍需要已授权的 v1 后台；旧版站点服务不受这些偏好影响。"){
                 Item(value.profileName ?? "Base Network", value.runtimeState == "not-activated" ? "尚未激活后台" : "需以实际运行状态为准","network"){
                     Button("刷新"){refresh()}.disabled(busy)
@@ -70,9 +70,13 @@ struct GenericRulesSync: View {
     @State private var busy = false
     @State private var message = ""
     var body: some View {
-        if status?.profileStatus == "profile-saved" {
+        if let value=status ?? (s.preview ? s.genericProfile:nil), value.profileStatus == "profile-saved" {
             BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
+                Item("规则证书",value.enrollmentStatus=="locally-verified" ? "已核实本机证书（仍需服务端授权）":"尚未完成设备证书授权"){Tail(value.enrollmentStatus=="locally-verified" ? "已核验":"未授权")}
+                Line()
                 RuleEnrollmentControls()
+                Line()
+                Item("有效直连快照",value.ruleRevision.map{"Revision "+String($0)} ?? "没有有效快照"){Tail(value.ruleCount.map{String($0)+" 条"} ?? "—")}
                 Line()
                 Item("更新签名快照",message,"arrow.triangle.2.circlepath"){
                     Button("同步规则"){
@@ -89,7 +93,7 @@ struct GenericRulesSync: View {
                 }
             }
         }
-        if status?.profileRole=="administrator"{GatewayAdminControls()}
+        if (status ?? (s.preview ? s.genericProfile:nil))?.profileRole=="administrator"{GatewayAdminControls()}
         Color.clear.frame(height:0).onAppear{
             guard !s.preview else{return}
             Task{ status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status }
@@ -139,7 +143,7 @@ struct AdminProfileSetup: View {
             Line()
             Item("网络 ID","用于发布和成员核对"){TextField("32 位 ID",text:$baseID).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
-            Item("发布者公钥","独立取得 64 位十六进制公钥"){TextField("公钥",text:$publisher).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("发布者公钥","已有服务器独立取得；新部署后自动回填"){TextField("公钥",text:$publisher).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("当前账号的出口节点"){
                 Picker("出口节点",selection:$target){
@@ -159,17 +163,18 @@ struct AdminProfileSetup: View {
             Item("登记本地可信入口",s.last.gateway+" · "+s.last.mac){
                 Toggle("我确认现在就在 Base Network",isOn:$here).toggleStyle(.checkbox)
             }
-            Line()
+        }.disabled(busy || s.preview)
+        GatewayDeployment(baseID:$baseID,endpoint:$endpoint,publisher:$publisher,alias:$routerAlias)
+        BoxGroup("保存管理员配置",foot:"发布者可来自已有受信服务器，也可在新网关安装取得健康凭证后自动回填。本机保存不启用系统网络服务。"){
             HStack{
                 if busy{ProgressView().controlSize(.small)}
-                Text(message).font(.callout).foregroundStyle(.secondary)
+                Text(message.isEmpty ? "核对网络 ID、出口与发布者公钥":message).font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("保存管理员配置"){
                     s.confirm("保存管理员本机配置？","请核对名称、公钥、出口及已批准的内网范围；不会启动网络服务。",action:"保存"){save()}
                 }.buttonStyle(.borderedProminent).disabled(!ready || busy || s.preview)
             }.padding(15)
-        }.disabled(busy || s.preview)
-        GatewayDeployment(baseID:$baseID,endpoint:$endpoint,publisher:$publisher)
+        }
     }
 }
 
@@ -252,7 +257,7 @@ struct GenericInstallControls: View {
         }
     }
     var body:some View{
-        if status?.profileStatus=="profile-saved"{
+        if (status ?? (s.preview ? s.genericProfile:nil))?.profileStatus=="profile-saved"{
             BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){

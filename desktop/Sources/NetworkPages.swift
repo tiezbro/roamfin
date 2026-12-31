@@ -46,7 +46,15 @@ struct OfficePage:View {
                 Line()
                 Item("物理网关",s.last.mac.isEmpty ? "正在获取硬件地址":s.last.mac,"wifi.router.fill",.indigo){Tail(s.last.gateway)}
             }
-            if !s.readOnly {
+            if s.hasGeneric {
+                BoxGroup("通用 Base Network"){
+                    Item(s.genericProfile?.profileName ?? "Base Network",s.last.link,"network"){Tail(s.genericProfile?.profileRole ?? "—")}
+                    Line()
+                    Item("规则服务与出口","实际节点可见性需核对"){Tail(s.evidenceProfile.exitIP)}
+                    Line()
+                    Item("授权内网"){Tail((s.genericProfile?.profileLan ?? []).isEmpty ? "无" : (s.genericProfile?.profileLan ?? []).joined(separator:", "))}
+                }
+            } else if !s.readOnly {
             BoxGroup("网络识别",foot:"这里只设置这台 Mac 的识别条件。请确保旁路由已经发布对应的子网。"){
                 Item("本地网关",s.settings.officeMAC,"building.2.fill",.blue){ Tail(s.settings.officeGateway) }
                 Line()
@@ -106,7 +114,12 @@ struct LANPage:View {
     @State var selection:Resource?
     var body:some View{
         Detail{
-            if s.readOnly { Integration() } else {
+            if s.hasGeneric {
+              BoxGroup("签名授权内网",foot:"只展示本机已核验配置中的范围。单个代表路径不等于服务权限或连通性。"){
+                  if (s.genericProfile?.profileLan ?? []).isEmpty{Item("没有授权内网","仅共享出口不包含任何子网"){Tail("无")}}
+                  else{ForEach(s.genericProfile?.profileLan ?? [],id:\.self){cidr in Item(cidr,"签名授权范围"){Tail(cidr==s.evidenceProfile.officeCIDR ? s.last.subnet:"需单独检测")};Line()}}
+              }
+            } else if s.readOnly { Integration() } else {
             BoxGroup("内网网段",foot:"Tailscale 的子网接收开关会影响所有已批准的子网。端口测试仅验证 TCP 连接，不验证登录权限。"){
                 Item(s.settings.officeCIDR,s.last.isOffice ? "在 Base Network 内优先使用本地网络":"当前网卡  ·  \(s.last.subnet)","externaldrive.connected.to.line.below.fill",.teal){
                     Tail(s.selectedNode?.offers.contains(s.settings.officeCIDR)==true ? "已发布":"未检测到")
@@ -117,7 +130,7 @@ struct LANPage:View {
                 }
             }
             }
-            BoxGroup("常用服务") {
+            BoxGroup(s.hasGeneric ? "常用服务（书签不代表权限）":"常用服务") {
                 ForEach(s.lan){entry in
                     if entry.id != s.lan.first?.id{Line()}
                     Item(entry.label,entry.url,entry.icon,.blue){

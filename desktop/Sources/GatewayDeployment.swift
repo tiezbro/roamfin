@@ -13,7 +13,7 @@ struct GatewayDeployment: View {
     @State private var port = "22"
     @State private var pin = ""
     @State private var architecture = "amd64"
-    @State private var alias = ""
+    @Binding var alias: String
     @State private var identity = ""
     @State private var message = ""
     @State private var busy = false

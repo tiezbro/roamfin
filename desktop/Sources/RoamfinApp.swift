@@ -105,7 +105,7 @@ struct MenuPanel:View{
                     StatusText(s.last.autoStatus,s.last.good ? .green:.orange)
                 }
                 Spacer()
-                Button{show(.mode){s.pause()}}label:{Image(systemName:s.last.paused ? "play.fill":"pause.fill").frame(width:18,height:18)}.buttonStyle(.glass).buttonBorderShape(.circle).disabled(s.readOnly || !s.last.running).help("暂停或恢复管理")
+                Button{show(.mode){s.pause()}}label:{Image(systemName:s.last.paused ? "play.fill":"pause.fill").frame(width:18,height:18)}.buttonStyle(.glass).buttonBorderShape(.circle).disabled(s.hasGeneric || s.readOnly || !s.last.running).help("暂停或恢复管理")
             }
             Divider()
             Label(s.selectedNode?.path ?? "节点不可见",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
@@ -117,7 +117,7 @@ struct MenuPanel:View{
                     Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if s.last.isCurrent{
+            if s.hasGeneric{Button("通用网络模式…"){show(.mode)}}else if s.last.isCurrent{
                 ForEach(NetMode.allCases){item in
                     Button{show(.mode){s.mode(item)}}label:{
                         HStack{Label(item.title,systemImage:item.symbol);Spacer();if item==s.settings.mode{Image(systemName:"checkmark")}}.contentShape(Rectangle())

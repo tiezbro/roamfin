@@ -11,5 +11,5 @@ plutil -replace CFBundleIdentifier -string io.github.tiezbro.roamfin.preview020 
 plutil -replace CFBundleName -string 'Roamfin Preview' "$dest/Info.plist"
 plutil -replace CFBundleDisplayName -string 'Roamfin Preview' "$dest/Info.plist"
 cp Icon/Icon.icns Icon/Menu.png Resources/Surf.png Resources/SurfDark.png "$dest/Resources/"
-swiftc -swift-version 5 -D RENDER -target arm64-apple-macosx26.0 Sources/*.swift Tests/Preview.swift -o "$dest/MacOS/Roamfin"
+swiftc -swift-version 5 -D RENDER -target arm64-apple-macosx26.0 Sources/*.swift Tests/Preview.swift Tests/PreviewFixture.swift -o "$dest/MacOS/Roamfin"
 codesign -s - --force "$dest/.."

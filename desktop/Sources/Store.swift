@@ -121,7 +121,21 @@ enum Sheet:Identifiable {
     private var pathUpdate:Task<Void,Never>?
     var preview=false
     var readOnly:Bool { !preview && !ServiceController.canManage }
-    var selectedNode:Node? {readOnly ? nil : last.nodes.first{$0.id==settings.exitID && $0.ip==settings.exitIP}}
+    var hasGeneric:Bool {genericProfile?.profileStatus=="profile-saved"}
+    var evidenceProfile:Profile {
+        var p=settings
+        if hasGeneric{
+            p.exitID=genericProfile?.profileExitId ?? ""
+            p.exitIP=genericProfile?.profileExitIPv4 ?? ""
+            p.officeCIDR=genericProfile?.profileLan?.first ?? ""
+        }
+        return p
+    }
+    var evidenceBound:Bool {hasGeneric || !readOnly}
+    var displayMode:NetMode {hasGeneric ? NetMode(rawValue:genericProfile?.profileMode ?? "direct") ?? .direct : settings.mode}
+    var selectedNode:Node? {evidenceBound ? last.nodes.first{$0.id==evidenceProfile.exitID && $0.ip==evidenceProfile.exitIP}:nil}
+    var diagnosticKeys:[String] {hasGeneric && !evidenceProfile.exitIP.isEmpty ? ["网关连接","DNS 解析","百度","Google","ChatGPT"] : Probe.keys}
+    var genericRuntimeReady:Bool {hasGeneric && genericProfile?.workerFresh()==true && genericProfile?.agentFresh()==true && genericProfile?.runtimeState != "stopped" && genericProfile?.runtimeState != "identity-unavailable"}
     var suspended:Bool {last.paused || !last.running}
     init(){
         #if RENDER
@@ -153,19 +167,20 @@ enum Sheet:Identifiable {
         loading=true
         uiLogin=SMAppService.mainApp.status == .enabled
         Task {
-            let (profile,reading,logs)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[String]) in
+            let (profile,reading,logs,generic)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[String],GenericProfileStatus?) in
                 let conf=Local.path("settings.json")
                 var cfg=Profile(), bad=false
                 if ServiceController.canManage && Local.exists(conf){
                     if let data=try? Data(contentsOf:conf),let p=try? JSONDecoder().decode(Profile.self,from:data){cfg=p}else{bad=true}
                 }
-                var r=Local.inspect(cfg)
+                let generic=GenericProfileStatus.read()
+                var r=Local.inspect(cfg,generic:generic)
                 r.configProblem=bad
                 let texts=[Local.path("agent.log"), URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log")]
                 let lines=texts.flatMap { Local.lastLines($0).split(separator:"\n").map(String.init) }
-                return (cfg,r,Array(lines.sorted(by:>).prefix(500)))
+                return (cfg,r,Array(lines.sorted(by:>).prefix(500)),generic)
             }.value
-            last=reading;settings=profile;events=logs;loading=false
+            last=reading;settings=profile;events=logs;genericProfile=generic;loading=false
         }
     }
     func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){
@@ -246,10 +261,11 @@ enum Sheet:Identifiable {
     func runDiagnostics(){
         guard !diagnosing && !preview else{return}
         diagnosing=true;results.removeAll()
-        let p=settings
+        let p=evidenceProfile
+        let keys=diagnosticKeys
         Task {
             await withTaskGroup(of:Outcome.self) { g in
-                for key in Probe.keys {g.addTask{Probe.check(key,p)}}
+                for key in keys {g.addTask{Probe.check(key,p)}}
                 for await o in g {results[o.id]=o}
             }
             diagnosing=false;lastTest=Date();refresh()

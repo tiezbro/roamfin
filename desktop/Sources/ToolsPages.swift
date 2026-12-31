@@ -23,11 +23,11 @@ struct DiagnosticsPage:View {
                     if s.diagnosing{ProgressView().controlSize(.small)}
                     Button(s.lastTest == nil ? "开始诊断":"重新诊断"){s.runDiagnostics()}.disabled(s.diagnosing).buttonStyle(.borderedProminent)
                 }.padding(18)
-                if s.diagnosing{ProgressView(value:Double(s.results.count),total:Double(Probe.keys.count)).padding(.horizontal,18).padding(.bottom,14)}
+                if s.diagnosing{ProgressView(value:Double(s.results.count),total:Double(s.diagnosticKeys.count)).padding(.horizontal,18).padding(.bottom,14)}
             }
-            BoxGroup("检测项目",foot:(s.readOnly ? "未绑定办公室网关，仅检查 DNS 和网站。":"使用 Tailscale 检查网关和 DNS。")+"网站检测通过 IPv4 发出无登录凭据的 HTTPS 请求，并显示系统选用的网卡。"){
-                ForEach(Probe.keys,id:\.self){key in
-                    if key != Probe.keys.first{Line()}
+            BoxGroup("检测项目",foot:(s.evidenceBound ? "使用当前已核对的 Tailscale 出口检查网关和 DNS。":"未绑定，仅检查 DNS 和网站。")+"网站检测通过 IPv4 发出无登录凭据的 HTTPS 请求，并显示系统选用的网卡。"){
+                ForEach(s.diagnosticKeys,id:\.self){key in
+                    if key != s.diagnosticKeys.first{Line()}
                     Item(key,"",icons[key] ?? "network",key=="网关连接" ? .teal:.blue) {
                         if let result=s.results[key]{StatusText(result.value,result.good ? .green:.orange)}
                         else if s.diagnosing{ProgressView().controlSize(.small)}else{Tail("未检测")}
@@ -35,19 +35,28 @@ struct DiagnosticsPage:View {
                 }
             }
             BoxGroup("路由与验收"){
-                Item("国内目标","180.101.49.44","arrow.up.forward",.green){Tail(s.last.branch)}
+                Item("国内目标",s.hasGeneric ? (s.genericProfile?.ruleSample ?? "无有效签名样本") : "180.101.49.44","arrow.up.forward",.green){Tail(s.last.branch)}
                 Line()
                 Item("公网默认路由",s.last.exitName.isEmpty ? "未使用出口节点":s.last.exitName,"network",.indigo){Tail(s.last.internet)}
                 Line()
-                Item("安装时验收",s.last.testTime.map{$0.formatted(date:.abbreviated,time:.shortened)} ?? "暂无记录","checklist",.gray){
+                if s.hasGeneric{Item("通用后台验收","实际产品验收须独立执行"){Tail("未进行正式真机验收")}}else{
+                Item("旧版安装时验收",s.last.testTime.map{$0.formatted(date:.abbreviated,time:.shortened)} ?? "暂无记录","checklist",.gray){
                     if s.last.report.isEmpty{Tail("未检测")}else{
                         StatusText(s.last.report,s.last.report=="通过" ? .green:.orange)
                         Button("详情"){s.page = .logs; s.logType=2}
                     }
                 }
+                }
             }
             Integration()
-            BoxGroup("后台服务",foot:"更换组件仅限 Base Network，并且不能正在使用出口。移除操作会保留配置和日志。"){
+            if s.hasGeneric{
+            BoxGroup("通用后台实际状态",foot:"只展示新后台独立的身份和时效核验。旧版管理控件不参与通用配置。"){
+                Item("特权路由后台",s.genericProfile?.runtimeState ?? "尚未激活"){Tail(s.genericProfile?.workerFresh()==true ? "已观察":"未确认")}
+                Line()
+                Item("用户代理",s.genericProfile?.agentState ?? "尚未激活"){Tail(s.genericProfile?.agentFresh()==true ? "已观察":"未确认")}
+            }
+            }else{
+            BoxGroup("旧版后台服务",foot:"更换组件仅限 Base Network，并且不能正在使用出口。移除操作会保留配置和日志。"){
                 Item("用户代理",s.last.generationLabel,"arrow.triangle.2.circlepath",.blue){
                     StatusText(s.last.running ? "运行中":"未运行",s.last.running ? .green:.orange)
                     Menu("管理"){
@@ -78,6 +87,7 @@ struct DiagnosticsPage:View {
                     }.frame(width:85).disabled(!canEdit)
                 }
                 if !s.readyToManage{Hint("请先连接 Base Network，取消当前出口并等待测试结束。").padding(14)}
+            }
             }
         }
     }
@@ -181,7 +191,7 @@ struct SettingsPage:View{
                 }
             }
             BoxGroup("关于"){
-                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1")+"  ·  Apple 芯片","info.circle",.blue){
+                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0")+"  ·  Apple 芯片","info.circle",.blue){
                     Button("选择更新包…"){update()}.disabled(s.preview || s.readOnly)
                     Button("使用说明"){NSWorkspace.shared.open(Local.resource("Guide.html"))}.disabled(s.preview)
                 }

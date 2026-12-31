@@ -31,11 +31,12 @@ type v1Agent struct {
 	lastAction         string
 	bindingFingerprint string
 	sequence           uint64
+	location           rt.Location
 }
 
 func (a *v1Agent) say(action string) {
 	if a.bindingFingerprint != "" {
-		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, PID: os.Getpid(), ObservedAt: time.Now()})
+		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, Location: string(a.location), PhysicalGateway: a.physical.Gateway, PhysicalMAC: a.physical.MAC, PID: os.Getpid(), ObservedAt: time.Now()})
 	}
 	if action != a.lastAction {
 		log.Print("v1: ", action)
@@ -47,6 +48,7 @@ func (a *v1Agent) noLease(action string) {
 	a.say(action)
 }
 func (a *v1Agent) step() {
+	a.location = rt.Waiting
 	now := time.Now()
 	uid := uint32(a.u.UID)
 	u, o, e := identity.ObserveLocal()
@@ -86,6 +88,7 @@ func (a *v1Agent) step() {
 	a.physical = physical
 	link := rt.LinkEvidence{Gateway: physical.Gateway, MAC: physical.MAC, Interface: physical.Interface, Source: physical.Source, Prefix: physical.Prefix, Generation: worker.Generation, ObservedAt: now, Stable: stable}
 	loc := rt.MatchProfileLocation(profile.Base, profile.Binding.Role, link, now)
+	a.location = loc
 
 	// Rules update is independent of route application. Failure keeps the
 	// last signed snapshot until its explicit expiry; no SSH is used by members.

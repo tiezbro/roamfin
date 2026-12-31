@@ -27,6 +27,12 @@ import Foundation
         r.internet="utun7"; r.subnet="utun7"
         precondition(map().egress == .tunnel && map().subnet == .tunnel && map().base == .tunnel)
         precondition(map().domestic == .local && r.headline=="智能分流")
+        r.genericSplitActive=false
+        precondition(!r.split,"legacy route count must not activate generic split")
+        r.genericSplitActive=true;r.managed=0
+        precondition(r.split,"fresh generic worker and sample route establish split display")
+        r.branch="—";precondition(!r.split && map().domestic == .unknown)
+        r.branch="en0";r.genericSplitActive=nil;r.managed=4302
         r.tailnet=try ts(online:true,accept:false)
         precondition(map().subnet == .unknown)
         r.exit="different-node";r.tailnet=try ts(online:true,accept:true,other:true)

@@ -405,7 +405,11 @@ struct BaseSetupPage:View {
     var body:some View {
         Detail{
             IdentityPreflight()
-            if joining {SignedMemberSetup()} else {LegacyMigrationPreview(); AdminProfileSetup(); AdminFields(creating:true)}
+            if joining {SignedMemberSetup()} else {
+                LegacyMigrationPreview()
+                AdminProfileSetup()
+                DisclosureGroup("旧版预检草稿（可选）"){AdminFields(creating:true)}.padding(.vertical,8)
+            }
         }
     }
 }

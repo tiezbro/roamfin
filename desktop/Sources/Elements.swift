@@ -105,7 +105,9 @@ struct Hint:View{
 struct Integration:View{
     @EnvironmentObject var s:Store
     var body:some View{
-        if s.readOnly{
+        if s.hasGeneric{
+            if !s.genericRuntimeReady {Hint("已保存通用配置；请在网络诊断中完成明确授权的后台安装与激活。","lock")}
+        }else if s.readOnly{
             Hint("当前为只读版本，可查看本机与 Tailscale 状态。自动切换与路由管理需要使用本机配置重新构建。","lock")
         }else if s.last.version=="legacy" || s.last.version=="missing"{
             BoxGroup {
@@ -127,7 +129,7 @@ struct Overview:View {
     var subtitle:String{
         if r.device=="—" {return "连接网络后将自动识别环境"}
         if !r.exit.isEmpty{return "出口节点  ·  "+r.exitName}
-        if r.isOffice{return "Base Network  ·  "+(alias.isEmpty ? r.gateway:alias)}
+        if r.isOffice{return "Base Network  ·  "+(s.hasGeneric ? (s.genericProfile?.profileName ?? r.gateway) : alias.isEmpty ? r.gateway:alias)}
         return r.internet==r.device ? "通过当地网络上网":"默认网卡  ·  "+r.internet
     }
     func stat(_ key:String,_ text:String,_ icon:String) -> some View{
@@ -145,16 +147,16 @@ struct Overview:View {
                             .frame(maxWidth:.infinity,alignment:.trailing)
                     }
                     VStack(alignment:.leading,spacing:7){
-                        StatusText(r.autoStatus,r.good ? .green:.orange)
+                        StatusText(s.hasGeneric ? (s.genericRuntimeReady ? "通用后台已观察到":"通用配置 · 后台未激活") : r.autoStatus,s.hasGeneric ? (s.genericRuntimeReady ? .green:.orange) : (r.good ? .green:.orange))
                         Text(r.headline).font(.system(size:30,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.75)
                         Text(subtitle).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                         HStack(spacing:9){
-                            Button {s.page = .mode} label:{Label(s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.settings.mode.symbol).fontWeight(.medium).padding(.horizontal,4)}
+                            Button {s.page = .mode} label:{Label(s.hasGeneric ? s.displayMode.title : s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.displayMode.symbol).fontWeight(.medium).padding(.horizontal,4)}
                                 .buttonStyle(.glass).controlSize(.regular)
                             Button{ s.pause() }label:{ Image(systemName:r.paused ? "play.fill":"pause.fill").frame(width:16,height:16) }
                                 .buttonStyle(.glass).buttonBorderShape(.circle).help(r.paused ? "恢复自动切换":"暂停自动切换")
                                 .accessibilityLabel(r.paused ? "恢复自动切换":"暂停自动切换")
-                                .disabled(s.readOnly || !r.running || s.busy)
+                                .disabled(s.hasGeneric || s.readOnly || !r.running || s.busy)
                         }.padding(.top,7)
                     }.frame(maxWidth:285,alignment:.leading).padding(.leading,23)
                 }.frame(height:164)
