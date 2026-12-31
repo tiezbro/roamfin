@@ -109,3 +109,46 @@ func TestPublisherCredentialDropsSupplementaryGroups(t *testing.T) {
 		t.Fatalf("unexpected supplementary groups: %q %v", out, e)
 	}
 }
+
+func TestProcdAccountProvisioningPaths(t *testing.T) {
+	type call struct {
+		path string
+		args []string
+	}
+	var calls []call
+	run := func(_ context.Context, path string, args []string, cred *syscall.Credential, _ time.Duration) ([]byte, error) {
+		if cred != nil {
+			t.Fatal("account setup unexpectedly changed execution identity")
+		}
+		calls = append(calls, call{path, args})
+		return nil, nil
+	}
+	if err := procdAccountCommands(context.Background(), false, true, run); err != nil || len(calls) != 1 || calls[0].path != "/bin/sh" || len(calls[0].args) != 2 || calls[0].args[1] != openWrtAccountScript {
+		t.Fatalf("stock OpenWrt did not use native helpers: %v, %v", calls, err)
+	}
+	calls = nil
+	if err := procdAccountCommands(context.Background(), true, true, run); err != nil || len(calls) != 2 || calls[0].path != "/usr/sbin/addgroup" || calls[1].path != "/usr/sbin/adduser" {
+		t.Fatalf("BusyBox path changed: %v, %v", calls, err)
+	}
+	calls = nil
+	if err := procdAccountCommands(context.Background(), false, false, run); err == nil || len(calls) != 0 {
+		t.Fatalf("missing tools did not fail closed: %v, %v", calls, err)
+	}
+}
+
+func TestDedicatedAccountEntriesRejectAliasedIDs(t *testing.T) {
+	passwd := []byte("root:x:0:0:root:/root:/bin/sh\nroamfin:x:32768:32768:roamfin:/nonexistent:/bin/false\n")
+	group := []byte("root:x:0:\nroamfin:x:32768:\n")
+	if !dedicatedAccountEntries(passwd, group, 32768, 32768) {
+		t.Fatal("valid dedicated identity rejected")
+	}
+	for _, fixture := range []struct{ passwd, group []byte }{
+		{append(append([]byte{}, passwd...), []byte("other:x:032768:1:other:/tmp:/bin/sh\n")...), group},
+		{passwd, append(append([]byte{}, group...), []byte("other:x:032768:\n")...)},
+		{[]byte(strings.ReplaceAll(string(passwd), "/bin/false", "/bin/sh")), group},
+	} {
+		if dedicatedAccountEntries(fixture.passwd, fixture.group, 32768, 32768) {
+			t.Fatal("unsafe identity accepted")
+		}
+	}
+}

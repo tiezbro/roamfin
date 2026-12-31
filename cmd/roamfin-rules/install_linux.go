@@ -146,17 +146,52 @@ func dedicatedAccount() (*syscall.Credential, error) {
 	if e != nil {
 		return nil, e
 	}
-	valid := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		part := strings.Split(line, ":")
-		if len(part) == 7 && part[0] == gs.ServiceUser && part[2] == u.Uid && part[3] == u.Gid {
-			valid = part[6] == "/bin/false" || part[6] == "/sbin/nologin" || part[6] == "/usr/sbin/nologin"
-		}
+	groups, e := readBounded("/etc/group", 1<<20)
+	if e != nil {
+		return nil, e
 	}
-	if !valid {
-		return nil, errors.New("service account must be non-login")
+	if !dedicatedAccountEntries(raw, groups, uint32(uid), uint32(gid)) {
+		return nil, errors.New("service account must be non-login with unique UID and GID")
 	}
 	return publisherCredential(uint32(uid), uint32(gid)), nil
+}
+
+// Account allocators differ by distribution. Reject duplicate numeric
+// identities, including a conflicting allocation by another package manager.
+func dedicatedAccountEntries(passwd, group []byte, uid, gid uint32) bool {
+	valid, users, groups := false, 0, 0
+	for _, line := range strings.Split(string(passwd), "\n") {
+		p := strings.Split(line, ":")
+		if len(p) != 7 {
+			continue
+		}
+		u, ue := strconv.ParseUint(p[2], 10, 32)
+		g, ge := strconv.ParseUint(p[3], 10, 32)
+		if ue == nil && u == uint64(uid) {
+			users++
+			if p[0] == gs.ServiceUser && ge == nil && g == uint64(gid) {
+				valid = p[6] == "/bin/false" || p[6] == "/sbin/nologin" || p[6] == "/usr/sbin/nologin"
+			}
+		} else if p[0] == gs.ServiceUser {
+			return false
+		}
+	}
+	for _, line := range strings.Split(string(group), "\n") {
+		p := strings.Split(line, ":")
+		if len(p) != 4 {
+			continue
+		}
+		g, e := strconv.ParseUint(p[2], 10, 32)
+		if e == nil && g == uint64(gid) {
+			if p[0] != gs.ServiceUser {
+				return false
+			}
+			groups++
+		} else if p[0] == gs.ServiceUser {
+			return false
+		}
+	}
+	return valid && users == 1 && groups == 1
 }
 
 // Drop inherited supplementary groups as well as effective UID/GID. A
@@ -600,6 +635,55 @@ func guardRun(ctx context.Context) error {
 	return idleGuard(ctx)
 }
 func idleGuard(ctx context.Context) error { <-ctx.Done(); return nil }
+
+// Stock OpenWrt does not ship BusyBox adduser/addgroup. Its package
+// manager uses the distribution's /lib/functions.sh account helpers.
+// Keep the existing BusyBox path for installations which supply both tools.
+// Distribution helpers use optional, unset package environment variables.
+const openWrtAccountScript = `set -e
+. /lib/functions.sh
+command -v lock >/dev/null
+test -d /var/lock
+lock /var/lock/roamfin-account
+trap 'lock -u /var/lock/roamfin-account' EXIT
+if user_exists roamfin || group_exists roamfin; then exit 1; fi
+gid="$(group_add_next roamfin)"
+case "$gid" in ''|*[!0-9]*) exit 1;; esac
+test "$gid" -gt 0
+user_add roamfin "" "$gid" roamfin /nonexistent /bin/false
+`
+
+type accountRunner func(context.Context, string, []string, *syscall.Credential, time.Duration) ([]byte, error)
+
+func procdAccountCommands(ctx context.Context, busybox, native bool, run accountRunner) error {
+	if busybox {
+		if _, e := run(ctx, "/usr/sbin/addgroup", []string{"-S", gs.ServiceUser}, nil, 10*time.Second); e != nil {
+			return e
+		}
+		if _, e := run(ctx, "/usr/sbin/adduser", []string{"-S", "-D", "-H", "-s", "/bin/false", "-G", gs.ServiceUser, gs.ServiceUser}, nil, 10*time.Second); e != nil {
+			return errors.New("service account creation incomplete; inspect dedicated group")
+		}
+		return nil
+	}
+	if !native {
+		return errors.New("OpenWrt account helpers unavailable; create dedicated non-login account explicitly")
+	}
+	if _, e := run(ctx, "/bin/sh", []string{"-c", openWrtAccountScript}, nil, 20*time.Second); e != nil {
+		return errors.New("OpenWrt service account creation incomplete; inspect dedicated account and group")
+	}
+	return nil
+}
+
+func provisionProcdAccount(ctx context.Context) error {
+	available := func(path string) bool {
+		st, e := os.Stat(path)
+		return e == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0
+	}
+	st, e := os.Lstat("/lib/functions.sh")
+	native := e == nil && st.Mode().IsRegular() && st.Mode().Perm()&0022 == 0 && st.Sys().(*syscall.Stat_t).Uid == 0
+	return procdAccountCommands(ctx, available("/usr/sbin/addgroup") && available("/usr/sbin/adduser"), native, trustedCommand)
+}
+
 func provisionAccount(ctx context.Context, manager string) error {
 	if _, e := dedicatedAccount(); e == nil {
 		return nil
@@ -622,11 +706,8 @@ func provisionAccount(ctx context.Context, manager string) error {
 			return e
 		}
 	case "procd":
-		if _, e := trustedCommand(ctx, "/usr/sbin/addgroup", []string{"-S", gs.ServiceUser}, nil, 10*time.Second); e != nil {
+		if e := provisionProcdAccount(ctx); e != nil {
 			return e
-		}
-		if _, e := trustedCommand(ctx, "/usr/sbin/adduser", []string{"-S", "-D", "-H", "-s", "/bin/false", "-G", gs.ServiceUser, gs.ServiceUser}, nil, 10*time.Second); e != nil {
-			return errors.New("service account creation incomplete; inspect dedicated group")
 		}
 	default:
 		return errors.New("unsupported service manager")
