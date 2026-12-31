@@ -57,7 +57,23 @@ if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /pr
     if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi
     legacy_lock=yes
 fi
-release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rmdir "$lock"; }
+# Record the exact postinstall owner before any service or file mutation.
+# An independent recovery guard can distinguish this process from a reused
+# PID or a different transaction. Never remove a retained lock blindly.
+owner_start=$(ps -p $$ -o lstart= | sed -e 's/^[[:space:]]*//')
+owner_cmd=$(ps -p $$ -o command=)
+owner_boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || true)
+owner_build=$(cat "$source_dir/helper-build")
+if [ -z "$owner_start" ] || [ -z "$owner_cmd" ] || [ -z "$owner_boot" ] || ! [[ "$owner_build" =~ ^[A-Za-z0-9._+-]{1,128}$ ]]; then
+    if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || true; fi
+    rmdir "$lock" || true; die 'could not identify transaction owner'
+fi
+if ! printf 'pid=%s\nstart=%s\ncommand=%s\nboot=%s\nbinding=%s\nbuild=%s\noperation=%s\n' "$$" "$owner_start" "$owner_cmd" "$owner_boot" "$fingerprint" "$owner_build" "$operation" > "$lock/owner"; then
+    rm -f -- "$lock/owner"
+    if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || true; fi
+    rmdir "$lock" || true; die 'could not record transaction owner'
+fi
+release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rm -f -- "$lock/owner" && rmdir "$lock"; }
 
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
 legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no

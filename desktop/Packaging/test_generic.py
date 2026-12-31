@@ -61,6 +61,8 @@ launchctl(){
       [ -f "$TESTDIR/job" ];;
     bootstrap)
       if grep -q worker-v1 "$3"; then
+      owner="$TESTDIR/private/var/db/roamfin-install-v1.lock/owner"
+      if [ -f "$owner" ];then cp "$owner" "$TESTDIR/owner-observed";fi
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
       status_dir="$TESTDIR/private/var/db/roamfin-status"
@@ -88,6 +90,11 @@ launchctl(){
         self.assertTrue((self.status/"worker-status-v1.json").exists())
         self.assertTrue((self.db/"attestation-v1.json").exists())
         self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.lock").exists())
+        owner=dict(line.split("=",1) for line in (self.fs/"owner-observed").read_text().splitlines())
+        self.assertTrue(owner["pid"].isdigit() and owner["start"] and owner["command"] and owner["boot"])
+        self.assertEqual(owner["operation"],"clean-install")
+        self.assertEqual(owner["binding"],"a"*64)
+        self.assertEqual(owner["build"],"fixture-build")
     def test_clean_install_with_group_writable_run_dir(self):
         (self.fs/"private/var/run").chmod(0o775)
         self.run_fixture(True)
