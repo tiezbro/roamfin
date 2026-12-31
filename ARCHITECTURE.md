@@ -1,4 +1,4 @@
-# Roamfin v0.1.0 architecture
+# Roamfin v0.1.1 architecture
 
 ## What the window shows
 
@@ -10,7 +10,7 @@ The public app is an unbound build. Its management controls cannot be enabled by
 
 1. The user agent observes the physical gateway and its MAC address. It waits for a stable link and respects an explicitly selected third-party exit.
 2. At the office, automatic mode releases the office exit and lets the existing local network handle traffic. Away from the office it checks the configured peer and requests the Tailscale exit and optional subnet access.
-3. For split routing, a matching Tailscale default route and a short-lived request allow the privileged worker to apply validated IPv4 prefixes through the physical interface. The C helper records its entries in a ledger for cleanup.
+3. For split routing, a matching Tailscale default route and a short-lived request allow the privileged worker to apply validated IPv4 prefixes through the physical interface. The worker checks the local IPv4 address, interface and gateway on each poll. When any of them changes, it rechecks the direct routes without waiting for the periodic refresh. The C helper uses its ledger to establish ownership and checks the source address on each live route before keeping it. It replaces stale entries and verifies the resulting addresses without changing the selected exit.
 4. The user agent checks connectivity while it owns the exit. If recovery is enabled and repeated checks fail, it can release the exit. The local internet connection can then carry new traffic.
 5. While at the office, the agent can refresh direct prefixes and exclusions from the configured OpenClash installation. A failed refresh leaves the previous valid list intact.
 

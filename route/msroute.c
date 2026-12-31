@@ -36,6 +36,7 @@ struct entry {
     uint32_t gw;
     unsigned index;
     int flags;
+    uint32_t ifa; /* Live RTA_IFA, not part of the ownership ledger. */
 };
 struct table {
     size_t n;
@@ -92,6 +93,10 @@ static bool owned(const struct entry *e, const struct entry *expected) {
            e->gw == expected->gw && (e->flags & (TAG | FORBIDDEN)) == TAG &&
            !!(e->flags & RTF_HOST) == (expected->key.bits == 32);
 }
+/* An obsolete source address makes a route unusable, but still ours to remove. */
+static bool matches(const struct entry *actual, const struct entry *wanted) {
+    return owned(actual, wanted) && actual->ifa == physical_ip;
+}
 
 /* Read compact AF_UNSPEC masks, including a zero-length mask for default. */
 static bool decode(const struct rt_msghdr *h, size_t len, struct entry *e) {
@@ -100,13 +105,13 @@ static bool decode(const struct rt_msghdr *h, size_t len, struct entry *e) {
         return false;
     const uint8_t *p = (const uint8_t *)(h + 1);
     size_t left = h->rtm_msglen - sizeof *h;
-    uint32_t ip[3] = {0};
-    for (int i = 0; i < 3; i++) {
+    uint32_t ip[RTAX_IFA + 1] = {0};
+    for (int i = 0; i <= RTAX_IFA; i++) {
         if (!(h->rtm_addrs & (1 << i))) continue;
         if (left < 4) return false;
         size_t l = p[0], padded = l ? (l + 3) & ~(size_t)3 : 4;
         if (padded > left || (!i && (l < 8 || p[1] != AF_INET))) return false;
-        if (l > 4 && (i == RTAX_NETMASK || p[1] == AF_INET)) {
+        if ((i == RTAX_NETMASK && l > 4) || (l >= 8 && p[1] == AF_INET)) {
             uint32_t v = 0;
             memcpy(&v, p + 4, l >= 8 ? 4 : l - 4);
             ip[i] = ntohl(v);
@@ -116,7 +121,7 @@ static bool decode(const struct rt_msghdr *h, size_t len, struct entry *e) {
     }
     unsigned n = (h->rtm_flags & RTF_HOST) ? 32 : (unsigned)__builtin_popcount(ip[2]);
     if (n < 32 && ip[2] != mask(n)) return false;
-    *e = (struct entry){{ip[0], n}, ip[1], h->rtm_index, h->rtm_flags};
+    *e = (struct entry){{ip[0], n}, ip[1], h->rtm_index, h->rtm_flags, ip[RTAX_IFA]};
     return true;
 }
 struct message {
@@ -153,8 +158,9 @@ static void save_state(const struct table *);
 static int prune(const struct table *old, const struct table *wanted) {
     for (size_t i = 0; i < old->n; i++) {
         const struct entry *e = &old->rows[i];
-        if (!owned(lookup(&current, e->key), e)) continue;
-        if (wanted && owned(lookup(wanted, e->key), e)) continue;
+        const struct entry *actual = lookup(&current, e->key);
+        if (!owned(actual, e)) continue;
+        if (wanted && matches(actual, lookup(wanted, e->key))) continue;
         int rc = mutate(e, RTM_DELETE);
         if (rc && rc != ESRCH) {
             warnx("delete: %s", strerror(rc));
@@ -165,8 +171,9 @@ static int prune(const struct table *old, const struct table *wanted) {
     /* ESRCH may refer to a failed GET. Never discard the only record of a stale route. */
     for (size_t i = 0; i < old->n; i++) {
         const struct entry *e = &old->rows[i];
-        if (wanted && owned(lookup(wanted, e->key), e)) continue;
-        if (owned(lookup(&current, e->key), e)) {
+        const struct entry *actual = lookup(&current, e->key);
+        if (wanted && matches(actual, lookup(wanted, e->key))) continue;
+        if (owned(actual, e)) {
             warnx("removal not confirmed; retaining ledger");
             return EBUSY;
         }
@@ -185,7 +192,7 @@ static int sync_routes(const struct table *wanted, const struct table *old) {
         struct entry e = wanted->rows[i];
         const struct entry *actual = lookup(&current, e.key);
         if (actual) {
-            if (!owned(actual, &e) || !owned(actual, lookup(old, e.key))) continue;
+            if (!matches(actual, &e) || !owned(actual, lookup(old, e.key))) continue;
             kept++;
         }
         push(&plan, e);
@@ -210,7 +217,7 @@ static int sync_routes(const struct table *wanted, const struct table *old) {
     refresh();
     for (size_t i = 0; i < plan.n && !failed; i++) {
         const struct entry *e = &plan.rows[i];
-        if (!owned(lookup(&current, e->key), e)) {
+        if (!matches(lookup(&current, e->key), e)) {
             warnx("post-apply verification failed");
             failed = 1;
         }

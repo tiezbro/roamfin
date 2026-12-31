@@ -2,7 +2,7 @@
 <h1 align="center">Roamfin</h1>
 <p align="center"><strong>出门后，Mac 的流量走哪条路？</strong><br>在一个原生 macOS 窗口里查看 Tailscale 出口、内网连接和国内 IPv4 分流。</p>
 <p align="center">
-<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.0">下载 v0.1.0</a> ·
+<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">下载 v0.1.1</a> ·
 <a href="README.md">English</a> ·
 <a href="docs/screenshots.md">九个页面实拍</a> ·
 <a href="docs/site-build.md">本地专用构建</a> ·
@@ -17,13 +17,13 @@
 
 | 需求 | 使用方式 |
 |---|---|
-| 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.0/Roamfin-0.1.0-arm64.dmg)。网络管理默认只读 |
+| 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
 ## 第一次使用
 
 1. 使用搭载 Apple 芯片、运行 macOS 26 或更高版本的 Mac。需要 Tailscale 功能时，先把[独立版客户端](https://tailscale.com/download/mac)装到「应用程序」并登录自己的账号。
-2. 从[发行页](https://github.com/tiezbro/roamfin/releases/tag/v0.1.0)下载 DMG 与 SHA256SUMS，在下载目录执行 `shasum -a 256 -c SHA256SUMS`。公开版使用本地签名，尚未通过 Apple 公证。若系统拦截，可审阅源码后在本机编译。
+2. 从[发行页](https://github.com/tiezbro/roamfin/releases/tag/v0.1.1)下载 DMG 与 SHA256SUMS，在下载目录执行 `shasum -a 256 -c SHA256SUMS`。公开版使用本地签名，尚未通过 Apple 公证。若系统拦截，可审阅源码后在本机编译。
 3. 打开磁盘映像，把 Roamfin 拖入「应用程序」并启动。按 **⌘9** 进入 Tailscale，核对出口和默认网卡。按 **⌘R** 刷新。
 
 ## 看懂自己的网络

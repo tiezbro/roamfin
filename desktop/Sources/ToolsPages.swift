@@ -174,7 +174,7 @@ struct SettingsPage:View{
                 if !s.readOnly && !s.readyToManage{Hint("请先连接办公室 Wi-Fi，取消当前出口并等待测试结束。").padding(14)}
             }
             BoxGroup("关于"){
-                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0")+"  ·  Apple 芯片","info.circle",.blue){
+                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1")+"  ·  Apple 芯片","info.circle",.blue){
                     Button("选择更新包…"){update()}.disabled(s.preview || s.readOnly)
                     Button("使用说明"){NSWorkspace.shared.open(Local.resource("Guide.html"))}.disabled(s.preview)
                 }

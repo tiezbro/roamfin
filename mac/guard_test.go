@@ -1,12 +1,36 @@
 package main
 
 import (
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestRoutePathChangesOnDHCPRenewal(t *testing.T) {
+	link := link{Mode: "away", Device: "en1", Gateway: "10.0.0.1"}
+	path := func(ip string) routePath {
+		t.Helper()
+		return pathFor(link, []net.Addr{
+			&net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)},
+			&net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("10.0.1.2"), Mask: net.CIDRMask(24, 32)},
+		})
+	}
+	before := path("10.0.0.2")
+	if before == (routePath{}) || before != path("10.0.0.2") || before == path("10.0.0.3") {
+		t.Fatal("worker must invalidate its cached path when only the local IP changes")
+	}
+	if path("10.0.0.1") != (routePath{}) || path("10.0.2.3") != (routePath{}) {
+		t.Fatal("accepted an unusable source address")
+	}
+	link.Device = "en2"
+	if before == path("10.0.0.2") {
+		t.Fatal("worker ignored interface change")
+	}
+}
 
 func TestLeaseChecks(t *testing.T) {
 	uid := uint32(os.Getuid())

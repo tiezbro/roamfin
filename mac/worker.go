@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -49,23 +50,42 @@ func clear() error {
 	}
 	return e
 }
-func desired() string {
+
+// A DHCP renewal can change the source address without changing the gateway.
+// Keep this cache key local to the worker, independent of exit selection.
+type routePath struct{ gateway, device, source string }
+
+func pathFor(l link, addrs []net.Addr) routePath {
+	gw := net.ParseIP(l.Gateway).To4()
+	var path routePath
+	for _, addr := range addrs {
+		n, ok := addr.(*net.IPNet)
+		if ok && n.IP.To4() != nil && n.Contains(gw) && !n.IP.Equal(gw) {
+			path = routePath{l.Gateway, l.Device, n.IP.String()}
+		}
+	}
+	return path
+}
+
+func desired() routePath {
 	gw, err := input(active, 64, 35*time.Second)
 	if err != nil || gw == "" || !defaultTS() {
-		return ""
+		return routePath{}
 	}
 	link := physical()
-	if gw != link.Gateway {
-		return ""
-	}
 	// Installer-only proof on office Wi-Fi, limited to a root-owned window.
-	if link.Mode == "office" && installationWindow() {
-		return gw
+	if gw != link.Gateway || !(link.Mode == "away" || (link.Mode == "office" && installationWindow())) {
+		return routePath{}
 	}
-	if link.Mode != "away" {
-		return ""
+	iface, err := net.InterfaceByName(link.Device)
+	if err != nil || iface.Flags&net.FlagUp == 0 {
+		return routePath{}
 	}
-	return gw
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return routePath{}
+	}
+	return pathFor(link, addrs)
 }
 func installationWindow() bool {
 	fi, err := os.Lstat(db + "/installing")
@@ -75,7 +95,7 @@ func installationWindow() bool {
 	age := time.Since(fi.ModTime())
 	return fi.Mode().IsRegular() && fi.Sys().(*syscall.Stat_t).Uid == 0 && age >= 0 && age < 120*time.Second
 }
-func apply(gw string) error {
+func apply(path routePath) error {
 	raw, e := input(state+"/cn4.txt", 400000, 0)
 	if e != nil {
 		return e
@@ -96,14 +116,14 @@ func apply(gw string) error {
 	if e = atomic(cidrFile, b.String()); e != nil {
 		return e
 	}
-	if desired() != gw {
+	if desired() != path {
 		return errors.New("request changed")
 	}
 	if installationWindow() && !exists(ledger) {
 		if err := atomic(db+"/one.txt", "180.101.49.44/32\n"); err != nil {
 			return err
 		}
-		if _, e := run(7, admin+"/msroute", "apply", db+"/one.txt", gw); e != nil {
+		if _, e := run(7, admin+"/msroute", "apply", db+"/one.txt", path.gateway); e != nil {
 			return e
 		}
 		if !exists(ledger) {
@@ -113,11 +133,11 @@ func apply(gw string) error {
 			return e
 		}
 		log.Print("single-route apply and cleanup verified")
-		if desired() != gw {
+		if desired() != path {
 			return errors.New("request expired after canary")
 		}
 	}
-	out, err := run(35, admin+"/msroute", "apply", cidrFile, gw)
+	out, err := run(35, admin+"/msroute", "apply", cidrFile, path.gateway)
 	if err != nil {
 		return err
 	}
@@ -129,29 +149,29 @@ func apply(gw string) error {
 }
 func worker() {
 	// The user-side lease expires even when the user agent is killed or logs out.
-	var applied string
+	var applied routePath
 	var next time.Time
 	loop(func() {
-		gw := desired()
-		if gw == "" {
+		path := desired()
+		if path == (routePath{}) {
 			if err := clear(); err != nil {
 				log.Print(err)
 			}
-			applied = ""
+			applied = routePath{}
 			return
 		}
-		if applied == gw && exists(ledger) && time.Now().Before(next) {
+		if applied == path && exists(ledger) && time.Now().Before(next) {
 			return
 		}
-		if err := apply(gw); err != nil {
+		if err := apply(path); err != nil {
 			log.Print("apply: ", err)
 			if e := clear(); e != nil {
 				log.Print(e)
 			}
-			applied = ""
+			applied = routePath{}
 			return
 		}
-		applied = gw
+		applied = path
 		next = time.Now().Add(90 * time.Second)
 	}, func() {
 		if err := clear(); err != nil {

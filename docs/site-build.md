@@ -1,4 +1,4 @@
-# Private site build · v0.1.0
+# Private site build · v0.1.1
 
 The public build has no live office identity or route seed. To build for one Mac and an existing OpenClash gateway, prepare a **private** source tree outside all repositories. Keep its contents and packages off public remotes. They contain device identifiers and network configuration.
 
@@ -35,4 +35,4 @@ cd "$HOME/PrivateRoamfin/build-01" && \
   ./desktop/package-release.sh
 ```
 
-Check the resulting files in `desktop/dist/0.1.0/` locally. The private PKG contains privileged components. Review the target account and gateway before installing. Do not run a second controller alongside an existing installation. The DMG alone does not install the route helper. Never attach private artifacts to an issue, CI run or public release.
+Check the resulting files in `desktop/dist/0.1.1/` locally. The private PKG contains privileged components. Review the target account and gateway before installing. Do not run a second controller alongside an existing installation. The DMG alone does not install the route helper. Never attach private artifacts to an issue, CI run or public release.

@@ -4,7 +4,7 @@
 
 /* Only a synthetic routing table is writable in this build. */
 static int fail_after = -1;
-static bool stale_delete;
+static bool stale_delete, wrong_source;
 static unsigned added, removed, saved;
 static struct table fake, journal;
 static void save_state(const struct table *t) {
@@ -22,7 +22,11 @@ static int mutate(const struct entry *e, int op) {
         if (fail_after == 0) return ENETUNREACH;
         if (fail_after > 0) --fail_after;
         assert(!before && lookup(&journal, e->key));
-        push(&fake, *e);
+        struct message msg = encode(*e, RTM_ADD, 1);
+        struct entry installed;
+        assert(decode(&msg.h, msg.h.rtm_msglen, &installed));
+        if (wrong_source) installed.ifa++;
+        push(&fake, installed);
         ++added;
     } else {
         assert(op == RTM_DELETE && before && owned(before, e));
@@ -81,33 +85,73 @@ int main(void) {
     msg = encode(b, RTM_ADD, 2);
     assert(decode(&msg.h, msg.h.rtm_msglen, &decoded) && decoded.key.bits == 32 &&
            decoded.key.dst == b.key.dst);
+    /* Darwin dump: compact /24 mask, variable-length link address, IPv4 IFA. */
+    msg = encode(a, RTM_ADD, 3);
+    unsigned char *tail = (unsigned char *)&msg.addr[2];
+    tail[0] = 7;
+    tail[1] = AF_UNSPEC;
+    memset(tail + 8, 0, 8);
+    tail[8] = 8;
+    tail[9] = AF_LINK;
+    struct sockaddr_in src = {.sin_len = sizeof src, .sin_family = AF_INET,
+                              .sin_addr.s_addr = htonl(0xc0a8320a)};
+    msg.addr[3] = src;
+    msg.h.rtm_addrs |= RTA_IFP | RTA_IFA;
+    msg.h.rtm_msglen = sizeof msg.h + 3 * sizeof src + 16;
+    assert(decode(&msg.h, msg.h.rtm_msglen, &decoded) && decoded.ifa == 0xc0a8320a &&
+           !compare(&decoded, &a));
+    msg.h.rtm_msglen--;
+    assert(!decode(&msg.h, msg.h.rtm_msglen, &decoded));
     static struct table requested, empty;
+    physical_ip = 0xc0a8320a;
     push(&requested, a);
     push(&requested, b);
     assert(sync_routes(&requested, &journal) == 0 && added == 2 && removed == 0);
     unsigned n = saved;
     assert(sync_routes(&requested, &journal) == 0 && added == 2 && removed == 0 && saved == n);
+    /* DHCP renewal without a gateway or interface change, including a /32. */
+    physical_ip++;
+    assert(sync_routes(&requested, &journal) == 0 && added == 4 && removed == 2);
+    n = saved;
+    assert(!sync_routes(&requested, &journal) && added == 4 && removed == 2 && saved == n);
     requested.rows[0].gw = h;
     requested.rows[1].gw = h;
-    assert(sync_routes(&requested, &journal) == 0 && added == 4 && removed == 2);
+    assert(sync_routes(&requested, &journal) == 0 && added == 6 && removed == 4);
+    /* The old ledger has no source column. Only the stale member should move. */
+    assert(!journal.rows[0].ifa && !journal.rows[1].ifa);
+    fake.rows[1].ifa--;
+    stale_delete = true;
+    assert(sync_routes(&requested, &journal) != 0 && journal.n == 2 && fake.n == 2);
+    stale_delete = false;
+    assert(!sync_routes(&requested, &journal) && added == 7 && removed == 5);
+    assert(fake.rows[1].ifa == physical_ip);
     fake.rows[0].flags &= ~RTF_PROTO1;
     assert(!sync_routes(&empty, &journal) && fake.n == 1 && !journal.n);
+    fake.rows[0].ifa--;
     assert(!sync_routes(&requested, &journal) && fake.n == 2 && journal.n == 1);
+    assert(fake.rows[0].ifa != physical_ip);
     assert(!sync_routes(&empty, &journal) && fake.n == 1 && !journal.n);
     fprintf(stderr, "[expected test injection] second add will report ENETUNREACH\n");
     fake.n = 0;
     fail_after = 1;
     assert(sync_routes(&requested, &journal) != 0 && fake.n == 0 && journal.n == 0);
-    /* A kill between a successful write and the next write leaves intents in the journal. */
     fail_after = -1;
+    fprintf(stderr, "[expected test injection] kernel installed the wrong source\n");
+    wrong_source = true;
+    assert(sync_routes(&requested, &journal) != 0 && fake.n == 0 && journal.n == 0);
+    wrong_source = false;
+    /* A kill between a successful write and the next write leaves intents in the journal. */
     journal = requested;
     fake.n = 0;
     push(&fake, requested.rows[0]);
     assert(!sync_routes(&empty, &journal) && !fake.n && !journal.n);
     /* A matching tag without a journal must never be adopted. */
-    push(&fake, a);
+    struct entry foreign = requested.rows[0];
+    foreign.ifa = physical_ip - 1;
+    push(&fake, foreign);
     assert(!sync_routes(&empty, &journal) && fake.n == 1);
     assert(!sync_routes(&requested, &journal) && fake.n == 2 && journal.n == 1);
+    assert(fake.rows[0].ifa == foreign.ifa && !lookup(&journal, foreign.key));
     /* Simulate the deployment-scale dataset without a PF_ROUTE write. */
     assert(!sync_routes(&empty, &journal));
     fake.n = requested.n = 0;
@@ -115,6 +159,9 @@ int main(void) {
         push(&requested, route(0x65200000u + 256u * i, 24, g));
     assert(sync_routes(&requested, &journal) == 0 && fake.n == 4303);
     assert(sync_routes(&requested, &journal) == 0 && fake.n == 4303);
+    physical_ip++;
+    assert(!sync_routes(&requested, &journal) && fake.n == 4303);
+    for (size_t i = 0; i < fake.n; i++) assert(fake.rows[i].ifa == physical_ip);
     fprintf(stderr, "[expected test injection] delete cannot locate a still-present route\n");
     stale_delete = true;
     assert(sync_routes(&empty, &journal) != 0 && fake.n == 4303 && journal.n == 4303);
