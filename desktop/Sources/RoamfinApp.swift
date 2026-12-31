@@ -148,6 +148,10 @@ struct MenuPanel:View{
     var body:some Scene {
         Window("Roamfin",id:"main"){
             Dashboard().environmentObject(store)
+                .onOpenURL { url in
+                    guard url.isFileURL && url.pathExtension.lowercased() == "roamfin" else { return }
+                    store.incomingProfileURL = url; store.page = .join
+                }
                 .onAppear{theme()}
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)){_ in store.scheduleNetworkRefresh()}
                 .onChange(of:style){theme()}

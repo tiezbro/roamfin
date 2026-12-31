@@ -10,8 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "internal/identity/identity.go",
+    "cmd/roamfinctl/main.go", "internal/identity/identity.go", "internal/identity/local.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
+    "internal/config/config.go", "internal/config/store.go",
     "internal/contract/contract.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "desktop/build.sh", "desktop/package-release.sh",

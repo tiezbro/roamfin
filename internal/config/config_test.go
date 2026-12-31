@@ -1,0 +1,130 @@
+//go:build darwin || linux
+
+package config
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"github.com/tiezbro/roamfin/internal/contract"
+	"github.com/tiezbro/roamfin/internal/identity"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+const demoID = "00000000000000000000000000000001"
+
+func demo(now time.Time) contract.TeamProfile {
+	return contract.TeamProfile{Schema: 1, BaseID: demoID, Name: "Example", Role: contract.TeamMember, Revision: 1, Issued: now.Unix() - 1, Expires: now.Unix() + 60, ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", RuleEndpoint: "https://100.101.102.1/v1/rules", LAN: []string{"192.168.50.0/24"}}
+}
+func identityFixture() identity.Observation {
+	return identity.Observation{DeviceID: "nExampleLocal", TailnetID: "example", IPv4: netip.MustParseAddr("100.101.102.10"), Online: true}
+}
+func TestJoinVerification(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	p := demo(now)
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := contract.SignTeam(p, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	o := identityFixture()
+	got, e := Join(raw, pub, demoID, 503, o, nil, now)
+	if e != nil || got.Preferences.Mode != "direct" || got.Binding.Role != p.Role || got.Binding.SSHRouter != "" {
+		t.Fatal(got, e)
+	}
+	if _, e = Join(raw, pub, demoID, 503, o, &got, now); e == nil {
+		t.Fatal("replay")
+	}
+	changed := got
+	changed.Base.LAN = []string{"192.168.51.0/24"}
+	if e = changed.Validate(503, o, now); e == nil {
+		t.Fatal("unsigned LAN accepted")
+	}
+	changed = got
+	changed.Binding.Role = contract.Administrator
+	if e = changed.Validate(503, o, now); e == nil {
+		t.Fatal("role promotion")
+	}
+	changed = got
+	changed.Base.Engine = "cidr-file"
+	if e = changed.Validate(503, o, now); e == nil {
+		t.Fatal("untrusted source")
+	}
+	if e = got.Validate(504, o, now); e == nil {
+		t.Fatal("wrong uid")
+	}
+	o.TailnetID = "different"
+	if e = got.Validate(503, o, now); e == nil {
+		t.Fatal("wrong identity")
+	}
+	o = identityFixture()
+	if e = got.Validate(503, o, now.Add(time.Minute)); e == nil {
+		t.Fatal("expired profile active")
+	}
+	p.Revision = 2
+	p.Issued = now.Add(time.Minute).Unix()
+	p.Expires = p.Issued + 60
+	newRaw, e := contract.SignTeam(p, key, now.Add(time.Minute))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = Join(newRaw, pub, demoID, 503, o, &got, now.Add(time.Minute)); e != nil {
+		t.Fatal("valid higher revision cannot recover", e)
+	}
+}
+func TestStorePreservesPrior(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("ordinary user only")
+	}
+	uid := uint32(os.Getuid())
+	home := t.TempDir()
+	_ = os.Chmod(home, 0700)
+	st, e := UserStore(home, uid, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Unix(1000000, 0)
+	p := demo(now)
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	raw, _ := contract.SignTeam(p, key, now)
+	o := identityFixture()
+	if _, e = st.AcceptTeam(raw, pub, demoID, uid, o, now); e != nil {
+		t.Fatal(e)
+	}
+	other, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, e = st.AcceptTeam(raw, other, demoID, uid, o, now); e == nil {
+		t.Fatal("publisher change accepted")
+	}
+	if _, e = st.AcceptTeam(raw, pub, demoID, uid, o, now); e == nil {
+		t.Fatal("same revision accepted")
+	}
+	got, e := st.Load(uid, o, now)
+	if e != nil || got.TeamRevision != 1 {
+		t.Fatal("invalid input replaced prior", e)
+	}
+}
+func TestStoreSymlink(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("ordinary user only")
+	}
+	uid := uint32(os.Getuid())
+	home := t.TempDir()
+	_ = os.Chmod(home, 0700)
+	target := t.TempDir()
+	if e := os.Symlink(target, filepath.Join(home, ".local")); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := UserStore(home, uid, true); e == nil {
+		t.Fatal("symlink parent accepted")
+	}
+	entries, _ := os.ReadDir(target)
+	if len(entries) > 0 {
+		t.Fatal("wrote outside intended home")
+	}
+}

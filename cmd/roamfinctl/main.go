@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,26 +14,19 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"os/user"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/tiezbro/roamfin/internal/config"
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
 )
 
 const cliProtocol = 1
-const tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-const maxStatus = 8 << 20
 
-type localUser struct {
-	UID  int
-	Home string
-}
+type localUser = identity.User
 type identityProbe func() (localUser, identity.Observation, error)
 
 type inspector struct {
@@ -45,6 +37,8 @@ type inspector struct {
 	TailnetBinding   string `json:"tailnetBinding,omitempty"`
 	IPv4             string `json:"ipv4,omitempty"`
 	LocalFingerprint string `json:"localFingerprint,omitempty"`
+	ProfileStatus    string `json:"profileStatus,omitempty"`
+	ProfileName      string `json:"profileName,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -52,45 +46,7 @@ func fingerprint(u localUser, o identity.Observation) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
-func systemUser() (localUser, error) {
-	uid := os.Getuid()
-	if uid < 501 || uid != os.Geteuid() {
-		return localUser{}, errors.New("requires ordinary login user")
-	}
-	u, e := user.LookupId(strconv.Itoa(uid))
-	if e != nil || u.Uid != strconv.Itoa(uid) || !filepath.IsAbs(u.HomeDir) {
-		return localUser{}, errors.New("login identity unavailable")
-	}
-	return localUser{uid, u.HomeDir}, nil
-}
-
-type limitedBuffer struct{ bytes.Buffer }
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if len(p) > maxStatus-b.Len() {
-		return 0, errors.New("status too large")
-	}
-	return b.Buffer.Write(p)
-}
-func localStatus() (localUser, identity.Observation, error) {
-	u, e := systemUser()
-	if e != nil {
-		return u, identity.Observation{}, e
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, tailscaleCLI, "status", "--json")
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TAILSCALE_BE_CLI=1", "HOME=" + u.Home}
-	cmd.WaitDelay = time.Second
-	var out limitedBuffer
-	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
-	if e = cmd.Run(); e != nil {
-		return u, identity.Observation{}, errors.New("Tailscale status unavailable")
-	}
-	obs, e := identity.ParseStatus(out.Bytes())
-	return u, obs, e
-}
+func localStatus() (localUser, identity.Observation, error) { return identity.ObserveLocal() }
 func safeRead(path string) ([]byte, error) {
 	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if e != nil {
@@ -109,18 +65,24 @@ func safeRead(path string) ([]byte, error) {
 }
 
 type verification struct {
-	Protocol int           `json:"protocol"`
-	Kind     string        `json:"kind"`
-	Status   string        `json:"status"`
-	BaseID   string        `json:"baseId"`
-	Revision uint64        `json:"revision"`
-	Expires  int64         `json:"expires"`
-	Role     contract.Role `json:"role,omitempty"`
+	Protocol       int           `json:"protocol"`
+	Kind           string        `json:"kind"`
+	Status         string        `json:"status"`
+	BaseID         string        `json:"baseId"`
+	Revision       uint64        `json:"revision"`
+	Expires        int64         `json:"expires"`
+	Role           contract.Role `json:"role,omitempty"`
+	Name           string        `json:"name,omitempty"`
+	ExitID         string        `json:"exitId,omitempty"`
+	ExitIPv4       string        `json:"exitIPv4,omitempty"`
+	RuleEndpoint   string        `json:"ruleEndpoint,omitempty"`
+	LAN            []string      `json:"lan,omitempty"`
+	DocumentDigest string        `json:"documentDigest"`
 }
 
 func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	if len(args) == 0 {
-		return errors.New("usage: roamfinctl inspect | plan | verify | version")
+		return errors.New("usage: roamfinctl inspect | plan | verify | join | version")
 	}
 	switch args[0] {
 	case "version":
@@ -140,6 +102,21 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			v.TailnetBinding = o.TailnetID
 			v.IPv4 = o.IPv4.String()
 			v.LocalFingerprint = fingerprint(u, o)
+			v.ProfileStatus = "unbound"
+			if u.Home != "" {
+				store, e := config.UserStore(u.Home, uint32(u.UID), false)
+				if e == nil {
+					p, e := store.Load(uint32(u.UID), o, now)
+					if e == nil {
+						v.ProfileStatus = "profile-saved"
+						v.ProfileName = p.Base.Name
+					} else if !os.IsNotExist(e) {
+						v.ProfileStatus = "identity-or-profile-invalid"
+					}
+				} else if !os.IsNotExist(e) {
+					v.ProfileStatus = "identity-or-profile-invalid"
+				}
+			}
 		}
 		return json.NewEncoder(out).Encode(v)
 	case "plan":
@@ -190,7 +167,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			Plan   deploy.Plan `json:"plan"`
 			Digest string      `json:"digest"`
 		}{"proposal-only", p, d})
-	case "verify":
+	case "verify", "join":
 		flags := flag.NewFlagSet("verify", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		kind := flags.String("kind", "", "team or rules")
@@ -198,6 +175,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		publisher := flags.String("publisher", "", "independently pinned public key (hex)")
 		base := flags.String("base", "", "expected Base Network ID")
 		after := flags.Uint64("after", 0, "last accepted revision")
+		digest := flags.String("digest", "", "exact verified document SHA-256 (required for join)")
 		if e := flags.Parse(args[1:]); e != nil || flags.NArg() != 0 || *file == "" || *base == "" {
 			return errors.New("verify requires --kind --file --publisher --base and optional --after")
 		}
@@ -209,7 +187,12 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		if e != nil {
 			return e
 		}
-		result := verification{Protocol: cliProtocol, Kind: *kind, Status: "signature-verified", BaseID: *base}
+		sum := sha256.Sum256(raw)
+		documentDigest := hex.EncodeToString(sum[:])
+		if args[0] == "join" && (*kind != "team" || *digest != documentDigest) {
+			return errors.New("join requires the exact previously verified team document digest")
+		}
+		result := verification{Protocol: cliProtocol, Kind: *kind, Status: "signature-verified", BaseID: *base, DocumentDigest: documentDigest}
 		switch *kind {
 		case "team":
 			p, e := contract.VerifyTeam(raw, ed25519.PublicKey(pub), *base, *after, now)
@@ -217,6 +200,24 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 				return e
 			}
 			result.Revision, result.Expires, result.Role = p.Revision, p.Expires, p.Role
+			result.Name, result.ExitID, result.ExitIPv4, result.RuleEndpoint, result.LAN = p.Name, p.ExitID, p.ExitIPv4, p.RuleEndpoint, p.LAN
+			if args[0] == "join" {
+				u, o, e := probe()
+				if e != nil || !o.Online || u.UID != os.Getuid() || u.UID < 501 {
+					return errors.New("local identity not observed")
+				}
+				if _, e := config.Join(raw, ed25519.PublicKey(pub), *base, uint32(u.UID), o, nil, now); e != nil {
+					return e
+				}
+				store, e := config.UserStore(u.Home, uint32(u.UID), true)
+				if e != nil {
+					return e
+				}
+				if _, e = store.AcceptTeam(raw, ed25519.PublicKey(pub), *base, uint32(u.UID), o, now); e != nil {
+					return e
+				}
+				result.Status = "profile-saved-not-authorized"
+			}
 		case "rules":
 			s, e := contract.VerifyRules(raw, ed25519.PublicKey(pub), *base, *after, now)
 			if e != nil {

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tiezbro/roamfin/internal/config"
+	"github.com/tiezbro/roamfin/internal/identity"
 	"io"
 	"log"
 	"os"
@@ -332,6 +334,11 @@ func cli(args []string, stdin io.Reader, out io.Writer) error {
 	switch args[0] {
 	case "defaults":
 		return json.NewEncoder(out).Encode(defaults())
+	case "profile-status":
+		if len(args) != 1 {
+			return errors.New("unexpected profile-status arguments")
+		}
+		return profileStatus(out, identity.ObserveLocal, time.Now())
 	case "validate":
 		b, e := io.ReadAll(io.LimitReader(stdin, maxSettings+1))
 		if e != nil {
@@ -395,6 +402,30 @@ func cli(args []string, stdin io.Reader, out io.Writer) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// profileStatus reads the same private profile as roamfinctl. The legacy
+// agent remains guarded until the privileged v1 protocol is installed.
+func profileStatus(out io.Writer, probe func() (identity.User, identity.Observation, error), now time.Time) error {
+	u, o, e := probe()
+	state := "identity-unavailable"
+	if e == nil && o.Online {
+		state = "unbound"
+		st, e := config.UserStore(u.Home, uint32(u.UID), false)
+		if e == nil {
+			if _, e = st.Load(uint32(u.UID), o, now); e == nil {
+				state = "saved-not-activated"
+			} else if !os.IsNotExist(e) {
+				state = "profile-invalid"
+			}
+		} else if !os.IsNotExist(e) {
+			state = "profile-invalid"
+		}
+	}
+	return json.NewEncoder(out).Encode(struct {
+		Protocol int    `json:"protocol"`
+		State    string `json:"state"`
+	}{1, state})
 }
 func main() {
 	if err := cli(os.Args[1:], os.Stdin, os.Stdout); err != nil {

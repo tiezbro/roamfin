@@ -238,7 +238,8 @@ private struct IdentityPreflight: View {
         let protocolVersion: Int
         let uid: Int?
         let identity: String
-        enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", uid, identity }
+        let profileStatus: String?
+        enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", uid, identity, profileStatus }
     }
     var body: some View {
         BoxGroup("本机身份"){
@@ -254,6 +255,8 @@ private struct IdentityPreflight: View {
                                   let value = try? JSONDecoder().decode(Result.self, from: data),
                                   value.protocolVersion == 1 else { return "检查工具不可用" }
                             guard let uid = value.uid, uid >= 501 else { return "登录用户未核实" }
+                            if value.profileStatus == "profile-saved" { return "本机配置已保存 · 尚未授权部署" }
+                            if value.profileStatus == "identity-or-profile-invalid" { return "本机配置或身份需核对" }
                             return value.identity == "observed" ? "身份已观测 · 尚未授权" : "Tailscale 身份未核实"
                         }.value
                         summary = result
@@ -265,12 +268,138 @@ private struct IdentityPreflight: View {
     }
 }
 
+private struct SignedMemberSetup: View {
+    @EnvironmentObject private var s: Store
+    @State private var file: URL?
+    @State private var publisher = ""
+    @State private var baseID = ""
+    @State private var result: Inspection?
+    @State private var running = false
+    @State private var message = ""
+    @State private var sourceChecked = false
+
+    private struct Inspection: Decodable, Sendable {
+        let protocolVersion: Int
+        let status: String
+        let name: String
+        let baseId: String
+        let role: String
+        let exitId: String
+        let exitIPv4: String
+        let ruleEndpoint: String
+        let lan: [String]?
+        let expires: Int
+        let revision: UInt64
+        let documentDigest: String
+        enum CodingKeys: String, CodingKey {
+            case protocolVersion = "protocol", status, name, baseId, role, exitId, exitIPv4, ruleEndpoint, lan, expires, revision, documentDigest
+        }
+    }
+    private var validInput: Bool {
+        file != nil && publisher.wholeMatch(of: #/[A-Fa-f0-9]{64}/#) != nil &&
+        baseID.wholeMatch(of: #/[a-f0-9]{32}/#) != nil
+    }
+    private func reset() { result = nil; message = ""; sourceChecked = false }
+    private func choose(_ url: URL){
+        guard url.isFileURL && url.pathExtension.lowercased() == "roamfin" else { return }
+        file = url; reset()
+    }
+    private func select() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "roamfin") ?? .data]
+        if panel.runModal() == .OK, let url = panel.url { choose(url) }
+    }
+    private func check(saving: Bool) {
+        guard let file, validInput, !running, !s.preview else { return }
+        var args = [saving ? "join" : "verify", "--kind", "team", "--file", file.path,
+                    "--publisher", publisher, "--base", baseID]
+        if saving {
+            guard sourceChecked, let result else { return }
+            args += ["--digest", result.documentDigest]
+        }
+        let request = args
+        let expectedPublisher = publisher, expectedBase = baseID, expectedFile = file
+        running = true
+        Task {
+            let checked = await Task.detached(priority: .utility) { () -> Inspection? in
+                guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, request, timeout: 15),
+                      rc == 0, let data = text.data(using: .utf8),
+                      let output = try? JSONDecoder().decode(Inspection.self, from: data),
+                      output.protocolVersion == 1 else { return nil }
+                return output
+            }.value
+            running = false
+            guard publisher == expectedPublisher && baseID == expectedBase && self.file == expectedFile else { return }
+            if let checked, checked.status == (saving ? "profile-saved-not-authorized" : "signature-verified") {
+                result = checked
+                message = saving ? "已保存本机配置 · 仍需授权和部署" : "签名通过 · 尚未保存或授权"
+                if saving { sourceChecked = false }
+            } else {
+                result = nil; sourceChecked = false
+                message = "未通过。请核对文件、独立来源、有效期、现有配置及本机身份。"
+            }
+        }
+    }
+    var body: some View {
+        BoxGroup("签名团队配置", foot: "从管理员的独立可信渠道核对发布者公钥与 Base Network ID。文件签名通过不代表出口或内网权限已获批。") {
+            Item("配置文件",file?.lastPathComponent ?? "尚未选择", "doc.badge.checkmark") {
+                Button("选择 .roamfin…"){select()}.disabled(running || s.preview)
+            }
+            Line()
+            Item("发布者公钥","64 位十六进制，从独立渠道获取","key") {
+                TextField("公钥",text:$publisher).textFieldStyle(.roundedBorder).frame(width:235).disabled(running || s.preview)
+            }
+            Line()
+            Item("Base Network ID","32 位十六进制，由管理员核对","tag") {
+                TextField("网络 ID",text:$baseID).textFieldStyle(.roundedBorder).frame(width:235).disabled(running || s.preview)
+            }
+            Line()
+            HStack {
+                if running { ProgressView().controlSize(.small) }
+                if !message.isEmpty { Text(message).font(.callout).foregroundStyle(.secondary) }
+                Spacer()
+                Button("核验签名"){check(saving:false)}.disabled(!validInput || running || s.preview)
+            }.padding(16)
+        }
+        if let value = result {
+            BoxGroup("已核验的配置摘要", foot:"保存只写本机私有配置。尚未启动代理、安装组件或更改网络。") {
+                Item("网络名称"){Tail(value.name)}
+                Line()
+                Item("角色"){Tail(value.role == "shared-exit" ? "仅共享出口" : "团队成员")}
+                Line()
+                Item("出口节点", value.exitId){Tail(value.exitIPv4)}
+                Line()
+                Item("规则端点"){Tail(value.ruleEndpoint)}
+                Line()
+                Item("申请内网", "服务端仍须独立核实访问权限"){Tail((value.lan ?? []).isEmpty ? "无":(value.lan ?? []).joined(separator:", "))}
+                Line()
+                Item("版本与到期"){Tail("rev \(value.revision) · "+Date(timeIntervalSince1970:TimeInterval(value.expires)).formatted())}
+                Line()
+                Text("SHA-256 · "+value.documentDigest).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).padding(16)
+            }
+            HStack {
+                Toggle("已独立核对来源、范围和公钥",isOn:$sourceChecked).toggleStyle(.checkbox).disabled(running || s.preview)
+                Spacer()
+                Button("保存已核验配置"){check(saving:true)}
+                    .buttonStyle(.borderedProminent)
+                    .disabled(running || !sourceChecked || s.preview || value.status != "signature-verified")
+            }
+        }
+        DisclosureGroup("旧版未签名草案（仅供预览）"){MemberSetup()}
+            .padding(.top,8)
+        .onChange(of: publisher){reset()}
+        .onChange(of: baseID){reset()}
+        .onAppear{if let url=s.incomingProfileURL {choose(url);s.incomingProfileURL=nil}}
+        .onChange(of:s.incomingProfileURL){if let url=s.incomingProfileURL {choose(url);s.incomingProfileURL=nil}}
+    }
+}
+
 struct BaseSetupPage:View {
     let joining:Bool
     var body:some View {
         Detail{
             IdentityPreflight()
-            if joining {MemberSetup()} else {AdminFields(creating:true)}
+            if joining {SignedMemberSetup()} else {AdminFields(creating:true)}
         }
     }
 }
