@@ -19,6 +19,7 @@ const Schema = 1
 type Preferences struct {
 	Mode          string `json:"mode"`
 	AllowFallback bool   `json:"allowFallback"`
+	Revision      uint64 `json:"revision"`
 }
 type Profile struct {
 	Schema       int                   `json:"schema"`
@@ -88,7 +89,7 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 		return result, errors.New("role changed; rebind explicitly")
 	}
 	samples := []contract.NetworkSample{}
-	preferences := Preferences{Mode: "direct", AllowFallback: false}
+	preferences := Preferences{Mode: "direct", AllowFallback: false, Revision: 1}
 	if prior != nil {
 		samples = prior.Base.Samples
 		preferences = prior.Preferences

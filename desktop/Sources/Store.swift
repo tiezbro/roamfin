@@ -100,6 +100,7 @@ enum Sheet:Identifiable {
 @MainActor final class Store:ObservableObject {
     @Published var page:Page? = .overview
     @Published var incomingProfileURL: URL?
+    @Published var genericProfile: GenericProfileStatus?
     @Published var last=Reading()
     @Published var settings=Profile()
     @Published var loading=false

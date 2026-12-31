@@ -80,3 +80,19 @@ func TestSelectedExitRequiresPeer(t *testing.T) {
 		t.Fatal(exit, e)
 	}
 }
+
+func TestSessionManualTarget(t *testing.T) {
+	m := makeStatus(1, "100.101.102.10")
+	m["Peer"] = map[string]any{"one": map[string]any{"ID": "nExampleGateway", "Online": true, "ExitNodeOption": true, "TailscaleIPs": []string{"100.101.102.1"}}}
+	raw, _ := json.Marshal(m)
+	p := []byte(`{"WantRunning":true,"CorpDNS":true,"ExitNodeID":"nOther"}`)
+	s, e := ParseSession(raw, p, "nExampleGateway", "100.101.102.1")
+	if e != nil || s.SelectedID != "nOther" || !s.TargetOffered || !s.TargetOnline {
+		t.Fatal(s, e)
+	}
+	p = []byte(`{"WantRunning":true,"CorpDNS":true,"ExitNodeIP":"100.101.102.99"}`)
+	s, e = ParseSession(raw, p, "nExampleGateway", "100.101.102.1")
+	if e != nil || s.SelectedID != "unknown-selection" {
+		t.Fatal(s, e)
+	}
+}

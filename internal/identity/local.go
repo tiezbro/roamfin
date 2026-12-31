@@ -96,3 +96,56 @@ func ObserveAsUID(uid uint32) (Observation, ExitObservation, error) {
 	exit, _ := ParseSelectedExit(out.Bytes())
 	return o, exit, nil
 }
+
+func userCommand(u User, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tailscaleCLI, args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TAILSCALE_BE_CLI=1", "HOME=" + u.Home}
+	cmd.WaitDelay = time.Second
+	var out limitedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = io.Discard
+	if e := cmd.Run(); e != nil {
+		return nil, errors.New("local Tailscale operation failed")
+	}
+	return out.Bytes(), nil
+}
+func ReadSession(u User, targetID, targetIP string) (Session, error) {
+	current, e := CurrentUser()
+	if e != nil || current != u {
+		return Session{}, errors.New("login identity changed")
+	}
+	status, e := userCommand(u, "status", "--json")
+	if e != nil {
+		return Session{}, e
+	}
+	prefs, e := userCommand(u, "debug", "prefs")
+	if e != nil {
+		return Session{}, e
+	}
+	return ParseSession(status, prefs, targetID, targetIP)
+}
+
+// ChangeExit is called only by the explicitly provisioned ordinary-user
+// agent. It rechecks login/target identity and selection before invoking the
+// narrow official option. No DNS, route-acceptance, auth or unrelated prefs
+// are changed.
+func ChangeExit(u User, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool) error {
+	s, e := ReadSession(u, targetID, targetIP)
+	if e != nil || s.Observation.DeviceID != expected.DeviceID || s.Observation.TailnetID != expected.TailnetID || s.SelectedID != expectedSelection {
+		return errors.New("exit selection or identity changed")
+	}
+	if selectTarget {
+		if expectedSelection != "" || !s.TargetOffered || !s.TargetOnline || !s.DNSReady {
+			return errors.New("exit not verified")
+		}
+		_, e = userCommand(u, "set", "--exit-node="+targetIP)
+	} else {
+		if expectedSelection != targetID {
+			return errors.New("cannot release unrelated exit")
+		}
+		_, e = userCommand(u, "set", "--exit-node=")
+	}
+	return e
+}

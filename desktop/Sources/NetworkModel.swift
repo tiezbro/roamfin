@@ -301,3 +301,23 @@ enum Local {
         try write(encoder.encode(value),to:file)
     }
 }
+
+struct GenericProfileStatus: Decodable, Sendable {
+    let protocolVersion: Int
+    let profileStatus: String?
+    let profileName: String?
+    let profileMode: String?
+    let profileRole: String?
+    let profileRevision: UInt64?
+    let profileFallback: Bool?
+    let runtimeState: String?
+    enum CodingKeys: String, CodingKey {
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState
+    }
+    static func read() -> Self? {
+        guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 12), rc == 0,
+              let data = text.data(using: .utf8), let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.protocolVersion == 1 else { return nil }
+        return value
+    }
+}

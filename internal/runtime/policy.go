@@ -131,6 +131,16 @@ func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Loc
 	return Away
 }
 
+// Shared-exit members have no Base Network LAN and need not be
+// physically present at the administrator's network. This does not authorize
+// any private ranges; it treats an independently stable physical link as away.
+func MatchProfileLocation(base contract.BaseNetwork, role contract.Role, l LinkEvidence, now time.Time) Location {
+	if role == contract.SharedExit && len(base.Samples) == 0 && len(base.LAN) == 0 && l.valid(now) {
+		return Away
+	}
+	return MatchLocation(base, l, now)
+}
+
 // Lease tells the worker which policy generation and observations the agent
 // intends to use. It is not a grant of privileges, a gateway, or a route list.
 type Lease struct {
@@ -179,7 +189,7 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 	if b.Role == contract.SharedExit && len(base.LAN) > 0 {
 		return out, errors.New("shared exit cannot authorize LAN")
 	}
-	if MatchLocation(base, link, now) != Away || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
+	if MatchProfileLocation(base, b.Role, link, now) != Away || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
 		return out, errors.New("current route evidence not eligible")
 	}
 	if lease.Protocol != Protocol || lease.PolicyEpoch != a.PolicyEpoch || lease.Sequence <= g.Sequence || lease.Generation != link.Generation || lease.BaseID != base.ID || lease.DeviceID != b.DeviceID || lease.ExitID != base.ExitID ||

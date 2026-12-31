@@ -1,0 +1,202 @@
+import SwiftUI
+
+// Native presentation for the generic v1 profile. It never bypasses the
+// legacy service protection; the attested v1 worker has its own status.
+struct GenericModeControls: View {
+    @EnvironmentObject private var s: Store
+    @State private var status: GenericProfileStatus?
+    @State private var busy = false
+    @State private var message = ""
+    private func refresh() {
+        guard !s.preview, !busy else { return }
+        busy = true
+        Task {
+            status = await Task.detached(priority: .utility) { GenericProfileStatus.read() }.value
+            s.genericProfile=status
+            busy = false
+        }
+    }
+    private func change(_ mode: String, fallback: Bool) {
+        guard let revision = status?.profileRevision, !busy, !s.preview else { return }
+        let actions = ["mode","--mode",mode,"--expected-revision",String(revision),"--fallback="+String(fallback)]
+        busy = true
+        Task {
+            let ok = await Task.detached(priority: .utility) {
+                guard let (rc,_) = try? Local.call(Local.resource("roamfinctl").path,actions,timeout:15) else { return false }
+                return rc == 0
+            }.value
+            message = ok ? "偏好已保存；只有获准运行的后台才能应用。" : "未保存，配置或身份可能已变化。"
+            busy = false
+            refresh()
+        }
+    }
+    var body: some View {
+        if let value = status, value.profileStatus == "profile-saved" {
+            BoxGroup("通用 Base Network 模式", foot:"设置保存至本机通用配置。路由启用仍需要已授权的 v1 后台；旧版站点服务不受这些偏好影响。"){
+                Item(value.profileName ?? "Base Network", value.runtimeState == "not-activated" ? "尚未激活后台" : "需以实际运行状态为准","network"){
+                    Button("刷新"){refresh()}.disabled(busy)
+                }
+                Line()
+                ForEach(NetMode.allCases){mode in
+                    Button{
+                        let currentFallback = value.profileFallback ?? false
+                        s.confirm("保存「"+mode.title+"」？","获准运行的通用后台可能改变网络路径。当前配置不自动安装或启动后台。",action:"保存"){change(mode.rawValue,fallback:currentFallback)}
+                    } label: {
+                        Item(mode.title,mode.detail,mode.symbol){
+                            Image(systemName:value.profileMode==mode.rawValue ? "checkmark.circle.fill":"circle")
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(busy)
+                    Line()
+                }
+                Item("允许故障回退到本地","启用后出口故障可能使流量直接经当地网络发出。","arrow.uturn.backward"){
+                    Toggle("允许回退",isOn:Binding(get:{value.profileFallback ?? false},set:{newValue in
+                        s.confirm("调整故障回退？","改变通用后台的本地回退策略。",action:"保存"){change(value.profileMode ?? "direct",fallback:newValue)}
+                    })).labelsHidden().toggleStyle(.switch).disabled(busy)
+                }
+                if !message.isEmpty{Hint(message).padding(12)}
+            }
+        } else if busy {
+            ProgressView().controlSize(.small).padding(6)
+        }
+        // No production access in RENDER previews.
+        Color.clear.frame(height:0).onAppear{refresh()}
+    }
+}
+
+struct GenericRulesSync: View {
+    @EnvironmentObject private var s: Store
+    @State private var status: GenericProfileStatus?
+    @State private var busy = false
+    @State private var message = ""
+    var body: some View {
+        if status?.profileStatus == "profile-saved" {
+            BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
+                Item("更新签名快照",message,"arrow.triangle.2.circlepath"){
+                    Button("同步规则"){
+                        busy=true
+                        Task{
+                            let ok=await Task.detached(priority:.utility){
+                                guard let (rc,_)=try? Local.call(Local.resource("roamfinctl").path,["sync-rules"],timeout:18) else{return false}
+                                return rc==0
+                            }.value
+                            message=ok ? "已核实签名规则；未更改路由":"同步未完成，请检查证书、权限与服务。"
+                            busy=false
+                        }
+                    }.disabled(busy || s.preview)
+                }
+            }
+        }
+        Color.clear.frame(height:0).onAppear{
+            guard !s.preview else{return}
+            Task{ status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status }
+        }
+    }
+}
+
+struct AdminProfileSetup: View {
+    @EnvironmentObject private var s: Store
+    @State private var name=""
+    @State private var baseID=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+    @State private var publisher=""
+    @State private var endpoint=""
+    @State private var target=""
+    @State private var lan=""
+    @State private var routerAlias=""
+    @State private var exitAlias=""
+    @State private var here=false
+    @State private var busy=false
+    @State private var message=""
+    private var candidates:[TailDevice] {s.last.tailnet.devices.filter{!$0.isLocal && $0.exitCapable && !$0.ipv4.isEmpty}}
+    private var selected:TailDevice?{candidates.first{$0.id==target}}
+    private var ready:Bool{
+        !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+        publisher.wholeMatch(of:#/[a-fA-F0-9]{64}/#) != nil && selected != nil && !endpoint.isEmpty &&
+        (!here || (!s.last.mac.isEmpty && s.last.gateway != "—"))
+    }
+    private func save(){
+        guard let peer=selected,ready,!busy,!s.preview else{return}
+        var args=["init-admin","--base",baseID,"--name",name,"--publisher",publisher,"--exit-id",peer.id,
+                  "--exit-ip",peer.ipv4,"--endpoint",endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
+        if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
+        let request=args
+        busy=true
+        Task{
+            let ok=await Task.detached(priority:.utility){
+                guard let (rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:15) else{return false}
+                return rc==0
+            }.value
+            busy=false
+            message=ok ? "管理员本机配置已保存 · 尚未部署或授权":"未保存，请检查字段和本机是否已有配置。"
+        }
+    }
+    var body:some View{
+        BoxGroup("初始化管理员配置",foot:"先在受信规则发布设备生成发布者公钥。本步骤只保存本机配置，不连接 SSH、安装服务或变更网络。若已有配置则拒绝覆盖。"){
+            Item("网络名称"){TextField("Base Network 名称",text:$name).textFieldStyle(.roundedBorder).frame(width:230)}
+            Line()
+            Item("网络 ID","用于发布和成员核对"){TextField("32 位 ID",text:$baseID).textFieldStyle(.roundedBorder).frame(width:230)}
+            Line()
+            Item("发布者公钥","独立取得 64 位十六进制公钥"){TextField("公钥",text:$publisher).textFieldStyle(.roundedBorder).frame(width:230)}
+            Line()
+            Item("当前账号的出口节点"){
+                Picker("出口节点",selection:$target){
+                    Text("选择节点").tag("")
+                    ForEach(candidates){peer in Text(peer.name+" · "+peer.ipv4).tag(peer.id)}
+                }.labelsHidden().frame(width:230)
+            }
+            Line()
+            Item("规则服务 HTTPS 端点"){TextField("https://…/v1/rules",text:$endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
+            Line()
+            Item("获批内网范围","可留空，多个 CIDR 用逗号分隔"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
+            Line()
+            Item("本机 SSH 别名","选填；不含密码、私钥内容"){
+                VStack{TextField("管理设备别名",text:$routerAlias);TextField("独立出口别名",text:$exitAlias)}.textFieldStyle(.roundedBorder).frame(width:230)
+            }
+            Line()
+            Item("登记本地可信入口",s.last.gateway+" · "+s.last.mac){
+                Toggle("我确认现在就在 Base Network",isOn:$here).toggleStyle(.checkbox)
+            }
+            Line()
+            HStack{
+                if busy{ProgressView().controlSize(.small)}
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("保存管理员配置"){
+                    s.confirm("保存管理员本机配置？","请核对名称、公钥、出口及已批准的内网范围；不会启动网络服务。",action:"保存"){save()}
+                }.buttonStyle(.borderedProminent).disabled(!ready || busy || s.preview)
+            }.padding(15)
+        }.disabled(busy || s.preview)
+    }
+}
+
+struct GenericTrustEntrance: View {
+    @EnvironmentObject private var s: Store
+    @State private var status:GenericProfileStatus?
+    @State private var busy=false
+    @State private var message=""
+    var body:some View{
+        if status?.profileStatus=="profile-saved" && status?.profileRole != "shared-exit" {
+            BoxGroup("通用配置可信入口",foot:"只在确定处于 Base Network 时登记 IP + MAC。已授权后台的策略变动需要重新核对，不会自动接管网络。"){
+                Item("当前物理网关",s.last.gateway+" · "+s.last.mac,"wifi.router"){
+                    Button("登记此入口"){
+                        let gateway=s.last.gateway, mac=s.last.mac
+                        s.confirm("登记当前物理网关？","请确认你确实处于需要作为 Base Network 的网络。",action:"登记"){
+                            busy=true
+                            Task{
+                                let ok=await Task.detached(priority:.utility){
+                                    guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["trust-sample","--gateway",gateway,"--mac",mac],timeout:15) else{return false}
+                                    return rc==0
+                                }.value
+                                busy=false;message=ok ? "已保存可信入口；后台授权需重新核对。":"未保存，网络或身份可能变化。"
+                            }
+                        }
+                    }.disabled(busy || s.preview || s.last.mac.isEmpty || s.last.gateway=="—")
+                }
+                if !message.isEmpty{Hint(message).padding(12)}
+            }
+        }
+        Color.clear.frame(height:0).onAppear{
+            guard !s.preview else{return}
+            Task { status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value }
+        }
+    }
+}

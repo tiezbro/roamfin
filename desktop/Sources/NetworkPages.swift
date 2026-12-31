@@ -4,6 +4,8 @@ struct ModePage:View {
     @EnvironmentObject var s:Store
     var body:some View{
         Detail{
+            GenericModeControls()
+            if s.genericProfile?.profileStatus != "profile-saved" {
             BoxGroup("上网方式",foot:"使用远端出口时，Tailscale 同时处理 DNS。手动选择的其他出口会保留。"){
                 ForEach(NetMode.allCases){m in
                     if m != .auto { Line() }
@@ -26,6 +28,7 @@ struct ModePage:View {
                 }
             }
             Integration()
+            }
         }
     }
 }
@@ -33,6 +36,7 @@ struct OfficePage:View {
     @EnvironmentObject var s:Store
     var body:some View{
         Detail{
+            GenericTrustEntrance()
             BoxGroup("当前网络"){
                 Item("当前环境",s.last.isOffice ? "物理网关地址和 MAC 均匹配":"根据当前物理网关识别","location.fill",.blue){
                     StatusText(s.last.link,s.last.isOffice ? .green:.blue)
@@ -64,6 +68,8 @@ struct RulesPage:View {
     @EnvironmentObject var s:Store
     var body:some View {
         Detail{
+            GenericRulesSync()
+            if s.genericProfile?.profileStatus != "profile-saved" {
             BoxGroup("国内地址库",foot:"复用远端 OpenClash 的 IPv4 网段，并排除需要代理的地址。直连规则仅作用于 IPv4。"){
                 Item("国内 IPv4 网段","\(s.last.managed) 条由本程序管理的路由","list.bullet.rectangle",.indigo){
                     Button("\(s.last.total.formatted()) 条 · 浏览…"){s.sheet = .ruleList}.disabled(s.last.rules.isEmpty)
@@ -91,6 +97,7 @@ struct RulesPage:View {
                 }
             }
             Integration()
+            }
         }
     }
 }

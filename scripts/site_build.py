@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
+    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go",
     "internal/runtime/policy.go", "internal/runtime/attestation.go", "internal/runtime/lease.go",
-    "internal/runtime/controller.go", "internal/runtime/root_state.go",
+    "internal/runtime/controller.go", "internal/runtime/root_state.go", "internal/runtime/agent_policy.go",
     "internal/ruleservice/service.go", "internal/ruleservice/client.go", "internal/ruleservice/files.go",
     "internal/ruleservice/persist.go", "internal/ruleservice/sync_profile.go",
     "internal/ruleservice/sign.go",
@@ -30,14 +30,14 @@ FILES = (
     "desktop/Packaging/scripts/install.sh", "desktop/Packaging/scripts/uninstall.sh",
     "desktop/Packaging/scripts/app-check.sh",
     "desktop/Agent/settings.go", "desktop/Agent/system.go",
-    "desktop/Agent/feed.go", "desktop/Agent/main.go",
+    "desktop/Agent/feed.go", "desktop/Agent/main.go", "desktop/Agent/agent_v1.go",
     "desktop/Sources/RoamfinApp.swift", "desktop/Sources/Store.swift",
     "desktop/Sources/Elements.swift", "desktop/Sources/LocalLink.swift",
     "desktop/Sources/ServiceController.swift", "desktop/Sources/NetworkPages.swift",
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
     "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",
-    "desktop/Sources/FinScene.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
+    "desktop/Sources/FinScene.swift", "desktop/Sources/GenericProfile.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
 )
 # Match the address exclusions in desktop/Agent/feed.go and route/msroute.c.
 EXCLUDED = tuple(map(IPv4Network, (

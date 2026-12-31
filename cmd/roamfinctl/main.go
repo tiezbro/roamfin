@@ -24,6 +24,7 @@ import (
 	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
 	"github.com/tiezbro/roamfin/internal/ruleservice"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
 const cliProtocol = 1
@@ -41,6 +42,11 @@ type inspector struct {
 	LocalFingerprint string `json:"localFingerprint,omitempty"`
 	ProfileStatus    string `json:"profileStatus,omitempty"`
 	ProfileName      string `json:"profileName,omitempty"`
+	ProfileMode      string `json:"profileMode,omitempty"`
+	ProfileRole      string `json:"profileRole,omitempty"`
+	ProfileRevision  uint64 `json:"profileRevision,omitempty"`
+	ProfileFallback  bool   `json:"profileFallback"`
+	RuntimeState     string `json:"runtimeState,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -112,6 +118,16 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 					if e == nil {
 						v.ProfileStatus = "profile-saved"
 						v.ProfileName = p.Base.Name
+						v.ProfileMode = p.Preferences.Mode
+						v.ProfileRole = string(p.Binding.Role)
+						v.ProfileRevision = p.Preferences.Revision
+						v.ProfileFallback = p.Preferences.AllowFallback
+						v.RuntimeState = "not-activated"
+						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
+							if worker, e := rt.ReadSystemStatus(now); e == nil && worker.BindingFingerprint == fp {
+								v.RuntimeState = worker.State
+							}
+						}
 					} else if !os.IsNotExist(e) {
 						v.ProfileStatus = "identity-or-profile-invalid"
 					}
@@ -121,6 +137,17 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "init-admin", "mode", "trust-sample":
+		return profileCommand(args[0], args[1:], out, probe, now)
+	case "new-id":
+		if len(args) != 1 {
+			return errors.New("unexpected new-id arguments")
+		}
+		id, e := contract.NewID()
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"baseId": id})
 	case "sync-rules":
 		if len(args) != 1 {
 			return errors.New("unexpected sync-rules arguments")

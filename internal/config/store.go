@@ -193,3 +193,184 @@ func (s Store) AcceptTeam(raw []byte, pinned ed25519.PublicKey, expectedBase str
 	}
 	return p, nil
 }
+
+// SetPreferences changes ordinary-user preferences only, never an attested
+// identity or signed policy. Incrementing the revision is also the explicit
+// user signal to reconsider manual takeover.
+func (s Store) SetPreferences(uid uint32, o identity.Observation, mode string, fallback bool, expectedRevision uint64, now time.Time) (Profile, error) {
+	fi, e := s.dir(uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return Profile{}, errors.New("profile store busy")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	p, e := s.Load(uid, o, now)
+	if e != nil {
+		return Profile{}, e
+	}
+	if p.Preferences.Revision != expectedRevision || expectedRevision == ^uint64(0) {
+		return Profile{}, errors.New("preferences changed")
+	}
+	p.Preferences = Preferences{Mode: mode, AllowFallback: fallback, Revision: expectedRevision + 1}
+	if e = p.Validate(uid, o, now); e != nil {
+		return Profile{}, e
+	}
+	if e = s.save(p, uid, fi); e != nil {
+		return Profile{}, e
+	}
+	return p, nil
+}
+
+type Ownership struct {
+	BindingFingerprint string `json:"bindingFingerprint"`
+	ExitID             string `json:"exitId"`
+	PreferenceRevision uint64 `json:"preferenceRevision"`
+	Phase              string `json:"phase"`
+}
+
+func (s Store) ReadOwnership(uid uint32) (Ownership, error) {
+	var o Ownership
+	if _, e := s.dir(uid); e != nil {
+		return o, e
+	}
+	raw, e := readUserBytes(s, "ownership-v1.json", 16384, uid)
+	if e != nil {
+		return o, e
+	}
+	if json.Unmarshal(raw, &o) != nil {
+		return Ownership{}, errors.New("invalid ownership record")
+	}
+	b, e := json.Marshal(o)
+	if e != nil || !bytes.Equal(b, raw) || !validOwnership(o) {
+		return Ownership{}, errors.New("invalid ownership record")
+	}
+	return o, nil
+}
+func validOwnership(o Ownership) bool {
+	return len(o.BindingFingerprint) == 64 && o.ExitID != "" && (o.Phase == "pending" || o.Phase == "owned" || o.Phase == "manual-hold")
+}
+func (s Store) WriteOwnership(uid uint32, o Ownership) error {
+	if !validOwnership(o) {
+		return errors.New("invalid ownership record")
+	}
+	fi, e := s.dir(uid)
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(o)
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(s.Dir, ".owned-pending-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(raw); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	if !s.same(uid, fi) {
+		return errors.New("ownership directory changed")
+	}
+	return os.Rename(f.Name(), filepath.Join(s.Dir, "ownership-v1.json"))
+}
+func (s Store) RemoveOwnership(uid uint32) error {
+	if _, e := s.dir(uid); e != nil {
+		return e
+	}
+	e := os.Remove(filepath.Join(s.Dir, "ownership-v1.json"))
+	if os.IsNotExist(e) {
+		return nil
+	}
+	return e
+}
+func (s Store) LockUserAgent(uid uint32) (*os.File, error) {
+	if _, e := s.dir(uid); e != nil {
+		return nil, e
+	}
+	f, e := s.open("agent-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return nil, e
+	}
+	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		f.Close()
+		return nil, errors.New("user agent already running")
+	}
+	return f, nil
+}
+
+// CreateAdmin initializes a local administrator profile with independently
+// obtained publisher public key and explicit network data. It never grants
+// privileged access or overwrites a previously saved profile.
+func (s Store) CreateAdmin(p Profile, uid uint32, o identity.Observation, now time.Time) error {
+	if p.Binding.Role != contract.Administrator || p.Validate(uid, o, now) != nil {
+		return errors.New("invalid administrator profile")
+	}
+	fi, e := s.dir(uid)
+	if e != nil {
+		return e
+	}
+	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return errors.New("profile store busy")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if _, e = s.read(uid); !os.IsNotExist(e) {
+		return errors.New("existing profile requires separate migration")
+	}
+	return s.save(p, uid, fi)
+}
+func (s Store) AddTrustedSample(uid uint32, o identity.Observation, sample contract.NetworkSample, now time.Time) (Profile, error) {
+	fi, e := s.dir(uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return Profile{}, errors.New("profile store busy")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	p, e := s.Load(uid, o, now)
+	if e != nil {
+		return Profile{}, e
+	}
+	if p.Binding.Role == contract.SharedExit {
+		return Profile{}, errors.New("shared exit does not register Base Network entrances")
+	}
+	for _, v := range p.Base.Samples {
+		if v == sample {
+			return p, nil
+		}
+	}
+	p.Base.Samples = append(p.Base.Samples, sample)
+	if e = p.Validate(uid, o, now); e != nil {
+		return Profile{}, e
+	}
+	if e = s.save(p, uid, fi); e != nil {
+		return Profile{}, e
+	}
+	return p, nil
+}

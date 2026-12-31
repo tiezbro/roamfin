@@ -349,6 +349,11 @@ func cli(args []string, stdin io.Reader, out io.Writer) error {
 			return e
 		}
 		return json.NewEncoder(out).Encode(s)
+	case "agent-v1":
+		if len(args) != 1 {
+			return errors.New("unexpected agent-v1 arguments")
+		}
+		return runAgentV1()
 	case "agent", "sync":
 	default:
 		return errors.New("未知的操作")

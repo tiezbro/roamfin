@@ -135,3 +135,34 @@ func TestJoinCommandRequiresExactDocumentAndSavesInPrivateStore(t *testing.T) {
 		t.Fatal("replay accepted")
 	}
 }
+
+func TestAdminInitializationAndPreferenceRevision(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("ordinary user only")
+	}
+	home := t.TempDir()
+	_ = os.Chmod(home, 0700)
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	u := localUser{UID: os.Getuid(), Home: home}
+	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "example", Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
+	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
+	var b bytes.Buffer
+	now := time.Now()
+	args := []string{"init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--endpoint", "https://100.101.102.1/v1/rules", "--ssh-router", "studio-router"}
+	if e := run(args, &b, probe, now); e != nil {
+		t.Fatal(e)
+	}
+	if e := run(args, &b, probe, now); e == nil {
+		t.Fatal("existing profile overwritten")
+	}
+	if e := run([]string{"mode", "--mode", "split", "--expected-revision", "1", "--fallback=false"}, &b, probe, now); e != nil {
+		t.Fatal(e)
+	}
+	if e := run([]string{"mode", "--mode", "direct", "--expected-revision", "1"}, &b, probe, now); e == nil {
+		t.Fatal("stale preference revision accepted")
+	}
+	b.Reset()
+	if e := run([]string{"inspect"}, &b, probe, now); e != nil || !bytes.Contains(b.Bytes(), []byte(`"profileMode":"split"`)) {
+		t.Fatal(e)
+	}
+}
