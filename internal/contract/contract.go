@@ -65,17 +65,18 @@ type LocalBinding struct {
 }
 
 type TeamProfile struct {
-	Schema       int      `json:"schema"`
-	BaseID       string   `json:"baseId"`
-	Name         string   `json:"name"`
-	Role         Role     `json:"role"`
-	Revision     uint64   `json:"revision"`
-	Issued       int64    `json:"issued"`
-	Expires      int64    `json:"expires"`
-	ExitID       string   `json:"exitId"`
-	ExitIPv4     string   `json:"exitIPv4"`
-	RuleEndpoint string   `json:"ruleEndpoint"`
-	LAN          []string `json:"lan"`
+	Schema       int             `json:"schema"`
+	BaseID       string          `json:"baseId"`
+	Name         string          `json:"name"`
+	Role         Role            `json:"role"`
+	Revision     uint64          `json:"revision"`
+	Issued       int64           `json:"issued"`
+	Expires      int64           `json:"expires"`
+	ExitID       string          `json:"exitId"`
+	ExitIPv4     string          `json:"exitIPv4"`
+	RuleEndpoint string          `json:"ruleEndpoint"`
+	LAN          []string        `json:"lan"`
+	Samples      []NetworkSample `json:"samples,omitempty"`
 }
 
 type RuleSnapshot struct {
@@ -209,8 +210,12 @@ func validTimes(issued, expires int64, now time.Time, limit time.Duration) bool 
 	return issued > 0 && expires > issued && expires-issued <= int64(limit/time.Second) && issued <= now.Unix() && expires > now.Unix()
 }
 func (p TeamProfile) Validate(now time.Time) error {
-	if p.Schema != Schema || !idPattern.MatchString(p.BaseID) || !validName(p.Name) || (p.Role != TeamMember && p.Role != SharedExit) || p.Revision == 0 || !validTimes(p.Issued, p.Expires, now, MaxProfileAge) || !validExit(p.ExitID, p.ExitIPv4) || !validLAN(p.LAN) || (p.Role == SharedExit && len(p.LAN) != 0) {
+	if p.Schema != Schema || !idPattern.MatchString(p.BaseID) || !validName(p.Name) || (p.Role != TeamMember && p.Role != SharedExit) || p.Revision == 0 || !validTimes(p.Issued, p.Expires, now, MaxProfileAge) || !validExit(p.ExitID, p.ExitIPv4) || !validLAN(p.LAN) || (p.Role == SharedExit && (len(p.LAN) != 0 || len(p.Samples) != 0)) {
 		return errors.New("invalid team profile")
+	}
+	base := BaseNetwork{Schema: Schema, ID: p.BaseID, Name: p.Name, Samples: p.Samples, ExitID: p.ExitID, ExitIPv4: p.ExitIPv4, Engine: "cidr-https", RuleEndpoint: p.RuleEndpoint, LAN: p.LAN}
+	if e := base.Validate(); e != nil {
+		return e
 	}
 	return ValidateRuleEndpoint(p.RuleEndpoint)
 }

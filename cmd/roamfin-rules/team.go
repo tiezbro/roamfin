@@ -29,6 +29,8 @@ func teamCommand(args []string, out io.Writer, now time.Time) error {
 	endpoint := f.String("endpoint", "", "rule service endpoint")
 	lan := f.String("lan", "", "comma-separated private prefixes (team member only)")
 	ttl := f.Int("ttl-hours", 168, "profile lifetime")
+	gateway := f.String("gateway", "", "optional signed team network entrance")
+	mac := f.String("mac", "", "optional signed team gateway MAC")
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *dir == "" || !strings.HasSuffix(*file, ".roamfin") || *ttl < 1 || *ttl > 168 {
 		return errors.New("invalid share options")
 	}
@@ -49,6 +51,9 @@ func teamCommand(args []string, out io.Writer, now time.Time) error {
 		ranges = strings.Split(*lan, ",")
 	}
 	p := contract.TeamProfile{Schema: 1, BaseID: *base, Name: *name, Role: contract.Role(*role), Issued: now.Unix(), Expires: now.Add(time.Duration(*ttl) * time.Hour).Unix(), ExitID: *exit, ExitIPv4: *ip, RuleEndpoint: *endpoint, LAN: ranges}
+	if *gateway != "" || *mac != "" {
+		p.Samples = []contract.NetworkSample{{Gateway: *gateway, MAC: *mac}}
+	}
 	wire, e := ruleservice.SignTeamDocument(*dir, p, now)
 	if e != nil {
 		return e

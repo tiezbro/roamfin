@@ -22,15 +22,35 @@ type Preferences struct {
 	Revision      uint64 `json:"revision"`
 }
 type Profile struct {
-	Schema       int                   `json:"schema"`
-	Base         contract.BaseNetwork  `json:"base"`
-	Binding      contract.LocalBinding `json:"binding"`
-	Preferences  Preferences           `json:"preferences"`
-	TeamDocument []byte                `json:"teamDocument,omitempty"`
-	TeamRevision uint64                `json:"teamRevision,omitempty"`
-	TeamExpires  int64                 `json:"teamExpires,omitempty"`
+	Schema       int                      `json:"schema"`
+	Base         contract.BaseNetwork     `json:"base"`
+	Binding      contract.LocalBinding    `json:"binding"`
+	Preferences  Preferences              `json:"preferences"`
+	TeamDocument []byte                   `json:"teamDocument,omitempty"`
+	TeamRevision uint64                   `json:"teamRevision,omitempty"`
+	TeamExpires  int64                    `json:"teamExpires,omitempty"`
+	LocalSamples []contract.NetworkSample `json:"localSamples,omitempty"`
 }
 
+func mergeSamples(signed, local []contract.NetworkSample) []contract.NetworkSample {
+	out := []contract.NetworkSample{}
+	seen := map[contract.NetworkSample]bool{}
+	for _, list := range [][]contract.NetworkSample{signed, local} {
+		for _, v := range list {
+			if !seen[v] {
+				out = append(out, v)
+				seen[v] = true
+			}
+		}
+	}
+	return out
+}
+func (p Profile) localSamples(signed []contract.NetworkSample) []contract.NetworkSample {
+	if p.LocalSamples == nil && len(signed) == 0 {
+		return p.Base.Samples
+	} // old profiles only had locally registered entrances
+	return p.LocalSamples
+}
 func (p Profile) validateStructure(uid uint32, observed identity.Observation, now time.Time, historic bool) error {
 	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitIPv4 == observed.IPv4.String() {
 		return errors.New("profile or local identity invalid")
@@ -54,7 +74,7 @@ func (p Profile) validateStructure(uid uint32, observed identity.Observation, no
 		at = time.Unix(p.TeamExpires-1, 0)
 	}
 	v, e := contract.VerifyTeam(p.TeamDocument, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, 0, at)
-	if e != nil || v.Revision != p.TeamRevision || v.Expires != p.TeamExpires || v.Role != p.Binding.Role || v.Name != p.Base.Name || v.ExitID != p.Base.ExitID || v.ExitIPv4 != p.Base.ExitIPv4 || v.RuleEndpoint != p.Base.RuleEndpoint || p.Base.Engine != "cidr-https" || !reflect.DeepEqual(v.LAN, p.Base.LAN) {
+	if e != nil || v.Revision != p.TeamRevision || v.Expires != p.TeamExpires || v.Role != p.Binding.Role || v.Name != p.Base.Name || v.ExitID != p.Base.ExitID || v.ExitIPv4 != p.Base.ExitIPv4 || v.RuleEndpoint != p.Base.RuleEndpoint || p.Base.Engine != "cidr-https" || !reflect.DeepEqual(v.LAN, p.Base.LAN) || !reflect.DeepEqual(mergeSamples(v.Samples, p.localSamples(v.Samples)), p.Base.Samples) {
 		return errors.New("member profile differs from signed grant")
 	}
 	return nil
@@ -88,15 +108,23 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 	if prior != nil && t.Role != prior.Binding.Role {
 		return result, errors.New("role changed; rebind explicitly")
 	}
-	samples := []contract.NetworkSample{}
+	local := []contract.NetworkSample{}
 	preferences := Preferences{Mode: "direct", AllowFallback: false, Revision: 1}
 	if prior != nil {
-		samples = prior.Base.Samples
+		oldAt := now
+		if prior.TeamExpires <= now.Unix() {
+			oldAt = time.Unix(prior.TeamExpires-1, 0)
+		}
+		old, e := contract.VerifyTeam(prior.TeamDocument, ed25519.PublicKey(prior.Binding.PublisherKey), prior.Base.ID, 0, oldAt)
+		if e != nil {
+			return result, e
+		}
+		local = prior.localSamples(old.Samples)
 		preferences = prior.Preferences
 	}
 	result = Profile{Schema: Schema,
-		Base:        contract.BaseNetwork{Schema: contract.Schema, ID: t.BaseID, Name: t.Name, Samples: samples, ExitID: t.ExitID, ExitIPv4: t.ExitIPv4, Engine: "cidr-https", RuleEndpoint: t.RuleEndpoint, LAN: t.LAN},
+		Base:        contract.BaseNetwork{Schema: contract.Schema, ID: t.BaseID, Name: t.Name, Samples: mergeSamples(t.Samples, local), ExitID: t.ExitID, ExitIPv4: t.ExitIPv4, Engine: "cidr-https", RuleEndpoint: t.RuleEndpoint, LAN: t.LAN},
 		Binding:     contract.LocalBinding{Schema: contract.Schema, BaseID: t.BaseID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: t.Role, PublisherKey: append([]byte(nil), pinned...)},
-		Preferences: preferences, TeamDocument: append([]byte(nil), document...), TeamRevision: t.Revision, TeamExpires: t.Expires}
+		Preferences: preferences, TeamDocument: append([]byte(nil), document...), TeamRevision: t.Revision, TeamExpires: t.Expires, LocalSamples: local}
 	return result, result.Validate(uid, o, now)
 }

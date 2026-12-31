@@ -75,19 +75,20 @@ func safeRead(path string) ([]byte, error) {
 }
 
 type verification struct {
-	Protocol       int           `json:"protocol"`
-	Kind           string        `json:"kind"`
-	Status         string        `json:"status"`
-	BaseID         string        `json:"baseId"`
-	Revision       uint64        `json:"revision"`
-	Expires        int64         `json:"expires"`
-	Role           contract.Role `json:"role,omitempty"`
-	Name           string        `json:"name,omitempty"`
-	ExitID         string        `json:"exitId,omitempty"`
-	ExitIPv4       string        `json:"exitIPv4,omitempty"`
-	RuleEndpoint   string        `json:"ruleEndpoint,omitempty"`
-	LAN            []string      `json:"lan,omitempty"`
-	DocumentDigest string        `json:"documentDigest"`
+	Protocol       int                      `json:"protocol"`
+	Kind           string                   `json:"kind"`
+	Status         string                   `json:"status"`
+	BaseID         string                   `json:"baseId"`
+	Revision       uint64                   `json:"revision"`
+	Expires        int64                    `json:"expires"`
+	Role           contract.Role            `json:"role,omitempty"`
+	Name           string                   `json:"name,omitempty"`
+	ExitID         string                   `json:"exitId,omitempty"`
+	ExitIPv4       string                   `json:"exitIPv4,omitempty"`
+	RuleEndpoint   string                   `json:"ruleEndpoint,omitempty"`
+	LAN            []string                 `json:"lan,omitempty"`
+	Samples        []contract.NetworkSample `json:"samples,omitempty"`
+	DocumentDigest string                   `json:"documentDigest"`
 }
 
 func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
@@ -272,6 +273,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 			result.Revision, result.Expires, result.Role = p.Revision, p.Expires, p.Role
 			result.Name, result.ExitID, result.ExitIPv4, result.RuleEndpoint, result.LAN = p.Name, p.ExitID, p.ExitIPv4, p.RuleEndpoint, p.LAN
+			result.Samples = p.Samples
 			if args[0] == "join" {
 				u, o, e := probe()
 				if e != nil || !o.Online || u.UID != os.Getuid() || u.UID < 501 {

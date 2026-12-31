@@ -288,11 +288,13 @@ private struct SignedMemberSetup: View {
         let exitIPv4: String
         let ruleEndpoint: String
         let lan: [String]?
+        struct Sample:Decodable,Sendable{let gateway:String;let mac:String}
+        let samples:[Sample]?
         let expires: Int
         let revision: UInt64
         let documentDigest: String
         enum CodingKeys: String, CodingKey {
-            case protocolVersion = "protocol", status, name, baseId, role, exitId, exitIPv4, ruleEndpoint, lan, expires, revision, documentDigest
+            case protocolVersion = "protocol", status, name, baseId, role, exitId, exitIPv4, ruleEndpoint, lan, samples, expires, revision, documentDigest
         }
     }
     private var validInput: Bool {
@@ -372,6 +374,10 @@ private struct SignedMemberSetup: View {
                 Item("规则端点"){Tail(value.ruleEndpoint)}
                 Line()
                 Item("申请内网", "服务端仍须独立核实访问权限"){Tail((value.lan ?? []).isEmpty ? "无":(value.lan ?? []).joined(separator:", "))}
+                if let samples=value.samples,!samples.isEmpty{
+                    Line()
+                    Item("管理员签名的可信入口"){Tail(samples.map{$0.gateway+" · "+$0.mac}.joined(separator:"\n"))}
+                }
                 Line()
                 Item("版本与到期"){Tail("rev \(value.revision) · "+Date(timeIntervalSince1970:TimeInterval(value.expires)).formatted())}
                 Line()

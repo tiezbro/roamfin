@@ -365,7 +365,16 @@ func (s Store) AddTrustedSample(uid uint32, o identity.Observation, sample contr
 			return p, nil
 		}
 	}
-	p.Base.Samples = append(p.Base.Samples, sample)
+	if p.Binding.Role == contract.TeamMember {
+		signed, e := contract.VerifyTeam(p.TeamDocument, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, 0, now)
+		if e != nil {
+			return Profile{}, e
+		}
+		p.LocalSamples = append(append([]contract.NetworkSample(nil), p.localSamples(signed.Samples)...), sample)
+		p.Base.Samples = mergeSamples(signed.Samples, p.LocalSamples)
+	} else {
+		p.Base.Samples = append(p.Base.Samples, sample)
+	}
 	if e = p.Validate(uid, o, now); e != nil {
 		return Profile{}, e
 	}

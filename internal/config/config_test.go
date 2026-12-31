@@ -128,3 +128,42 @@ func TestStoreSymlink(t *testing.T) {
 		t.Fatal("wrote outside intended home")
 	}
 }
+
+func TestSignedEntranceRemovedOnNewShare(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	p := demo(now)
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	old := contract.NetworkSample{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}
+	local := contract.NetworkSample{Gateway: "192.168.51.2", MAC: "02:00:00:00:51:01"}
+	p.Samples = []contract.NetworkSample{old}
+	raw, e := contract.SignTeam(p, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	o := identityFixture()
+	got, e := Join(raw, pub, demoID, 503, o, nil, now)
+	if e != nil || len(got.Base.Samples) != 1 {
+		t.Fatal(got, e)
+	}
+	got.LocalSamples = []contract.NetworkSample{local}
+	got.Base.Samples = append(got.Base.Samples, local)
+	if e = got.Validate(503, o, now); e != nil {
+		t.Fatal(e)
+	}
+	p.Samples = nil
+	p.Revision++
+	raw, e = contract.SignTeam(p, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e = Join(raw, pub, demoID, 503, o, &got, now)
+	if e != nil || len(got.Base.Samples) != 1 || got.Base.Samples[0] != local {
+		t.Fatal("removed signed entrance persisted or local lost", got, e)
+	}
+	p.Role = contract.SharedExit
+	p.LAN = []string{}
+	p.Samples = []contract.NetworkSample{old}
+	if _, e = contract.SignTeam(p, key, now); e == nil {
+		t.Fatal("cross-Tailnet gateway disclosed")
+	}
+}
