@@ -1,0 +1,92 @@
+#!/bin/bash
+# Generic clean installation. This is run only by the macOS Installer after
+# explicit administrator approval. Never replace an existing installation.
+set -eu
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset ENV BASH_ENV CDPATH
+die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
+present(){ [ -e "$1" ] || [ -L "$1" ]; }
+trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root directory"; }
+trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted candidate file"; }
+base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
+db=/private/var/db/roamfin
+status=/private/var/run/roamfin
+plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
+job=system/io.github.tiezbro.roamfin.routes
+lock=/private/var/run/roamfin-install-v1.lock
+source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
+[ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'install only on the current startup volume'
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run; do trusted_dir "$dir"; done
+trusted_dir "$source_dir"
+trusted_file "$source_dir/checksums"
+verify(){
+    name=$1
+    file="$source_dir/$name"
+    trusted_file "$file"
+    expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/checksums")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "missing candidate checksum"
+    actual=$(shasum -a 256 "$file")
+    [ "${actual%% *}" = "$expected" ] || die "candidate checksum mismatch"
+}
+for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint; do verify "$name"; done
+uid=$(cat "$source_dir/login-uid")
+[[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login identity'
+[ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
+fingerprint=$(cat "$source_dir/binding-fingerprint")
+[[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid binding fingerprint'
+mkdir -m 0700 "$lock" || die 'another installation or unresolved recovery exists'
+created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
+cleanup(){
+    rc=$?
+    if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
+    if [ "$attempted_bootstrap" = yes ] && launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootout "$job" >/dev/null 2>&1 || { printf '%s\n' 'Roamfin: unresolved worker; installation guard retained' >&2; return; }
+    fi
+    if [ "$created_db" = yes ] && present "$db/msroute.ledger"; then
+        printf '%s\n' 'Roamfin: route ledger requires recovery; installation guard retained' >&2; return
+    fi
+    if [ "$created_plist" = yes ]; then rm -f -- "$plist"; fi
+    if [ "$created_base" = yes ]; then rm -f -- "$base/roamfin" "$base/msroute" "$base/agent-v2"; rmdir "$base" || true; fi
+    if [ "$created_db" = yes ]; then rm -f -- "$db/attestation-v1.json" "$db/worker-floor-v1.json" "$db/controller.lock"; rmdir "$db" || true; fi
+    if [ "$created_status" = yes ]; then rm -f -- "$status/worker-status-v1.json"; rmdir "$status" || true; fi
+    rmdir "$lock" || true
+    return "$rc"
+}
+trap cleanup EXIT
+for target in "$base" "$db" "$status" "$plist"; do
+    if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
+done
+if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
+if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'existing user agent is running'; fi
+# The candidate helper independently observes the active login and reads only
+# that user's canonical profile before any root-owned installation is made.
+"$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
+mkdir -m 0755 "$base"; created_base=yes
+mkdir -m 0700 "$db"; created_db=yes
+mkdir -m 0755 "$status"; created_status=yes
+install -o root -g wheel -m 0755 "$source_dir/worker" "$base/roamfin"
+install -o root -g wheel -m 0755 "$source_dir/msroute" "$base/msroute"
+install -o root -g wheel -m 0755 "$source_dir/agent-v2" "$base/agent-v2"
+install -o root -g wheel -m 0600 "$source_dir/attestation.json" "$db/attestation-v1.json"
+plutil -lint "$source_dir/worker.plist" >/dev/null || die 'invalid launch daemon'
+# Preflight all trusted files before asking launchd to start.
+created_plist=yes
+install -o root -g wheel -m 0644 "$source_dir/worker.plist" "$plist"
+attempted_bootstrap=yes
+launchctl bootstrap system "$plist" || die 'launch daemon failed to start'
+# Registration is not a runtime proof; wait for this exact worker binding to report.
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -f "$status/worker-status-v1.json" ] && [ ! -L "$status/worker-status-v1.json" ]; then
+        observed=$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
+        protocol=$(plutil -extract protocol raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
+        if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && launchctl print "$job" >/dev/null 2>&1; then
+            committed=yes
+            printf '%s\n' 'Roamfin: attested worker responded; user agent is not started by this package'
+            exit 0
+        fi
+    fi
+    sleep 2
+done
+die 'expected generic worker did not report; rolling back clean installation'

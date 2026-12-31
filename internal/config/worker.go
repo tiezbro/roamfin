@@ -142,3 +142,27 @@ func (s Store) RemoveLease(uid uint32) error {
 	}
 	return e
 }
+
+// LoadWorkerProfile is the root install-time read-only check before any
+// lease or rule cache exists. A valid profile alone does not authorize routes.
+func LoadWorkerProfile(uid uint32, o identity.Observation, now time.Time) (Profile, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || uid < 501 {
+		return Profile{}, errors.New("root worker requires attested ordinary user")
+	}
+	u, e := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if e != nil || u.Uid != strconv.FormatUint(uint64(uid), 10) {
+		return Profile{}, errors.New("attested login user unavailable")
+	}
+	st, e := ownerStore(u.HomeDir, uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	p, e := st.read(uid)
+	if e != nil {
+		return Profile{}, e
+	}
+	if e = p.Validate(uid, o, now); e != nil {
+		return Profile{}, e
+	}
+	return p, nil
+}

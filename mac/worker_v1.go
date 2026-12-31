@@ -145,3 +145,23 @@ func workerV1() error {
 	return nil
 }
 func printWorkerProtocol() { fmt.Printf("{\"protocol\":%d,\"build\":%q}\n", rt.Protocol, buildID) }
+
+func verifyProvisionV1(path string) error {
+	a, e := rt.LoadProvisionCandidate(path)
+	if e != nil {
+		return e
+	}
+	o, _, e := identity.ObserveAsUID(a.UID)
+	if e != nil {
+		return e
+	}
+	p, e := cfg.LoadWorkerProfile(a.UID, o, time.Now())
+	if e != nil {
+		return e
+	}
+	fp, e := rt.ProfileFingerprint(p.Base, p.Binding)
+	if e != nil || fp != rt.BindingFingerprint(a) {
+		return errors.New("provisioning identity or profile changed")
+	}
+	return nil
+}

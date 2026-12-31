@@ -408,6 +408,12 @@ func loop(tick func(), stop func()) {
 }
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime)
+	if len(os.Args) == 3 && os.Args[1] == "verify-provision-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
+		if err := verifyProvisionV1(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 2 {
 		log.Fatal("use agent, status, sync, worker or cleanup")
 	}

@@ -10,9 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
+    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
-    "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go",
+    "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go", "internal/config/legacy.go",
+    "internal/installplan/plan.go", "internal/installplan/stage.go", "internal/installplan/package_darwin.go",
     "internal/runtime/policy.go", "internal/runtime/attestation.go", "internal/runtime/lease.go",
     "internal/runtime/controller.go", "internal/runtime/root_state.go", "internal/runtime/agent_policy.go",
     "internal/ruleservice/service.go", "internal/ruleservice/client.go", "internal/ruleservice/files.go",
@@ -26,6 +27,7 @@ FILES = (
     "desktop/Resources/Surf.png", "desktop/Resources/SurfDark.png",
     "desktop/Packaging/component.plist", "desktop/Packaging/package.sh",
     "desktop/Packaging/build-helper.sh", "desktop/Packaging/build-pkg.sh",
+    "desktop/Packaging/generic-v1/postinstall", "desktop/Packaging/generic-v1/worker.plist",
     "desktop/Packaging/build-uninstall.sh", "desktop/Packaging/scripts/common.sh",
     "desktop/Packaging/scripts/install.sh", "desktop/Packaging/scripts/uninstall.sh",
     "desktop/Packaging/scripts/app-check.sh",
@@ -147,7 +149,7 @@ def prepare(site, cidrs, output):
             if src.suffix in {".go", ".swift", ".plist", ".sh"}:
                 data = pattern.sub(replace, data.decode("utf8")).encode("utf8")
             dst.write_bytes(data)
-            dst.chmod(0o700 if rel.endswith(".sh") else 0o600)
+            dst.chmod(0o700 if rel.endswith(".sh") or rel.endswith("/postinstall") else 0o600)
         if seen != set(mapping):
             raise ValueError("unexpected template version")
         (out / "data").mkdir(mode=0o700)

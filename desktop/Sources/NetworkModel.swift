@@ -311,8 +311,10 @@ struct GenericProfileStatus: Decodable, Sendable {
     let profileRevision: UInt64?
     let profileFallback: Bool?
     let runtimeState: String?
+    let agentState: String?
+    let agentBuild: String?
     enum CodingKeys: String, CodingKey {
-        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild
     }
     static func read() -> Self? {
         guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 12), rc == 0,

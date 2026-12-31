@@ -20,17 +20,23 @@ import (
 	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
+var agentBuild = "development"
+
 type v1Agent struct {
-	u            identity.User
-	store        config.Store
-	physical     identity.PhysicalPath
-	nextSync     time.Time
-	pendingUntil time.Time
-	lastAction   string
-	sequence     uint64
+	u                  identity.User
+	store              config.Store
+	physical           identity.PhysicalPath
+	nextSync           time.Time
+	pendingUntil       time.Time
+	lastAction         string
+	bindingFingerprint string
+	sequence           uint64
 }
 
 func (a *v1Agent) say(action string) {
+	if a.bindingFingerprint != "" {
+		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, PID: os.Getpid(), ObservedAt: time.Now()})
+	}
 	if action != a.lastAction {
 		log.Print("v1: ", action)
 		a.lastAction = action
@@ -58,6 +64,7 @@ func (a *v1Agent) step() {
 		a.noLease("profile fingerprint unavailable")
 		return
 	}
+	a.bindingFingerprint = fp
 	worker, e := rt.ReadSystemStatus(now)
 	if e != nil || worker.BindingFingerprint != fp || now.Sub(worker.ObservedAt) > 20*time.Second || worker.State == "attestation-changed" || worker.State == "stopped" || worker.State == "identity-unavailable" {
 		a.noLease("worker not ready")

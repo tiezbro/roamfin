@@ -26,6 +26,7 @@ swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseO
 swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,Topology}.swift Tests/TopologyTests.swift -o "$tmp/topology"
 "$tmp/topology"
 python3 -IB Packaging/test_packages.py -v
+python3 -IB Packaging/test_generic.py -v
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict --verbose=2 "$dist/agent-v2"
 codesign --verify --strict --verbose=2 "$dist/roamfinctl"

@@ -47,6 +47,8 @@ type inspector struct {
 	ProfileRevision  uint64 `json:"profileRevision,omitempty"`
 	ProfileFallback  bool   `json:"profileFallback"`
 	RuntimeState     string `json:"runtimeState,omitempty"`
+	AgentState       string `json:"agentState,omitempty"`
+	AgentBuild       string `json:"agentBuild,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -126,6 +128,10 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
 							if worker, e := rt.ReadSystemStatus(now); e == nil && worker.BindingFingerprint == fp {
 								v.RuntimeState = worker.State
+								if agent, e := store.AgentStatus(uint32(u.UID), fp, now); e == nil && agent.Build == worker.Build {
+									v.AgentState = agent.State
+									v.AgentBuild = agent.Build
+								}
 							}
 						}
 					} else if !os.IsNotExist(e) {
@@ -137,6 +143,29 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "migration-preview":
+		flags := flag.NewFlagSet("migration-preview", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		path := flags.String("file", "", "old settings file")
+		if e := flags.Parse(args[1:]); e != nil || flags.NArg() != 0 || *path == "" {
+			return errors.New("legacy settings file required")
+		}
+		raw, e := safeRead(*path)
+		if e != nil {
+			return e
+		}
+		preview, e := config.PreviewLegacy(raw)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(preview)
+	case "activate-agent":
+		if len(args) != 1 {
+			return errors.New("unexpected activate-agent arguments")
+		}
+		return activateAgent(out, probe, now)
+	case "prepare-install":
+		return prepareInstall(args[1:], out, probe, now)
 	case "init-admin", "mode", "trust-sample":
 		return profileCommand(args[0], args[1:], out, probe, now)
 	case "new-id":

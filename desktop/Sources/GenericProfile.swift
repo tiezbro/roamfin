@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Native presentation for the generic v1 profile. It never bypasses the
 // legacy service protection; the attested v1 worker has its own status.
@@ -197,6 +198,79 @@ struct GenericTrustEntrance: View {
         Color.clear.frame(height:0).onAppear{
             guard !s.preview else{return}
             Task { status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value }
+        }
+    }
+}
+
+struct GenericInstallControls: View {
+    @EnvironmentObject private var s: Store
+    @State private var status:GenericProfileStatus?
+    @State private var package:URL?
+    @State private var digest=""
+    @State private var busy=false
+    @State private var message=""
+    private struct Candidate:Decodable,Sendable{
+        let status:String
+        let packageSha256:String
+        let planDigest:String
+        let helperBuild:String
+    }
+    private func prepare(){
+        let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Generic-Setup.pkg"
+        panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        busy=true;package=nil
+        Task{
+            let result=await Task.detached(priority:.utility){() -> Candidate? in
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["prepare-install","--output",url.path],timeout:60),
+                      rc==0,let data=text.data(using:.utf8) else{return nil}
+                return try? JSONDecoder().decode(Candidate.self,from:data)
+            }.value
+            busy=false
+            if let result,result.status=="package-prepared-not-installed"{
+                package=url;digest=result.packageSha256;message="候选安装包已准备 · 尚未安装"
+            }else{message="不能准备安装包。已有旧版本时须先走单独迁移流程。"}
+        }
+    }
+    private func refresh(){
+        guard !s.preview else{return}
+        Task{status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value}
+    }
+    private func activate(){
+        busy=true
+        Task{
+            let ok=await Task.detached(priority:.utility){
+                guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["activate-agent"],timeout:60) else{return false}
+                return rc==0
+            }.value
+            busy=false;message=ok ? "本机后台已响应":"后台未验证，未完成激活。请检查安装及迁移状态。"
+            refresh()
+        }
+    }
+    var body:some View{
+        if status?.profileStatus=="profile-saved"{
+            BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
+                Item("准备安装包",message,"shippingbox"){
+                    Button("生成安装候选…"){prepare()}.disabled(busy || s.preview)
+                }
+                Line()
+                Item("激活用户代理", status?.agentState ?? status?.runtimeState ?? "尚未验证","person.badge.shield.checkmark"){
+                    Button("检查后台"){refresh()}.disabled(busy || s.preview)
+                    Button("激活…"){
+                        s.confirm("激活通用用户代理？","将注册当前用户的后台服务；只使用已授权的通用配置，网络模式可能生效。",action:"激活"){activate()}
+                    }.disabled(busy || s.preview || status?.runtimeState == "not-activated" || status?.runtimeState == nil)
+                }
+                if let package{
+                    Line()
+                    Item("SHA-256",digest,"checkmark.shield"){
+                        Button("打开安装包…"){NSWorkspace.shared.open(package)}.disabled(s.preview || busy)
+                    }
+                }
+            }
+        }
+        Color.clear.frame(height:0).onAppear{
+            guard !s.preview else{return}
+            Task{status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value}
         }
     }
 }

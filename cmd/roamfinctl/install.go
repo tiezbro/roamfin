@@ -1,0 +1,88 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tiezbro/roamfin/internal/config"
+	"github.com/tiezbro/roamfin/internal/installplan"
+)
+
+func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+	f := flag.NewFlagSet("prepare-install", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	output := f.String("output", "", "new local installer package")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 || *output == "" {
+		return errors.New("output package path required")
+	}
+	u, o, e := probe()
+	if e != nil || !o.Online || u.UID != os.Getuid() {
+		return errors.New("local identity unavailable")
+	}
+	store, e := config.UserStore(u.Home, uint32(u.UID), false)
+	if e != nil {
+		return e
+	}
+	profile, e := store.Load(uint32(u.UID), o, now)
+	if e != nil {
+		return e
+	}
+	// The bundled package is clean-install only. Existing installations
+	// require a separate migration plan; do not generate a deceptive upgrade.
+	for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"} {
+		if _, e := os.Lstat(p); !os.IsNotExist(e) {
+			return errors.New("existing installation requires separate migration")
+		}
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	resources := filepath.Dir(exe)
+	bundle := filepath.Join(resources, "generic-v1")
+	var a installplan.Artifacts
+	for name, d := range map[string]*string{"worker": &a.WorkerSHA256, "msroute": &a.RouteSHA256, "agent-v2": &a.AgentSHA256, "postinstall": &a.PostinstallSHA256, "worker.plist": &a.PlistSHA256} {
+		*d, e = installplan.HashFile(filepath.Join(bundle, name))
+		if e != nil {
+			return e
+		}
+	}
+	// Read the exact bundled executable's build marker only; protocol-v1
+	// is a non-mutating command and starts no worker.
+	raw, e := exec.Command(filepath.Join(bundle, "worker"), "protocol-v1").Output()
+	if e != nil {
+		return errors.New("candidate helper not executable")
+	}
+	var protocol struct {
+		Protocol int    `json:"protocol"`
+		Build    string `json:"build"`
+	}
+	if json.Unmarshal(raw, &protocol) != nil || protocol.Protocol != 1 {
+		return errors.New("candidate helper protocol mismatch")
+	}
+	a.Build = protocol.Build
+	version, e := exec.Command("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", filepath.Join(filepath.Dir(resources), "Info.plist")).Output()
+	if e != nil {
+		return errors.New("candidate application version unavailable")
+	}
+	p, e := installplan.Build(profile, o, uint32(u.UID), 1, a, now)
+	if e != nil {
+		return e
+	}
+	digest, e := p.Digest()
+	if e != nil {
+		return e
+	}
+	sha, e := installplan.Package(p, bundle, *output, strings.TrimSpace(string(version)))
+	if e != nil {
+		return e
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": "package-prepared-not-installed", "planDigest": digest, "packageSha256": sha, "helperBuild": a.Build})
+}

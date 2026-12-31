@@ -9,6 +9,7 @@ struct DiagnosticsPage:View {
     let icons=["网关连接":"wifi.router","DNS 解析":"globe","百度":"network","Google":"network","ChatGPT":"bubble.left.and.bubble.right"]
     var body:some View{
         Detail{
+            GenericInstallControls()
             BoxGroup{
                 HStack(spacing:14){
                     Image(systemName:"waveform.path.ecg.rectangle.fill").font(.system(size:34)).foregroundStyle(.blue.gradient)

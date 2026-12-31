@@ -1,0 +1,89 @@
+package installplan
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	rt "github.com/tiezbro/roamfin/internal/runtime"
+)
+
+func copyInput(src, dst string, mode os.FileMode, limit int64) error {
+	in, e := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return e
+	}
+	defer in.Close()
+	fi, e := in.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 || fi.Size() > limit {
+		return errors.New("invalid package input")
+	}
+	out, e := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if e != nil {
+		return e
+	}
+	n, e := io.Copy(out, io.LimitReader(in, limit+1))
+	if e != nil || n > limit {
+		out.Close()
+		return errors.New("package input too large")
+	}
+	return out.Close()
+}
+
+// Stage copies only known resource filenames from the bundled directory,
+// writes the plan's exact attestation, and binds every executable/data file
+// to a checksum. Caller uses a fresh private staging directory.
+func Stage(p Plan, bundle, stage string) error {
+	if p.Schema != Schema || p.Operation != "clean-install" || p.Attestation.UID < 501 || p.Attestation.Protocol != rt.Protocol {
+		return errors.New("invalid candidate plan")
+	}
+	if !filepath.IsAbs(bundle) || !filepath.IsAbs(stage) {
+		return errors.New("absolute package directories required")
+	}
+	fi, e := os.Lstat(stage)
+	if e != nil || !fi.IsDir() || fi.Mode().Perm()&0077 != 0 {
+		return errors.New("stage directory must be private")
+	}
+	children, e := os.ReadDir(stage)
+	if e != nil || len(children) != 0 {
+		return errors.New("stage directory must be empty")
+	}
+	for _, name := range []string{"worker", "msroute", "agent-v2", "postinstall", "worker.plist"} {
+		mode := os.FileMode(0600)
+		if name != "worker.plist" {
+			mode = 0700
+		}
+		if e = copyInput(filepath.Join(bundle, name), filepath.Join(stage, name), mode, MaxBinary); e != nil {
+			return e
+		}
+	}
+	for name, expected := range map[string]string{"worker": p.Artifacts.WorkerSHA256, "msroute": p.Artifacts.RouteSHA256, "agent-v2": p.Artifacts.AgentSHA256, "postinstall": p.Artifacts.PostinstallSHA256, "worker.plist": p.Artifacts.PlistSHA256} {
+		d, e := HashFile(filepath.Join(stage, name))
+		if e != nil || d != expected {
+			return errors.New("candidate artifact changed")
+		}
+	}
+	raw, e := json.Marshal(p.Attestation)
+	if e != nil {
+		return e
+	}
+	for name, contents := range map[string][]byte{"attestation.json": raw, "login-uid": []byte(strconv.FormatUint(uint64(p.Attestation.UID), 10)), "binding-fingerprint": []byte(rt.BindingFingerprint(p.Attestation))} {
+		if e = os.WriteFile(filepath.Join(stage, name), contents, 0600); e != nil {
+			return e
+		}
+	}
+	var checksums strings.Builder
+	for _, name := range []string{"worker", "msroute", "agent-v2", "worker.plist", "attestation.json", "login-uid", "binding-fingerprint"} {
+		d, e := HashFile(filepath.Join(stage, name))
+		if e != nil {
+			return e
+		}
+		checksums.WriteString(d + "  " + name + "\n")
+	}
+	return os.WriteFile(filepath.Join(stage, "checksums"), []byte(checksums.String()), 0600)
+}

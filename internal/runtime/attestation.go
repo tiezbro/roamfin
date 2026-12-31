@@ -72,3 +72,13 @@ func LoadSystemAttestation() (Attestation, error) {
 	}
 	return readAttestation(attestationPath, 0)
 }
+
+// LoadProvisionCandidate is only for the root installer. The package
+// script and extracted candidate must be root-owned; the user cannot direct
+// the live worker to a different attestation file.
+func LoadProvisionCandidate(path string) (Attestation, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 {
+		return Attestation{}, errors.New("root provisioning required")
+	}
+	return readAttestation(path, 0)
+}

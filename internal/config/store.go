@@ -374,3 +374,57 @@ func (s Store) AddTrustedSample(uid uint32, o identity.Observation, sample contr
 	}
 	return p, nil
 }
+
+type AgentStatus struct {
+	Protocol           int       `json:"protocol"`
+	Build              string    `json:"build"`
+	BindingFingerprint string    `json:"bindingFingerprint"`
+	State              string    `json:"state"`
+	PID                int       `json:"pid"`
+	ObservedAt         time.Time `json:"observedAt"`
+}
+
+func (s Store) PublishAgentStatus(uid uint32, v AgentStatus) error {
+	if v.Protocol != 1 || v.PID != os.Getpid() || len(v.BindingFingerprint) != 64 {
+		return errors.New("invalid agent status")
+	}
+	fi, e := s.dir(uid)
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(s.Dir, ".agent-status-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(raw); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	if !s.same(uid, fi) {
+		return errors.New("agent status directory changed")
+	}
+	return os.Rename(f.Name(), filepath.Join(s.Dir, "agent-status-v1.json"))
+}
+func (s Store) AgentStatus(uid uint32, fp string, now time.Time) (AgentStatus, error) {
+	var v AgentStatus
+	if _, e := s.dir(uid); e != nil {
+		return v, e
+	}
+	raw, e := readUserBytes(s, "agent-status-v1.json", 16384, uid)
+	if e != nil || json.Unmarshal(raw, &v) != nil {
+		return AgentStatus{}, errors.New("agent status unavailable")
+	}
+	b, e := json.Marshal(v)
+	if e != nil || !bytes.Equal(b, raw) || v.Protocol != 1 || v.BindingFingerprint != fp || v.PID < 1 || now.Sub(v.ObservedAt) < 0 || now.Sub(v.ObservedAt) > 25*time.Second || syscall.Kill(v.PID, 0) != nil {
+		return AgentStatus{}, errors.New("agent status stale")
+	}
+	return v, nil
+}
