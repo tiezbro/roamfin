@@ -38,7 +38,7 @@ class GenericInstall(unittest.TestCase):
         self.plist=self.fs/"Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"
     def checksum(self):
         (self.candidate/"checksums").write_text("".join(
-            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())))
+            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())+(("backup-id",) if (self.candidate/"backup-id").exists() else ())))
     def run_fixture(self,ok,operation="postinstall"):
         src=(HERE/"generic-v1"/operation).read_text()
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
@@ -64,7 +64,7 @@ launchctl(){
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
       if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" > "$TESTDIR/private/var/run/roamfin/worker-status-v1.json"; fi
-      else touch "$TESTDIR/job"; fi
+      else [ ! -f "$TESTDIR/deny-old" ] || return 1; touch "$TESTDIR/job"; fi
       ;;
     bootout) rm -f "$TESTDIR/job";;
     *) exit 77;;
@@ -174,6 +174,34 @@ launchctl(){
         (self.base/"roamfin").write_text("changed")
         self.run_fixture(False)
         self.assertEqual((self.base/"roamfin").read_text(),"changed")
+        self.assertTrue((self.fs/"job").exists())
+
+
+    def migrated(self):
+        self.legacy()
+        self.run_fixture(True)
+        archive=next((self.fs/"private/var/backups").glob("roamfin-legacy.*"))
+        (self.candidate/"backup-id").write_text(archive.name)
+        self.checksum()
+        return archive
+
+    def test_post_success_rollback(self):
+        archive=self.migrated()
+        self.run_fixture(True,"rollback")
+        self.assertEqual((self.base/"roamfin").read_text(),"old worker bytes")
+        self.assertTrue((self.db/"attested").exists())
+        self.assertFalse(self.status.exists())
+        self.assertFalse(archive.exists())
+        self.assertTrue(list((self.fs/"private/var/backups").glob("roamfin-v1.rollback.*")))
+        self.assertTrue((self.fs/"job").exists())
+
+    def test_post_success_rollback_failure_reinstates_generic(self):
+        archive=self.migrated()
+        (self.fs/"deny-old").touch()
+        self.run_fixture(False,"rollback")
+        self.assertTrue((self.db/"attestation-v1.json").exists())
+        self.assertTrue(self.status.exists())
+        self.assertTrue((archive/"tools").exists())
         self.assertTrue((self.fs/"job").exists())
 
 if __name__=="__main__":unittest.main()

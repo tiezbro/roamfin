@@ -42,7 +42,7 @@ mkdir -p "$res/generic-v1"
 cp ../roamfin "$res/generic-v1/worker"
 cp ../route/msroute "$res/generic-v1/msroute"
 cp "$res/agent-v2" "$res/generic-v1/agent-v2"
-cp Packaging/generic-v1/postinstall Packaging/generic-v1/uninstall Packaging/generic-v1/worker.plist Packaging/generic-v1/legacy-worker.plist "$res/generic-v1/"
+cp Packaging/generic-v1/postinstall Packaging/generic-v1/uninstall Packaging/generic-v1/rollback Packaging/generic-v1/worker.plist Packaging/generic-v1/legacy-worker.plist "$res/generic-v1/"
 codesign --force --sign - --identifier io.github.tiezbro.roamfin.worker.v1 "$res/generic-v1/worker"
 codesign --force --sign - --identifier io.github.tiezbro.roamfin.msroute.v1 "$res/generic-v1/msroute"
 

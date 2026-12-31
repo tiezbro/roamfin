@@ -12,3 +12,7 @@ type Removal struct {
 func UninstallPackage(_ Removal, _, _, _ string) (string, error) {
 	return "", errors.New("macOS package building requires macOS")
 }
+
+func RollbackPackage(_ Removal, _, _, _, _ string) (string, error) {
+	return "", errors.New("macOS package building requires macOS")
+}

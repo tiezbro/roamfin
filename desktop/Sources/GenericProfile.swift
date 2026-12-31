@@ -286,6 +286,8 @@ struct GenericRemovalControls: View {
     @State private var message=""
     @State private var file:URL?
     @State private var digest=""
+    @State private var backups:[String]=[]
+    @State private var selectedBackup=""
     private func stop(preserve:Bool){
         busy=true
         let args=preserve ? ["deactivate-agent","--preserve-exit"]:["deactivate-agent"]
@@ -297,21 +299,37 @@ struct GenericRemovalControls: View {
             busy=false;message=ok ? "用户代理已停用，登录描述已归档":"停用未确认；保留原有文件以供恢复。"
         }
     }
-    private func prepare(){
-        let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Generic-Removal.pkg"
+    private func prepare(rollback:Bool=false){
+        let panel=NSSavePanel();panel.nameFieldStringValue=rollback ? "Roamfin-Legacy-Rollback.pkg":"Roamfin-Generic-Removal.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;file=nil
+        var args=[rollback ? "prepare-rollback":"prepare-uninstall","--output",url.path]
+        if rollback { args += ["--backup-id",selectedBackup] }
+        let request=args
+        let expectedStatus=rollback ? "rollback-package-prepared-not-installed":"removal-package-prepared-not-installed"
         Task{
             let result=await Task.detached(priority:.utility){() -> String? in
-                guard let (rc,text)=try? Local.call(Local.resource("roamfinctl").path,["prepare-uninstall","--output",url.path],timeout:60),
+                guard let (rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:60),
                       rc==0,let data=text.data(using:.utf8),let obj=try? JSONSerialization.jsonObject(with:data) as? [String:String],
-                      obj["status"]=="removal-package-prepared-not-installed" else{return nil}
+                      obj["status"]==expectedStatus else{return nil}
                 return obj["packageSha256"]
             }.value
             busy=false
-            if let result{file=url;digest=result;message="卸载候选已生成 · 未运行"}
+            if let result{file=url;digest=result;message=rollback ? "旧版恢复候选已生成 · 未运行":"卸载候选已生成 · 未运行"}
             else{message="未生成卸载候选。已安装组件与当前应用不一致或不是通用版本。"}
+        }
+    }
+    private func listBackups(){
+        busy=true
+        Task{
+            backups=await Task.detached(priority:.utility){
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["rollback-list"],timeout:10),
+                      rc==0,let bytes=text.data(using:.utf8),let result=try? JSONDecoder().decode([String].self,from:bytes) else{return [] as [String]}
+                return result
+            }.value
+            busy=false
+            if !backups.contains(selectedBackup){selectedBackup=backups.first ?? ""}
         }
     }
     var body:some View{
@@ -330,6 +348,14 @@ struct GenericRemovalControls: View {
                 Line()
                 Item("准备卸载包",message,"archivebox"){
                     Button("生成卸载候选…"){prepare()}.disabled(busy)
+                }
+                Line()
+                Item("恢复已归档旧版","需先停用通用代理；仅生成指定备份的恢复候选。","clock.arrow.circlepath"){
+                    Button("查看归档"){listBackups()}.disabled(busy)
+                    if !backups.isEmpty {
+                        Picker("归档",selection:$selectedBackup){ForEach(backups,id:\.self){Text($0).tag($0)}}.labelsHidden().frame(width:180)
+                        Button("生成恢复包…"){prepare(rollback:true)}.disabled(busy || selectedBackup.isEmpty)
+                    }
                 }
                 if let file{
                     Line()

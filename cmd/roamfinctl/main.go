@@ -174,7 +174,14 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		}
 		return activateAgent(out, probe, now)
 	case "prepare-uninstall":
-		return prepareUninstall(args[1:], out, probe, now)
+		return prepareUninstall(args[1:], out, probe, now, false)
+	case "prepare-rollback":
+		return prepareUninstall(args[1:], out, probe, now, true)
+	case "rollback-list":
+		if len(args) != 1 {
+			return errors.New("unexpected rollback-list arguments")
+		}
+		return listRollbackCandidates(out)
 	case "prepare-install":
 		return prepareInstall(args[1:], out, probe, now, false)
 	case "prepare-migration":

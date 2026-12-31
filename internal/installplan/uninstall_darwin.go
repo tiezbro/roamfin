@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -16,7 +17,18 @@ type Removal struct {
 	Artifacts Artifacts
 }
 
+var backupIDPattern = regexp.MustCompile(`^roamfin-legacy\.[A-Za-z0-9]{8}$`)
+
 func UninstallPackage(p Removal, bundle, output, version string) (string, error) {
+	return maintenancePackage(p, bundle, output, version, "")
+}
+func RollbackPackage(p Removal, bundle, output, version, backupID string) (string, error) {
+	if !backupIDPattern.MatchString(backupID) {
+		return "", errors.New("invalid legacy backup identifier")
+	}
+	return maintenancePackage(p, bundle, output, version, backupID)
+}
+func maintenancePackage(p Removal, bundle, output, version, backupID string) (string, error) {
 	if p.UID < 501 || !filepath.IsAbs(output) || filepath.Ext(output) != ".pkg" || !versionPattern.MatchString(version) {
 		return "", errors.New("invalid removal plan")
 	}
@@ -32,7 +44,13 @@ func UninstallPackage(p Removal, bundle, output, version string) (string, error)
 	if e = os.Mkdir(stage, 0700); e != nil {
 		return "", e
 	}
-	if e = copyInput(filepath.Join(bundle, "uninstall"), filepath.Join(stage, "postinstall"), 0700, MaxBinary); e != nil {
+	script := "uninstall"
+	identifier := "io.github.tiezbro.roamfin.routes.v1.remove"
+	if backupID != "" {
+		script = "rollback"
+		identifier = "io.github.tiezbro.roamfin.routes.v1.rollback"
+	}
+	if e = copyInput(filepath.Join(bundle, script), filepath.Join(stage, "postinstall"), 0700, MaxBinary); e != nil {
 		return "", e
 	}
 	if e = os.WriteFile(filepath.Join(stage, "login-uid"), []byte(strconv.FormatUint(uint64(p.UID), 10)), 0600); e != nil {
@@ -50,11 +68,21 @@ func UninstallPackage(p Removal, bundle, output, version string) (string, error)
 		return "", e
 	}
 	checks.WriteString(uidHash + "  login-uid\n")
+	if backupID != "" {
+		if e = os.WriteFile(filepath.Join(stage, "backup-id"), []byte(backupID), 0600); e != nil {
+			return "", e
+		}
+		d, e := HashFile(filepath.Join(stage, "backup-id"))
+		if e != nil {
+			return "", e
+		}
+		checks.WriteString(d + "  backup-id\n")
+	}
 	if e = os.WriteFile(filepath.Join(stage, "checksums"), []byte(checks.String()), 0600); e != nil {
 		return "", e
 	}
 	built := filepath.Join(tmp, "remove.pkg")
-	cmd := exec.Command("/usr/bin/pkgbuild", "--nopayload", "--identifier", "io.github.tiezbro.roamfin.routes.v1.remove", "--version", version, "--scripts", stage, built)
+	cmd := exec.Command("/usr/bin/pkgbuild", "--nopayload", "--identifier", identifier, "--version", version, "--scripts", stage, built)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	if e = cmd.Run(); e != nil {
 		return "", errors.New("removal package build failed")

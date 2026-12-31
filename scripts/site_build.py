@@ -27,7 +27,7 @@ FILES = (
     "desktop/Resources/Surf.png", "desktop/Resources/SurfDark.png",
     "desktop/Packaging/component.plist", "desktop/Packaging/package.sh",
     "desktop/Packaging/build-helper.sh", "desktop/Packaging/build-pkg.sh",
-    "desktop/Packaging/generic-v1/postinstall", "desktop/Packaging/generic-v1/uninstall", "desktop/Packaging/generic-v1/worker.plist", "desktop/Packaging/generic-v1/legacy-worker.plist",
+    "desktop/Packaging/generic-v1/postinstall", "desktop/Packaging/generic-v1/uninstall", "desktop/Packaging/generic-v1/rollback", "desktop/Packaging/generic-v1/worker.plist", "desktop/Packaging/generic-v1/legacy-worker.plist",
     "desktop/Packaging/build-uninstall.sh", "desktop/Packaging/scripts/common.sh",
     "desktop/Packaging/scripts/install.sh", "desktop/Packaging/scripts/uninstall.sh",
     "desktop/Packaging/scripts/app-check.sh",
@@ -149,7 +149,7 @@ def prepare(site, cidrs, output):
             if src.suffix in {".go", ".swift", ".plist", ".sh"}:
                 data = pattern.sub(replace, data.decode("utf8")).encode("utf8")
             dst.write_bytes(data)
-            dst.chmod(0o700 if rel.endswith(".sh") or rel.endswith("/postinstall") or rel.endswith("/uninstall") else 0o600)
+            dst.chmod(0o700 if rel.endswith(".sh") or rel.endswith("/postinstall") or rel.endswith("/uninstall") or rel.endswith("/rollback") else 0o600)
         if seen != set(mapping):
             raise ValueError("unexpected template version")
         (out / "data").mkdir(mode=0o700)

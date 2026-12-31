@@ -1,0 +1,113 @@
+#!/bin/bash
+# Restore one exact verified legacy archive after an explicitly approved
+# migration rollback. The newer generic installation is archived, not deleted.
+set -eu
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset ENV BASH_ENV CDPATH
+die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
+present(){ [ -e "$1" ] || [ -L "$1" ]; }
+trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root directory"; }
+trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root file"; }
+base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
+db=/private/var/db/roamfin
+status=/private/var/run/roamfin
+plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
+job=system/io.github.tiezbro.roamfin.routes
+lock=/private/var/run/roamfin-install-v1.lock
+backup_root=/private/var/backups
+source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
+[ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'rollback only on current startup volume'
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
+trusted_file "$source_dir/checksums"
+verify(){
+    file=$1; name=$2; manifest=$3
+    trusted_file "$file"; trusted_file "$manifest"
+    expected=$(awk -v name="$name" '$2==name {print $1}' "$manifest")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die 'missing expected hash'
+    actual=$(shasum -a 256 "$file")
+    [ "${actual%% *}" = "$expected" ] || die 'artifact changed; preserve existing state'
+}
+verify "$source_dir/login-uid" login-uid "$source_dir/checksums"
+verify "$source_dir/backup-id" backup-id "$source_dir/checksums"
+uid=$(cat "$source_dir/login-uid")
+[[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login UID'
+[ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login changed'
+backup_id=$(cat "$source_dir/backup-id")
+[[ "$backup_id" =~ ^roamfin-legacy\.[A-Za-z0-9]{8}$ ]] || die 'invalid legacy archive identifier'
+old="$backup_root/$backup_id"
+for dir in "$old" "$old/tools" "$old/state"; do trusted_dir "$dir"; done
+trusted_file "$old/baseline.sha256"
+trusted_file "$old/login-uid"
+trusted_file "$old/was-running"
+[ "$(cat "$old/login-uid")" = "$uid" ] || die 'legacy archive belongs to another login'
+was_running=$(cat "$old/was-running")
+case "$was_running" in yes|no) ;; *) die 'invalid legacy state';; esac
+trusted_file "$old/state/attested"
+if present "$old/state/msroute.ledger" || present "$old/state/attestation-v1.json"; then die 'legacy archive is not idle or recognized'; fi
+verify "$old/tools/roamfin" worker "$old/baseline.sha256"
+verify "$old/tools/msroute" msroute "$old/baseline.sha256"
+verify "$old/worker.plist" worker.plist "$old/baseline.sha256"
+verify "$base/roamfin" worker "$source_dir/checksums"
+verify "$base/msroute" msroute "$source_dir/checksums"
+verify "$base/agent-v2" agent-v2 "$source_dir/checksums"
+verify "$plist" worker.plist "$source_dir/checksums"
+trusted_file "$db/attestation-v1.json"
+[ "$(plutil -extract uid raw -o - "$db/attestation-v1.json")" = "$uid" ] || die 'installed binding changed'
+[ "$(plutil -extract protocol raw -o - "$db/attestation-v1.json")" = 1 ] || die 'unknown installed protocol'
+if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'deactivate user agent first'; fi
+mkdir -m 0700 "$lock" || die 'another installation or recovery exists'
+new=""; stopped=no; old_loaded=no; committed=no
+new_base=no; new_db=no; new_status=no; new_plist=no
+old_base=no; old_db=no; old_plist=no
+cleanup(){
+    rc=$?
+    if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
+    restore_ok=yes
+    if [ "$old_loaded" = yes ] && launchctl print "$job" >/dev/null 2>&1; then launchctl bootout "$job" || restore_ok=no; fi
+    if [ "$restore_ok" = yes ]; then
+        if [ "$old_base" = yes ]; then mv "$base" "$old/tools" || restore_ok=no; fi
+        if [ "$old_db" = yes ]; then mv "$db" "$old/state" || restore_ok=no; fi
+        if [ "$old_plist" = yes ]; then mv "$plist" "$old/worker.plist" || restore_ok=no; fi
+    fi
+    if [ "$restore_ok" = yes ]; then
+        if [ "$new_base" = yes ]; then mv "$new/tools" "$base" || restore_ok=no; fi
+        if [ "$new_db" = yes ]; then mv "$new/state" "$db" || restore_ok=no; fi
+        if [ "$new_status" = yes ]; then mv "$new/status" "$status" || restore_ok=no; fi
+        if [ "$new_plist" = yes ]; then mv "$new/worker.plist" "$plist" || restore_ok=no; fi
+    fi
+    if [ "$restore_ok" = yes ] && [ "$stopped" = yes ]; then launchctl bootstrap system "$plist" || restore_ok=no; fi
+    if [ "$restore_ok" = yes ]; then [ -z "$new" ] || rmdir "$new" 2>/dev/null || true; rmdir "$lock" || true
+    else printf '%s\n' 'Roamfin: rollback recovery incomplete; both archives and guard retained' >&2; fi
+    return "$rc"
+}
+trap cleanup EXIT
+if launchctl print "$job" >/dev/null 2>&1; then
+    trusted_file "$status/worker-status-v1.json"
+    [ "$(plutil -extract protocol raw -o - "$status/worker-status-v1.json")" = 1 ] || die 'running worker not verified'
+    launchctl bootout "$job" || die 'cannot stop generic worker'
+    stopped=yes
+    if launchctl print "$job" >/dev/null 2>&1; then die 'generic worker still active'; fi
+fi
+if present "$db/msroute.ledger"; then
+    "$base/msroute" clear || die 'owned route cleanup failed'
+    if present "$db/msroute.ledger"; then die 'route ledger still present'; fi
+fi
+new=$(mktemp -d "$backup_root/roamfin-v1.rollback.XXXXXXXX")
+mv "$base" "$new/tools"; new_base=yes
+mv "$db" "$new/state"; new_db=yes
+mv "$status" "$new/status"; new_status=yes
+mv "$plist" "$new/worker.plist"; new_plist=yes
+mv "$old/tools" "$base"; old_base=yes
+mv "$old/state" "$db"; old_db=yes
+mv "$old/worker.plist" "$plist"; old_plist=yes
+if [ "$was_running" = yes ]; then
+    old_loaded=yes
+    launchctl bootstrap system "$plist" || die 'legacy worker did not restart'
+    launchctl print "$job" >/dev/null 2>&1 || die 'legacy worker not registered'
+fi
+committed=yes
+# Mark the consumed archive without deleting its manifest.
+if ! present "$backup_root/roamfin-restored.$backup_id"; then mv "$old" "$backup_root/roamfin-restored.$backup_id" || true; fi
+printf '%s\n' 'Roamfin: verified legacy components restored; generic installation archived; user agent remains disabled'

@@ -67,7 +67,7 @@ cleanup(){
     fi
     if [ "$legacy_stopped" = yes ] && [ "$restore_ok" = yes ]; then launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no; fi
     if [ "$restore_ok" = yes ]; then
-        [ -z "$legacy_backup" ] || rmdir "$legacy_backup" 2>/dev/null || true
+        if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running"; rmdir "$legacy_backup" 2>/dev/null || true; fi
         rmdir "$lock" || true
     else
         printf '%s\n' 'Roamfin: migration recovery incomplete; backup and guard retained' >&2
@@ -115,6 +115,9 @@ else
     mv "$base" "$legacy_backup/tools"; legacy_base=yes
     mv "$db" "$legacy_backup/state"; legacy_db=yes
     mv "$plist" "$legacy_backup/worker.plist"; legacy_plist=yes
+    install -o root -g wheel -m 0600 "$source_dir/migration-baseline" "$legacy_backup/baseline.sha256"
+    printf '%s' "$uid" > "$legacy_backup/login-uid"
+    printf '%s' "$legacy_stopped" > "$legacy_backup/was-running"
 fi
 mkdir -m 0755 "$base"; created_base=yes
 mkdir -m 0700 "$db"; created_db=yes
@@ -137,6 +140,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
         if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && launchctl print "$job" >/dev/null 2>&1; then
             committed=yes
             printf '%s\n' 'Roamfin: attested worker responded; user agent is not started by this package'
+            if [ -n "$legacy_backup" ]; then printf '%s\n' "Roamfin: legacy backup: $(basename "$legacy_backup")"; fi
             exit 0
         fi
     fi

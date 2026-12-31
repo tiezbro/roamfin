@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -106,10 +107,11 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	return json.NewEncoder(out).Encode(map[string]string{"status": "package-prepared-not-installed", "planDigest": digest, "packageSha256": sha, "helperBuild": a.Build})
 }
 
-func prepareUninstall(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+func prepareUninstall(args []string, out io.Writer, probe identityProbe, now time.Time, rollback bool) error {
 	f := flag.NewFlagSet("prepare-uninstall", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	output := f.String("output", "", "new removal package")
+	output := f.String("output", "", "new maintenance package")
+	backup := f.String("backup-id", "", "specific legacy archive identifier")
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *output == "" {
 		return errors.New("output package path required")
 	}
@@ -147,9 +149,35 @@ func prepareUninstall(args []string, out io.Writer, probe identityProbe, now tim
 	if e != nil {
 		return errors.New("application version unavailable")
 	}
-	sha, e := installplan.UninstallPackage(installplan.Removal{UID: uint32(u.UID), Artifacts: a}, bundle, *output, strings.TrimSpace(string(version)))
+	var sha string
+	result := "removal-package-prepared-not-installed"
+	plan := installplan.Removal{UID: uint32(u.UID), Artifacts: a}
+	if rollback {
+		sha, e = installplan.RollbackPackage(plan, bundle, *output, strings.TrimSpace(string(version)), *backup)
+		result = "rollback-package-prepared-not-installed"
+	} else {
+		if *backup != "" {
+			return errors.New("unexpected backup identifier")
+		}
+		sha, e = installplan.UninstallPackage(plan, bundle, *output, strings.TrimSpace(string(version)))
+	}
 	if e != nil {
 		return e
 	}
-	return json.NewEncoder(out).Encode(map[string]string{"status": "removal-package-prepared-not-installed", "packageSha256": sha})
+	return json.NewEncoder(out).Encode(map[string]string{"status": result, "packageSha256": sha})
+}
+
+func listRollbackCandidates(out io.Writer) error {
+	entries, e := os.ReadDir("/private/var/backups")
+	if e != nil {
+		return errors.New("legacy backup inventory unavailable")
+	}
+	pattern := regexp.MustCompile(`^roamfin-legacy\.[A-Za-z0-9]{8}$`)
+	ids := []string{}
+	for _, entry := range entries {
+		if entry.IsDir() && pattern.MatchString(entry.Name()) {
+			ids = append(ids, entry.Name())
+		}
+	}
+	return json.NewEncoder(out).Encode(ids)
 }
