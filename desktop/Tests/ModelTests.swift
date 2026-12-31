@@ -227,6 +227,10 @@ struct ModelTests {
     }
 
     static func checkLogCatalog() throws {
+        let date=Date(timeIntervalSince1970:0)
+        let stamp=RuntimeLogCatalog.timestamp(date,timeZone:TimeZone(secondsFromGMT:8*3600)!)
+        try expect(stamp=="1970-01-01 08:00:00","diagnostic local timestamp format")
+        try expect(RuntimeLogRow(source:.diagnostic,raw:stamp+" DNS").timestamp==stamp,"actual diagnostic timestamp recognized")
         let records=RuntimeLogCatalog.rows([
             .agent:"2027/01/01 07:20:00 selected exit\nplain unchanged message\n2027/01/01 07:21:00 refreshed",
             .installation:"07:19:40 verified helper\nundated installation detail",

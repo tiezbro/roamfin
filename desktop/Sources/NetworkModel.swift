@@ -167,6 +167,9 @@ struct RuntimeLogRow: Equatable, Sendable {
 }
 enum RuntimeLogCatalog {
     static let limit=500
+    static func timestamp(_ date:Date,timeZone:TimeZone = .current)->String {
+        String(ISO8601DateFormatter.string(from:date,timeZone:timeZone,formatOptions:[.withFullDate,.withTime,.withSpaceBetweenDateAndTime,.withColonSeparatorInTime]).prefix(19))
+    }
     static func rows(_ sources:[RuntimeLogSource:String])->[RuntimeLogRow] {
         let records=RuntimeLogSource.allCases.flatMap{source in
             (sources[source] ?? "").split(whereSeparator:\.isNewline).reversed().prefix(limit).map{RuntimeLogRow(source:source,raw:String($0))}

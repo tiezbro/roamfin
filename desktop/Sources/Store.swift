@@ -300,7 +300,7 @@ enum Sheet:Identifiable {
                 for await o in g {results[o.id]=o}
             }
             let now=Date()
-            let date=ISO8601DateFormatter.string(from:now,timeZone:.current,formatOptions:[.withFullDate,.withTime,.withSpaceBetweenDateAndTime]).prefix(19)
+            let date=RuntimeLogCatalog.timestamp(now)
             let message=keys.compactMap{key in results[key].map{RuntimeLogRow(source:.diagnostic,raw:"\(date) \($0.id) · \($0.value)")}}
             diagnosticLog=Array((message+diagnosticLog).prefix(100))
             diagnosing=false;lastTest=now;refresh()
