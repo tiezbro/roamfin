@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"math/big"
 	"net"
@@ -253,5 +254,44 @@ func TestPublisherRestartRetainsRevisionFloor(t *testing.T) {
 	current, e := p.Publisher.currentAt(now)
 	if e != nil || !bytes.Equal(current, newer) {
 		t.Fatal("good snapshot lost", e)
+	}
+}
+
+func TestSignerMaintainsMonotonicCandidate(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0700)
+	now := time.Now()
+	public, e := InitPublisherKey(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	again, e := InitPublisherKey(dir)
+	if e != nil || again != public {
+		t.Fatal("key regenerated", e)
+	}
+	build := func(revision uint64) (contract.RuleSnapshot, error) {
+		s := contract.RuleSnapshot{Schema: 1, BaseID: demoBase, Revision: revision, Issued: now.Unix() - 1, Expires: now.Unix() + 60, Source: "cidr-file", Direct: []string{"1.1.1.0/24"}, Exceptions: []string{}}
+		s.Digest = s.ContentDigest()
+		return s, nil
+	}
+	s, e := SignCandidate(dir, demoBase, now, build)
+	if e != nil || s.Revision != 1 {
+		t.Fatal(s, e)
+	}
+	s, e = SignCandidate(dir, demoBase, now, build)
+	if e != nil || s.Revision != 2 {
+		t.Fatal(s, e)
+	}
+	raw, e := readPrivate(dir, "candidate.json", contract.MaxWire)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pub, e := hex.DecodeString(public)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := contract.VerifyRules(raw, ed25519.PublicKey(pub), demoBase, 1, now)
+	if e != nil || got.Revision != 2 {
+		t.Fatal(got, e)
 	}
 }

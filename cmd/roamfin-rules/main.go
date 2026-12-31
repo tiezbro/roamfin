@@ -71,6 +71,15 @@ func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey) e
 	}
 }
 func run(args []string, out io.Writer, executor func(string, string, string, ed25519.PublicKey) error) error {
+	if len(args) > 0 && args[0] == "make-team" {
+		return teamCommand(args[1:], out, time.Now())
+	}
+	if len(args) > 0 && args[0] == "init-key" {
+		return keyCommand(args[1:], out)
+	}
+	if len(args) > 0 && args[0] == "make-snapshot" {
+		return snapshotCommand(args[1:], out, time.Now())
+	}
 	if len(args) == 1 && args[0] == "version" {
 		return json.NewEncoder(out).Encode(map[string]int{"protocol": 1})
 	}

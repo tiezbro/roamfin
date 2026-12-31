@@ -15,6 +15,7 @@ FILES = (
     "internal/config/config.go", "internal/config/store.go",
     "internal/ruleservice/service.go", "internal/ruleservice/client.go", "internal/ruleservice/files.go",
     "internal/ruleservice/persist.go", "internal/ruleservice/sync_profile.go",
+    "internal/ruleservice/sign.go",
     "internal/contract/contract.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "desktop/build.sh", "desktop/package-release.sh",
