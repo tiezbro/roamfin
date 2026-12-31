@@ -39,7 +39,7 @@ func copyInput(src, dst string, mode os.FileMode, limit int64) error {
 // writes the plan's exact attestation, and binds every executable/data file
 // to a checksum. Caller uses a fresh private staging directory.
 func Stage(p Plan, bundle, stage string) error {
-	if p.Schema != Schema || p.Operation != "clean-install" || p.Attestation.UID < 501 || p.Attestation.Protocol != rt.Protocol {
+	if p.Schema != Schema || (p.Operation != "clean-install" && p.Operation != "migrate-site") || p.Attestation.UID < 501 || p.Attestation.Protocol != rt.Protocol {
 		return errors.New("invalid candidate plan")
 	}
 	if !filepath.IsAbs(bundle) || !filepath.IsAbs(stage) {
@@ -72,13 +72,24 @@ func Stage(p Plan, bundle, stage string) error {
 	if e != nil {
 		return e
 	}
-	for name, contents := range map[string][]byte{"attestation.json": raw, "login-uid": []byte(strconv.FormatUint(uint64(p.Attestation.UID), 10)), "binding-fingerprint": []byte(rt.BindingFingerprint(p.Attestation))} {
+	for name, contents := range map[string][]byte{"attestation.json": raw, "login-uid": []byte(strconv.FormatUint(uint64(p.Attestation.UID), 10)), "binding-fingerprint": []byte(rt.BindingFingerprint(p.Attestation)), "operation": []byte(p.Operation)} {
 		if e = os.WriteFile(filepath.Join(stage, name), contents, 0600); e != nil {
 			return e
 		}
 	}
 	var checksums strings.Builder
-	for _, name := range []string{"worker", "msroute", "agent-v2", "worker.plist", "attestation.json", "login-uid", "binding-fingerprint"} {
+	names := []string{"worker", "msroute", "agent-v2", "worker.plist", "attestation.json", "login-uid", "binding-fingerprint", "operation"}
+	if p.Operation == "migrate-site" {
+		if p.Legacy == nil || !digestPattern.MatchString(p.Legacy.WorkerSHA256) || !digestPattern.MatchString(p.Legacy.RouteSHA256) || !digestPattern.MatchString(p.Legacy.PlistSHA256) {
+			return errors.New("missing legacy baseline")
+		}
+		raw := p.Legacy.WorkerSHA256 + "  worker\n" + p.Legacy.RouteSHA256 + "  msroute\n" + p.Legacy.PlistSHA256 + "  worker.plist\n"
+		if e = os.WriteFile(filepath.Join(stage, "migration-baseline"), []byte(raw), 0600); e != nil {
+			return e
+		}
+		names = append(names, "migration-baseline")
+	}
+	for _, name := range names {
 		d, e := HashFile(filepath.Join(stage, name))
 		if e != nil {
 			return e

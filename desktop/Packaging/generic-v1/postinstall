@@ -30,7 +30,9 @@ verify(){
     actual=$(shasum -a 256 "$file")
     [ "${actual%% *}" = "$expected" ] || die "candidate checksum mismatch"
 }
-for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint; do verify "$name"; done
+for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation; do verify "$name"; done
+operation=$(cat "$source_dir/operation")
+case "$operation" in clean-install) ;; migrate-site) verify migration-baseline ;; *) die "unsupported installation operation";; esac
 uid=$(cat "$source_dir/login-uid")
 [[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login identity'
 [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
@@ -38,6 +40,7 @@ fingerprint=$(cat "$source_dir/binding-fingerprint")
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid binding fingerprint'
 mkdir -m 0700 "$lock" || die 'another installation or unresolved recovery exists'
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
+legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no
 cleanup(){
     rc=$?
     if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
@@ -51,18 +54,68 @@ cleanup(){
     if [ "$created_base" = yes ]; then rm -f -- "$base/roamfin" "$base/msroute" "$base/agent-v2"; rmdir "$base" || true; fi
     if [ "$created_db" = yes ]; then rm -f -- "$db/attestation-v1.json" "$db/worker-floor-v1.json" "$db/controller.lock"; rmdir "$db" || true; fi
     if [ "$created_status" = yes ]; then rm -f -- "$status/worker-status-v1.json"; rmdir "$status" || true; fi
-    rmdir "$lock" || true
+    # Restore any archived legacy files before releasing the migration guard.
+    restore_ok=yes
+    if [ "$legacy_base" = yes ]; then
+        if present "$base"; then restore_ok=no; else mv "$legacy_backup/tools" "$base" || restore_ok=no; fi
+    fi
+    if [ "$legacy_db" = yes ]; then
+        if present "$db"; then restore_ok=no; else mv "$legacy_backup/state" "$db" || restore_ok=no; fi
+    fi
+    if [ "$legacy_plist" = yes ]; then
+        if present "$plist"; then restore_ok=no; else mv "$legacy_backup/worker.plist" "$plist" || restore_ok=no; fi
+    fi
+    if [ "$legacy_stopped" = yes ] && [ "$restore_ok" = yes ]; then launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no; fi
+    if [ "$restore_ok" = yes ]; then
+        [ -z "$legacy_backup" ] || rmdir "$legacy_backup" 2>/dev/null || true
+        rmdir "$lock" || true
+    else
+        printf '%s\n' 'Roamfin: migration recovery incomplete; backup and guard retained' >&2
+    fi
     return "$rc"
 }
 trap cleanup EXIT
-for target in "$base" "$db" "$status" "$plist"; do
-    if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
-done
-if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
-if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'existing user agent is running'; fi
 # The candidate helper independently observes the active login and reads only
 # that user's canonical profile before any root-owned installation is made.
 "$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
+if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'existing user agent is running'; fi
+if [ "$operation" = clean-install ]; then
+    for target in "$base" "$db" "$status" "$plist"; do
+        if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
+    done
+    if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
+else
+    # Archive a specifically approved legacy site baseline. Do not migrate
+    # an active, partial, unknown, or already-generic installation.
+    for dir in "$base" "$db" /private/var/backups; do trusted_dir "$dir"; done
+    trusted_file "$db/attested"
+    if present "$db/attestation-v1.json" || present "$status" || present "$db/msroute.ledger"; then die 'legacy worker not idle or generic installation already exists'; fi
+    verify_legacy(){
+        file=$1; name=$2; trusted_file "$file"
+        expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/migration-baseline")
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die 'invalid legacy baseline'
+        actual=$(shasum -a 256 "$file")
+        [ "${actual%% *}" = "$expected" ] || die 'legacy baseline changed'
+    }
+    verify_legacy "$base/roamfin" worker
+    verify_legacy "$base/msroute" msroute
+    verify_legacy "$plist" worker.plist
+    "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'legacy user agent or pending state remains'
+    legacy_backup=$(mktemp -d /private/var/backups/roamfin-legacy.XXXXXXXX)
+    if launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootout "$job" || die 'legacy worker failed to stop'
+        legacy_stopped=yes
+        if launchctl print "$job" >/dev/null 2>&1; then die 'legacy worker still active'; fi
+    fi
+    if present "$db/msroute.ledger"; then die 'legacy ledger changed during migration'; fi
+    "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'legacy state changed during migration'
+    verify_legacy "$base/roamfin" worker
+    verify_legacy "$base/msroute" msroute
+    verify_legacy "$plist" worker.plist
+    mv "$base" "$legacy_backup/tools"; legacy_base=yes
+    mv "$db" "$legacy_backup/state"; legacy_db=yes
+    mv "$plist" "$legacy_backup/worker.plist"; legacy_plist=yes
+fi
 mkdir -m 0755 "$base"; created_base=yes
 mkdir -m 0700 "$db"; created_db=yes
 mkdir -m 0755 "$status"; created_status=yes

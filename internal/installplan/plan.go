@@ -30,11 +30,17 @@ type Artifacts struct {
 	PlistSHA256       string `json:"plistSha256"`
 	Build             string `json:"build"`
 }
+type LegacyBaseline struct {
+	WorkerSHA256 string `json:"workerSha256"`
+	RouteSHA256  string `json:"routeSha256"`
+	PlistSHA256  string `json:"plistSha256"`
+}
 type Plan struct {
-	Schema      int            `json:"schema"`
-	Attestation rt.Attestation `json:"attestation"`
-	Artifacts   Artifacts      `json:"artifacts"`
-	Operation   string         `json:"operation"`
+	Schema      int             `json:"schema"`
+	Attestation rt.Attestation  `json:"attestation"`
+	Artifacts   Artifacts       `json:"artifacts"`
+	Operation   string          `json:"operation"`
+	Legacy      *LegacyBaseline `json:"legacy,omitempty"`
 }
 
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -74,4 +80,15 @@ func HashFile(path string) (string, error) {
 		return "", errors.New("artifact too large")
 	}
 	return fmt.Sprintf("%x", sum.Sum(nil)), nil
+}
+
+// Migration pins the exact observed legacy artifacts; it does not authorize
+// any replacement or accept a modified/unknown legacy launch descriptor.
+func Migration(p Plan, old LegacyBaseline) (Plan, error) {
+	if p.Operation != "clean-install" || !digestPattern.MatchString(old.WorkerSHA256) || !digestPattern.MatchString(old.RouteSHA256) || !digestPattern.MatchString(old.PlistSHA256) {
+		return Plan{}, errors.New("invalid legacy baseline")
+	}
+	p.Operation = "migrate-site"
+	p.Legacy = &old
+	return p, nil
 }

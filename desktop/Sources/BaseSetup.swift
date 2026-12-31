@@ -405,7 +405,7 @@ struct BaseSetupPage:View {
     var body:some View {
         Detail{
             IdentityPreflight()
-            if joining {SignedMemberSetup()} else {AdminProfileSetup(); AdminFields(creating:true)}
+            if joining {SignedMemberSetup()} else {LegacyMigrationPreview(); AdminProfileSetup(); AdminFields(creating:true)}
         }
     }
 }

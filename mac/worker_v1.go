@@ -7,8 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"os/user"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	cfg "github.com/tiezbro/roamfin/internal/config"
@@ -162,6 +167,32 @@ func verifyProvisionV1(path string) error {
 	fp, e := rt.ProfileFingerprint(p.Base, p.Binding)
 	if e != nil || fp != rt.BindingFingerprint(a) {
 		return errors.New("provisioning identity or profile changed")
+	}
+	return nil
+}
+
+func verifyLegacyIdleV1(uid uint32) error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || uid < 501 {
+		return errors.New("root migration check required")
+	}
+	u, e := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if e != nil || !filepath.IsAbs(u.HomeDir) {
+		return errors.New("login home unavailable")
+	}
+	for _, sub := range []string{"Library", "Library/LaunchAgents", ".local", ".local/state", ".local/state/roamfin", ".local/state/roamfin/auto"} {
+		p := filepath.Join(u.HomeDir, sub)
+		fi, e := os.Lstat(p)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil || !fi.IsDir() || fi.Mode().Perm()&0022 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uid {
+			return errors.New("untrusted legacy user directory")
+		}
+	}
+	for _, sub := range []string{"Library/LaunchAgents/io.github.tiezbro.roamfin.agent.plist", ".local/state/roamfin/auto/active", ".local/state/roamfin/auto/managed", ".local/state/roamfin/auto/testing"} {
+		if _, e := os.Lstat(filepath.Join(u.HomeDir, sub)); !os.IsNotExist(e) {
+			return errors.New("legacy user agent still configured or active")
+		}
 	}
 	return nil
 }

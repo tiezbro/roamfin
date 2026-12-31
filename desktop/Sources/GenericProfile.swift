@@ -215,20 +215,20 @@ struct GenericInstallControls: View {
         let planDigest:String
         let helperBuild:String
     }
-    private func prepare(){
-        let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Generic-Setup.pkg"
+    private func prepare(migration:Bool=false){
+        let panel=NSSavePanel();panel.nameFieldStringValue=migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;package=nil
         Task{
             let result=await Task.detached(priority:.utility){() -> Candidate? in
-                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["prepare-install","--output",url.path],timeout:60),
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,[migration ? "prepare-migration":"prepare-install","--output",url.path],timeout:60),
                       rc==0,let data=text.data(using:.utf8) else{return nil}
                 return try? JSONDecoder().decode(Candidate.self,from:data)
             }.value
             busy=false
             if let result,result.status=="package-prepared-not-installed"{
-                package=url;digest=result.packageSha256;message="候选安装包已准备 · 尚未安装"
+                package=url;digest=result.packageSha256;message=migration ? "迁移候选已准备 · 尚未替换旧版":"候选安装包已准备 · 尚未安装"
             }else{message="不能准备安装包。已有旧版本时须先走单独迁移流程。"}
         }
     }
@@ -251,7 +251,12 @@ struct GenericInstallControls: View {
         if status?.profileStatus=="profile-saved"{
             BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
                 Item("准备安装包",message,"shippingbox"){
-                    Button("生成安装候选…"){prepare()}.disabled(busy || s.preview)
+                    Menu("生成候选…"){
+                        Button("干净安装"){prepare()}
+                        Button("迁移旧版站点安装"){
+                            s.confirm("创建旧版迁移候选？","固定当前旧版组件摘要；必须先在原版中停用并移除旧用户代理，确认活动路由已恢复。生成包本身不改系统。",action:"生成"){prepare(migration:true)}
+                        }
+                    }.disabled(busy || s.preview)
                 }
                 Line()
                 Item("激活用户代理", status?.agentState ?? status?.runtimeState ?? "尚未验证","person.badge.shield.checkmark"){
@@ -332,6 +337,54 @@ struct GenericRemovalControls: View {
                         Button("打开卸载包…"){NSWorkspace.shared.open(file)}.disabled(busy)
                     }
                 }
+            }
+        }
+    }
+}
+
+
+struct LegacyMigrationPreview: View {
+    @EnvironmentObject private var s:Store
+    @State private var busy=false
+    @State private var message=""
+    @State private var preview:Result?
+    private struct Result:Decodable,Sendable{
+        struct Sample:Decodable,Sendable{let gateway:String;let mac:String}
+        let status:String
+        let networkSample:Sample
+        let lan:String
+        let exitId:String
+        let exitIPv4:String
+        let previousMode:String
+        let suggestedMode:String
+    }
+    private func select(){
+        let panel=NSOpenPanel();panel.allowedContentTypes=[.json]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        busy=true
+        Task{
+            let value=await Task.detached(priority:.utility){() -> Result? in
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["migration-preview","--file",url.path],timeout:10),
+                      rc==0,let data=text.data(using:.utf8) else{return nil}
+                return try? JSONDecoder().decode(Result.self,from:data)
+            }.value
+            busy=false;preview=value;message=value == nil ? "旧配置格式未核验，请手动重新确认。":"已只读核验，不会直接沿用旧授权。"
+        }
+    }
+    var body:some View{
+        BoxGroup("沿用现有配置（只读预览）",foot:"可从旧版 settings.json 了解候选网络、网关和出口。必须重新核对当前身份、公钥、规则服务和权限。"){
+            Item("旧版配置文件",message,"doc.text.magnifyingglass"){
+                Button("选择配置…"){select()}.disabled(busy || s.preview)
+            }
+            if let p=preview{
+                Line()
+                Item("可信入口候选",p.networkSample.gateway){Tail(p.networkSample.mac)}
+                Line()
+                Item("内网候选"){Tail(p.lan)}
+                Line()
+                Item("出口候选",p.exitId){Tail(p.exitIPv4)}
+                Line()
+                Item("旧模式 / 建议初始模式"){Tail(p.previousMode+" / "+p.suggestedMode)}
             }
         }
     }

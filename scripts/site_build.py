@@ -27,7 +27,7 @@ FILES = (
     "desktop/Resources/Surf.png", "desktop/Resources/SurfDark.png",
     "desktop/Packaging/component.plist", "desktop/Packaging/package.sh",
     "desktop/Packaging/build-helper.sh", "desktop/Packaging/build-pkg.sh",
-    "desktop/Packaging/generic-v1/postinstall", "desktop/Packaging/generic-v1/uninstall", "desktop/Packaging/generic-v1/worker.plist",
+    "desktop/Packaging/generic-v1/postinstall", "desktop/Packaging/generic-v1/uninstall", "desktop/Packaging/generic-v1/worker.plist", "desktop/Packaging/generic-v1/legacy-worker.plist",
     "desktop/Packaging/build-uninstall.sh", "desktop/Packaging/scripts/common.sh",
     "desktop/Packaging/scripts/install.sh", "desktop/Packaging/scripts/uninstall.sh",
     "desktop/Packaging/scripts/app-check.sh",

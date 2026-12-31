@@ -15,7 +15,7 @@ import (
 	"github.com/tiezbro/roamfin/internal/installplan"
 )
 
-func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.Time, migrate bool) error {
 	f := flag.NewFlagSet("prepare-install", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	output := f.String("output", "", "new local installer package")
@@ -36,9 +36,11 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	}
 	// The bundled package is clean-install only. Existing installations
 	// require a separate migration plan; do not generate a deceptive upgrade.
-	for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"} {
-		if _, e := os.Lstat(p); !os.IsNotExist(e) {
-			return errors.New("existing installation requires separate migration")
+	if !migrate {
+		for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"} {
+			if _, e := os.Lstat(p); !os.IsNotExist(e) {
+				return errors.New("existing installation requires separate migration")
+			}
 		}
 	}
 	exe, e := os.Executable()
@@ -75,6 +77,23 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	p, e := installplan.Build(profile, o, uint32(u.UID), 1, a, now)
 	if e != nil {
 		return e
+	}
+	if migrate {
+		var old installplan.LegacyBaseline
+		for path, d := range map[string]*string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin": &old.WorkerSHA256, "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/msroute": &old.RouteSHA256, "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist": &old.PlistSHA256} {
+			*d, e = installplan.HashFile(path)
+			if e != nil {
+				return errors.New("incomplete legacy baseline")
+			}
+		}
+		legacyPlist, e := installplan.HashFile(filepath.Join(bundle, "legacy-worker.plist"))
+		if e != nil || legacyPlist != old.PlistSHA256 {
+			return errors.New("unknown legacy launch descriptor; preserve existing service")
+		}
+		p, e = installplan.Migration(p, old)
+		if e != nil {
+			return e
+		}
 	}
 	digest, e := p.Digest()
 	if e != nil {

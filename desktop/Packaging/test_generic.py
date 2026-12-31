@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 HERE=pathlib.Path(__file__).resolve().parent
-NAMES=("worker","msroute","agent-v2","worker.plist","attestation.json","login-uid","binding-fingerprint")
+NAMES=("worker","msroute","agent-v2","worker.plist","attestation.json","login-uid","binding-fingerprint","operation")
 
 class GenericInstall(unittest.TestCase):
     def setUp(self):
@@ -24,9 +24,9 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\n[ "$1" = verify-provision-v1 ] && [ ! -f "$TESTDIR/identity-deny" ]\n',
+            "worker":'#!/bin/sh\ncase "$1" in verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];; verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];; *) exit 1;; esac\n',
             "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1}',
-            "login-uid":"503","binding-fingerprint":"a"*64
+            "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install"
         }.items():
             path=self.candidate/filename
             path.write_text(contents)
@@ -38,7 +38,7 @@ class GenericInstall(unittest.TestCase):
         self.plist=self.fs/"Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"
     def checksum(self):
         (self.candidate/"checksums").write_text("".join(
-            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES))
+            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())))
     def run_fixture(self,ok,operation="postinstall"):
         src=(HERE/"generic-v1"/operation).read_text()
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
@@ -60,9 +60,11 @@ launchctl(){
       if [ "$2" = gui/503/io.github.tiezbro.roamfin.agent ]; then [ -f "$TESTDIR/user-agent" ]; return; fi
       [ -f "$TESTDIR/job" ];;
     bootstrap)
+      if grep -q worker-v1 "$3"; then
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
       if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" > "$TESTDIR/private/var/run/roamfin/worker-status-v1.json"; fi
+      else touch "$TESTDIR/job"; fi
       ;;
     bootout) rm -f "$TESTDIR/job";;
     *) exit 77;;
@@ -128,6 +130,50 @@ launchctl(){
         self.assertTrue(self.base.exists())
         self.assertTrue(self.db.exists())
         self.assertTrue(self.plist.exists())
+        self.assertTrue((self.fs/"job").exists())
+
+
+    def legacy(self):
+        self.base.mkdir(mode=0o755)
+        (self.base/"roamfin").write_text("old worker bytes")
+        (self.base/"msroute").write_text("old route bytes")
+        self.db.mkdir(mode=0o700)
+        (self.db/"attested").touch()
+        shutil.copy(HERE/"generic-v1/legacy-worker.plist",self.plist)
+        (self.fs/"job").touch()
+        (self.candidate/"operation").write_text("migrate-site")
+        (self.candidate/"migration-baseline").write_text("".join(
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n"
+            for name,path in (("worker",self.base/"roamfin"),("msroute",self.base/"msroute"),("worker.plist",self.plist))))
+        self.checksum()
+
+    def test_legacy_migration_archive(self):
+        self.legacy()
+        self.run_fixture(True)
+        archives=list((self.fs/"private/var/backups").glob("roamfin-legacy.*"))
+        self.assertEqual(len(archives),1)
+        self.assertEqual((archives[0]/"tools/roamfin").read_text(),"old worker bytes")
+        self.assertTrue((archives[0]/"state/attested").exists())
+        self.assertTrue((self.db/"attestation-v1.json").exists())
+
+    def test_legacy_migration_rollback(self):
+        self.legacy()
+        (self.fs/"deny").touch()
+        self.run_fixture(False)
+        self.assertEqual((self.base/"roamfin").read_text(),"old worker bytes")
+        self.assertTrue((self.db/"attested").exists())
+        self.assertTrue((self.fs/"job").exists())
+        self.assertFalse(self.status.exists())
+
+    def test_legacy_migration_refuses_busy_or_changed(self):
+        self.legacy()
+        (self.fs/"legacy-busy").touch()
+        self.run_fixture(False)
+        self.assertEqual((self.base/"roamfin").read_text(),"old worker bytes")
+        (self.fs/"legacy-busy").unlink()
+        (self.base/"roamfin").write_text("changed")
+        self.run_fixture(False)
+        self.assertEqual((self.base/"roamfin").read_text(),"changed")
         self.assertTrue((self.fs/"job").exists())
 
 if __name__=="__main__":unittest.main()

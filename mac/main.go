@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -408,6 +409,16 @@ func loop(tick func(), stop func()) {
 }
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime)
+	if len(os.Args) == 3 && os.Args[1] == "verify-legacy-idle-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
+		uid, err := strconv.ParseUint(os.Args[2], 10, 32)
+		if err != nil {
+			log.Fatal("invalid migration UID")
+		}
+		if err = verifyLegacyIdleV1(uint32(uid)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "verify-provision-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
 		if err := verifyProvisionV1(os.Args[2]); err != nil {
 			log.Fatal(err)

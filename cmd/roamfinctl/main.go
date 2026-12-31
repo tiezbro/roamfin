@@ -176,7 +176,9 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 	case "prepare-uninstall":
 		return prepareUninstall(args[1:], out, probe, now)
 	case "prepare-install":
-		return prepareInstall(args[1:], out, probe, now)
+		return prepareInstall(args[1:], out, probe, now, false)
+	case "prepare-migration":
+		return prepareInstall(args[1:], out, probe, now, true)
 	case "init-admin", "mode", "trust-sample":
 		return profileCommand(args[0], args[1:], out, probe, now)
 	case "new-id":
