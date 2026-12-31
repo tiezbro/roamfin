@@ -96,3 +96,18 @@ func TestPackageBuildAndExpansionOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallPackageBuildOnly(t *testing.T) {
+	p, bundle := artifactsFixture(t)
+	if e := os.WriteFile(filepath.Join(bundle, "uninstall"), []byte("#!/bin/bash\nexit 0\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	output := filepath.Join(t.TempDir(), "remove.pkg")
+	sha, e := UninstallPackage(Removal{UID: p.Attestation.UID, Artifacts: p.Artifacts}, bundle, output, "0.2.0")
+	if e != nil || len(sha) != 64 {
+		t.Fatal(sha, e)
+	}
+	if _, e = UninstallPackage(Removal{UID: p.Attestation.UID, Artifacts: p.Artifacts}, bundle, output, "0.2.0"); e == nil {
+		t.Fatal("removal package overwritten")
+	}
+}

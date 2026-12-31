@@ -86,3 +86,51 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	}
 	return json.NewEncoder(out).Encode(map[string]string{"status": "package-prepared-not-installed", "planDigest": digest, "packageSha256": sha, "helperBuild": a.Build})
 }
+
+func prepareUninstall(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+	f := flag.NewFlagSet("prepare-uninstall", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	output := f.String("output", "", "new removal package")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 || *output == "" {
+		return errors.New("output package path required")
+	}
+	u, _, _ := probe()
+	if u.UID != os.Getuid() || u.UID < 501 {
+		return errors.New("local login identity unavailable")
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	resources := filepath.Dir(exe)
+	bundle := filepath.Join(resources, "generic-v1")
+	var a installplan.Artifacts
+	for _, v := range []struct {
+		Bundled, Installed string
+		Digest             *string
+	}{
+		{"worker", "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin", &a.WorkerSHA256},
+		{"msroute", "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/msroute", &a.RouteSHA256},
+		{"agent-v2", "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/agent-v2", &a.AgentSHA256},
+		{"worker.plist", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist", &a.PlistSHA256},
+	} {
+		expected, e := installplan.HashFile(filepath.Join(bundle, v.Bundled))
+		if e != nil {
+			return e
+		}
+		actual, e := installplan.HashFile(v.Installed)
+		if e != nil || actual != expected {
+			return errors.New("installed helper differs from this exact candidate; preserve it")
+		}
+		*v.Digest = expected
+	}
+	version, e := exec.Command("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", filepath.Join(filepath.Dir(resources), "Info.plist")).Output()
+	if e != nil {
+		return errors.New("application version unavailable")
+	}
+	sha, e := installplan.UninstallPackage(installplan.Removal{UID: uint32(u.UID), Artifacts: a}, bundle, *output, strings.TrimSpace(string(version)))
+	if e != nil {
+		return e
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": "removal-package-prepared-not-installed", "packageSha256": sha})
+}

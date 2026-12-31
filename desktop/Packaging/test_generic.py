@@ -18,14 +18,14 @@ class GenericInstall(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix="roamfin.generic.fixture.")
         self.addCleanup(self.tmp.cleanup)
         self.fs=pathlib.Path(self.tmp.name)
-        for sub in ("Library/PrivilegedHelperTools","Library/LaunchDaemons","private/var/db","private/var/run"):
+        for sub in ("Library/PrivilegedHelperTools","Library/LaunchDaemons","private/var/db","private/var/run","private/var/backups"):
             (self.fs/sub).mkdir(parents=True)
         self.candidate=self.fs/"candidate"
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
             "worker":'#!/bin/sh\n[ "$1" = verify-provision-v1 ] && [ ! -f "$TESTDIR/identity-deny" ]\n',
-            "msroute":"fixture only","agent-v2":"fixture only","attestation.json":"{}",
+            "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1}',
             "login-uid":"503","binding-fingerprint":"a"*64
         }.items():
             path=self.candidate/filename
@@ -39,8 +39,8 @@ class GenericInstall(unittest.TestCase):
     def checksum(self):
         (self.candidate/"checksums").write_text("".join(
             f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES))
-    def run_fixture(self,ok):
-        src=(HERE/"generic-v1/postinstall").read_text()
+    def run_fixture(self,ok,operation="postinstall"):
+        src=(HERE/"generic-v1"/operation).read_text()
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
         self.assertNotIn("/bin/launchctl",src)
         for path in ("/Library","/private"):
@@ -52,6 +52,7 @@ id(){ echo 0; }
 stat(){ if [ "$2" = "%u" ]; then if [ "$3" = /dev/console ]; then echo 503; else echo 0; fi; else /usr/bin/stat "$@"; fi; }
 install(){ shift 4; /usr/bin/install "$@"; }
 sleep(){ :; }
+mv(){ if [ "$1" = "$TESTDIR/private/var/db/roamfin" ] && [ -f "$TESTDIR/deny-move" ]; then return 1; fi; /bin/mv "$@"; }
 launchctl(){
   printf '%s\n' "$*" >> "$TESTDIR/jobs"
   case "$1" in
@@ -97,5 +98,36 @@ launchctl(){
     def test_tampered_artifact_rejected(self):
         (self.candidate/"worker").write_text("bad")
         self.run_fixture(False);self.assert_clean()
+
+
+    def test_uninstall_archive_and_user_data(self):
+        self.run_fixture(True)
+        user=self.fs/"personal-profile";user.write_text("keep")
+        self.run_fixture(True,"uninstall")
+        self.assert_clean()
+        backups=list((self.fs/"private/var/backups").glob("roamfin-v1.*"))
+        self.assertEqual(len(backups),1)
+        self.assertTrue((backups[0]/"tools/roamfin").exists())
+        self.assertTrue((backups[0]/"state/attestation-v1.json").exists())
+        self.assertEqual(user.read_text(),"keep")
+
+    def test_uninstall_refuses_active_or_changed_installation(self):
+        self.run_fixture(True)
+        (self.fs/"user-agent").touch()
+        self.run_fixture(False,"uninstall")
+        (self.fs/"user-agent").unlink()
+        (self.base/"roamfin").write_text("changed")
+        self.run_fixture(False,"uninstall")
+        self.assertEqual((self.base/"roamfin").read_text(),"changed")
+        self.assertTrue((self.fs/"job").exists())
+
+    def test_uninstall_failed_archive_restores_original(self):
+        self.run_fixture(True)
+        (self.fs/"deny-move").touch()
+        self.run_fixture(False,"uninstall")
+        self.assertTrue(self.base.exists())
+        self.assertTrue(self.db.exists())
+        self.assertTrue(self.plist.exists())
+        self.assertTrue((self.fs/"job").exists())
 
 if __name__=="__main__":unittest.main()

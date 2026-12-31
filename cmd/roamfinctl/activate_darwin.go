@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/config"
+	"github.com/tiezbro/roamfin/internal/identity"
 	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
@@ -177,4 +178,99 @@ func activateAgent(out io.Writer, probe identityProbe, now time.Time) error {
 	}
 	rollback()
 	return errors.New("expected user agent did not respond; activation rolled back or requires recovery")
+}
+
+// deactivateAgent stops only the exact generated v1 user service. Ownership
+// is consulted after the process has stopped, so a manually selected or
+// uncertain exit is never cleared. Saved configuration remains untouched.
+func deactivateAgent(out io.Writer, probe identityProbe, now time.Time, preserve bool) error {
+	u, o, e := probe()
+	if u.UID != os.Getuid() || u.UID < 501 || (!preserve && (e != nil || !o.Online)) {
+		return errors.New("local identity unavailable")
+	}
+	st, e := config.UserStore(u.Home, uint32(u.UID), preserve)
+	if e != nil {
+		return e
+	}
+	var p config.Profile
+	var fp string
+	if !preserve {
+		p, e = st.Load(uint32(u.UID), o, now)
+		if e != nil {
+			return e
+		}
+		fp, e = rt.ProfileFingerprint(p.Base, p.Binding)
+		if e != nil {
+			return e
+		}
+	}
+
+	dir, e := userLaunchDir(u.Home, uint32(u.UID))
+	if e != nil {
+		return e
+	}
+	path := filepath.Join(dir, userAgentLabel+".plist")
+	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return errors.New("v1 launch agent not found")
+	}
+	fi, e := f.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Sys().(*syscall.Stat_t).Uid != uint32(u.UID) || fi.Sys().(*syscall.Stat_t).Nlink != 1 {
+		f.Close()
+		return errors.New("untrusted launch agent")
+	}
+	raw, e := io.ReadAll(io.LimitReader(f, 16385))
+	f.Close()
+	if e != nil || !bytes.Equal(raw, []byte(agentPlistXML)) {
+		return errors.New("legacy or modified launch agent requires separate migration")
+	}
+	job := fmt.Sprintf("gui/%d/%s", u.UID, userAgentLabel)
+	if launchctl("print", job) == nil {
+		if e = launchctl("bootout", job); e != nil || launchctl("print", job) == nil {
+			return errors.New("user agent could not be stopped")
+		}
+	}
+	if e = st.RemoveLease(uint32(u.UID)); e != nil {
+		return errors.New("user agent stopped; lease removal failed")
+	}
+	disposition := "manual-or-unselected-preserved"
+	if !preserve {
+		owned, e := st.ReadOwnership(uint32(u.UID))
+		if e == nil && owned.Phase == "owned" && owned.BindingFingerprint == fp && owned.ExitID == p.Base.ExitID {
+			session, e := identity.ReadSession(u, p.Base.ExitID, p.Base.ExitIPv4)
+			if e != nil {
+				return errors.New("user agent stopped; cannot verify owned exit, retry recovery")
+			}
+			if session.SelectedID == p.Base.ExitID {
+				if e = identity.ChangeExit(u, o, p.Base.ExitID, p.Base.ExitIPv4, p.Base.ExitID, false); e != nil {
+					return errors.New("user agent stopped; release of owned exit failed")
+				}
+				disposition = "owned-exit-release-requested"
+			}
+			if e = st.RemoveOwnership(uint32(u.UID)); e != nil {
+				return errors.New("user agent stopped; ownership record retained")
+			}
+		} else if e != nil && !os.IsNotExist(e) {
+			return errors.New("user agent stopped; uncertain ownership retained")
+		}
+	}
+	// Retain the exact inactive LaunchAgent in the private user profile
+	// directory rather than deleting it; never overwrite another archive.
+	archive, e := os.MkdirTemp(st.Dir, "launch-agent-backup-")
+	if e != nil {
+		return e
+	}
+	if e = os.Link(path, filepath.Join(archive, userAgentLabel+".plist")); e != nil {
+		return errors.New("user agent stopped; launch agent backup failed")
+	}
+	// Verify it still refers to exactly the file we approved before unlinking.
+	prior, e := os.Lstat(path)
+	backup, be := os.Lstat(filepath.Join(archive, userAgentLabel+".plist"))
+	if e != nil || be != nil || !os.SameFile(prior, backup) || !os.SameFile(fi, prior) {
+		return errors.New("launch agent changed; backup retained")
+	}
+	if e = os.Remove(path); e != nil {
+		return errors.New("user agent stopped; login descriptor still present")
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": "agent-deactivated", "exit": disposition})
 }

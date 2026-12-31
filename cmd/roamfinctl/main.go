@@ -160,11 +160,21 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			return e
 		}
 		return json.NewEncoder(out).Encode(preview)
+	case "deactivate-agent":
+		if len(args) == 1 {
+			return deactivateAgent(out, probe, now, false)
+		}
+		if len(args) == 2 && args[1] == "--preserve-exit" {
+			return deactivateAgent(out, probe, now, true)
+		}
+		return errors.New("unexpected deactivate-agent arguments")
 	case "activate-agent":
 		if len(args) != 1 {
 			return errors.New("unexpected activate-agent arguments")
 		}
 		return activateAgent(out, probe, now)
+	case "prepare-uninstall":
+		return prepareUninstall(args[1:], out, probe, now)
 	case "prepare-install":
 		return prepareInstall(args[1:], out, probe, now)
 	case "init-admin", "mode", "trust-sample":

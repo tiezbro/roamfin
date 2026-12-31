@@ -274,3 +274,65 @@ struct GenericInstallControls: View {
         }
     }
 }
+
+struct GenericRemovalControls: View {
+    @EnvironmentObject private var s:Store
+    @State private var busy=false
+    @State private var message=""
+    @State private var file:URL?
+    @State private var digest=""
+    private func stop(preserve:Bool){
+        busy=true
+        let args=preserve ? ["deactivate-agent","--preserve-exit"]:["deactivate-agent"]
+        Task{
+            let ok=await Task.detached(priority:.utility){
+                guard let (rc,_)=try? Local.call(Local.resource("roamfinctl").path,args,timeout:35) else{return false}
+                return rc==0
+            }.value
+            busy=false;message=ok ? "用户代理已停用，登录描述已归档":"停用未确认；保留原有文件以供恢复。"
+        }
+    }
+    private func prepare(){
+        let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Generic-Removal.pkg"
+        panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        busy=true;file=nil
+        Task{
+            let result=await Task.detached(priority:.utility){() -> String? in
+                guard let (rc,text)=try? Local.call(Local.resource("roamfinctl").path,["prepare-uninstall","--output",url.path],timeout:60),
+                      rc==0,let data=text.data(using:.utf8),let obj=try? JSONSerialization.jsonObject(with:data) as? [String:String],
+                      obj["status"]=="removal-package-prepared-not-installed" else{return nil}
+                return obj["packageSha256"]
+            }.value
+            busy=false
+            if let result{file=url;digest=result;message="卸载候选已生成 · 未运行"}
+            else{message="未生成卸载候选。已安装组件与当前应用不一致或不是通用版本。"}
+        }
+    }
+    var body:some View{
+        if !s.preview && Local.exists(URL(fileURLWithPath:"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/agent-v2")) {
+            BoxGroup("通用后台停用与卸载",foot:"只支持当前可核实的通用后台版本。卸载将归档系统组件，保留本机配置，需本人授权。"){
+                Item("停用用户代理","可仅停用并保留出口，或释放程序自己选择的已核实出口。","stop.circle"){
+                    Menu("停用…"){
+                        Button("释放自有出口并停用"){
+                            s.confirm("停用通用用户代理？","只释放本程序已核实的自有出口并停止后台；手动出口保留。",action:"停用"){stop(preserve:false)}
+                        }
+                        Button("仅停用，保留出口"){
+                            s.confirm("保留出口并停用？","当前出口不会被更改；租约失效后程序托管路由将清理。",action:"停用"){stop(preserve:true)}
+                        }
+                    }.disabled(busy)
+                }
+                Line()
+                Item("准备卸载包",message,"archivebox"){
+                    Button("生成卸载候选…"){prepare()}.disabled(busy)
+                }
+                if let file{
+                    Line()
+                    Item("SHA-256",digest,"checkmark.shield"){
+                        Button("打开卸载包…"){NSWorkspace.shared.open(file)}.disabled(busy)
+                    }
+                }
+            }
+        }
+    }
+}

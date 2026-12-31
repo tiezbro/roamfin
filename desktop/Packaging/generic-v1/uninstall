@@ -1,0 +1,84 @@
+#!/bin/bash
+# Explicit generic-v1 uninstall. Archive only the verified version; never
+# remove personal profile state or an unknown/legacy installation.
+set -eu
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset ENV BASH_ENV CDPATH
+die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
+present(){ [ -e "$1" ] || [ -L "$1" ]; }
+trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root directory"; }
+trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root file"; }
+base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
+db=/private/var/db/roamfin
+status=/private/var/run/roamfin
+plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
+job=system/io.github.tiezbro.roamfin.routes
+lock=/private/var/run/roamfin-install-v1.lock
+backup_root=/private/var/backups
+source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
+[ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'uninstall only on the current startup volume'
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
+trusted_file "$source_dir/checksums"
+trusted_file "$db/attestation-v1.json"
+verify(){
+    file=$1; name=$2
+    trusted_file "$file"
+    expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/checksums")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die 'missing expected hash'
+    actual=$(shasum -a 256 "$file")
+    [ "${actual%% *}" = "$expected" ] || die 'installed version differs; preserve it'
+}
+verify "$base/roamfin" worker
+verify "$base/msroute" msroute
+verify "$base/agent-v2" agent-v2
+verify "$plist" worker.plist
+verify "$source_dir/login-uid" login-uid
+uid=$(cat "$source_dir/login-uid")
+[[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login identity'
+[ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
+[ "$(plutil -extract uid raw -o - "$db/attestation-v1.json")" = "$uid" ] || die 'installed binding belongs to another login'
+[ "$(plutil -extract protocol raw -o - "$db/attestation-v1.json")" = 1 ] || die 'unknown installed protocol'
+if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'deactivate the user agent first'; fi
+mkdir -m 0700 "$lock" || die 'installation or recovery in progress'
+backup=""; stopped=no; moved_base=no; moved_db=no; moved_status=no; moved_plist=no; committed=no
+cleanup(){
+    rc=$?
+    if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
+    restore_ok=yes
+    if [ "$moved_plist" = yes ]; then mv "$backup/worker.plist" "$plist" || restore_ok=no; fi
+    if [ "$moved_status" = yes ]; then mv "$backup/status" "$status" || restore_ok=no; fi
+    if [ "$moved_db" = yes ]; then mv "$backup/state" "$db" || restore_ok=no; fi
+    if [ "$moved_base" = yes ]; then mv "$backup/tools" "$base" || restore_ok=no; fi
+    if [ "$restore_ok" = yes ] && [ "$stopped" = yes ]; then
+        launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no
+    fi
+    if [ "$restore_ok" = yes ]; then
+        [ -z "$backup" ] || rmdir "$backup" 2>/dev/null || true
+        rmdir "$lock" || true
+    else
+        printf '%s\n' 'Roamfin: recovery incomplete; backup and guard retained' >&2
+    fi
+    return "$rc"
+}
+trap cleanup EXIT
+if launchctl print "$job" >/dev/null 2>&1; then
+    trusted_file "$status/worker-status-v1.json"
+    [ "$(plutil -extract protocol raw -o - "$status/worker-status-v1.json")" = 1 ] || die 'running worker identity unavailable'
+    launchctl bootout "$job" || die 'could not stop worker'
+    stopped=yes
+    if launchctl print "$job" >/dev/null 2>&1; then die 'worker did not stop'; fi
+fi
+# Only the exact verified helper clears its own tagged ledger routes.
+if present "$db/msroute.ledger"; then
+    "$base/msroute" clear || die 'owned route cleanup failed'
+    if present "$db/msroute.ledger"; then die 'owned route ledger still present'; fi
+fi
+backup=$(mktemp -d "$backup_root/roamfin-v1.XXXXXXXX")
+mv "$base" "$backup/tools"; moved_base=yes
+mv "$db" "$backup/state"; moved_db=yes
+mv "$status" "$backup/status"; moved_status=yes
+mv "$plist" "$backup/worker.plist"; moved_plist=yes
+committed=yes
+printf '%s\n' 'Roamfin: verified generic helper archived; personal profile preserved'

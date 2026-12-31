@@ -10,6 +10,7 @@ struct DiagnosticsPage:View {
     var body:some View{
         Detail{
             GenericInstallControls()
+            GenericRemovalControls()
             BoxGroup{
                 HStack(spacing:14){
                     Image(systemName:"waveform.path.ecg.rectangle.fill").font(.system(size:34)).foregroundStyle(.blue.gradient)
