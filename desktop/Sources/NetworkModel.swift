@@ -339,6 +339,8 @@ struct GenericProfileStatus: Decodable, Sendable {
     let ruleExpires:Int64?
     let ruleSample:String?
     let enrollmentStatus:String?
+    let enrollmentExpires:Int64?
+    let allowPreservedExit:Bool?
     let workerObservedAt:Int64?
     let agentObservedAt:Int64?
     let profileObservedGateway:String?
@@ -356,7 +358,7 @@ struct GenericProfileStatus: Decodable, Sendable {
         return age>=0 && age<=25
     }
     enum CodingKeys: String, CodingKey {
-        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, profileExitId, profileExitIPv4, profileLan, profileLocation, ruleRevision, ruleCount, ruleExpires, ruleSample, enrollmentStatus, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, routerAlias, exitAlias
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, profileExitId, profileExitIPv4, profileLan, profileLocation, ruleRevision, ruleCount, ruleExpires, ruleSample, enrollmentStatus, enrollmentExpires, allowPreservedExit, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, routerAlias, exitAlias
     }
     static func read() -> Self? {
         guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 12), rc == 0,

@@ -21,6 +21,7 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	f := flag.NewFlagSet("prepare-install", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	output := f.String("output", "", "new local installer package")
+	allowPreserve := f.Bool("allow-preserved-exit", false, "explicitly authorize limited split of an existing selected exit; never select or release it")
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *output == "" {
 		return errors.New("output package path required")
 	}
@@ -91,6 +92,10 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	if e != nil {
 		return e
 	}
+	if profile.Preferences.Mode == rt.PreserveExitMode && !*allowPreserve {
+		return errors.New("preserved exit mode requires explicit installer authorization; select another mode first")
+	}
+	p.Attestation.AllowPreservedExit = *allowPreserve
 	if operation == "migrate-site" {
 		var old installplan.LegacyBaseline
 		for path, d := range map[string]*string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin": &old.WorkerSHA256, "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/msroute": &old.RouteSHA256, "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist": &old.PlistSHA256} {

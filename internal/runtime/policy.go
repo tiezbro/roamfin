@@ -22,18 +22,23 @@ const Protocol = 1
 const LeaseDuration = 35 * time.Second
 const EvidenceLifetime = 15 * time.Second
 
+// PreserveExitMode is an explicitly approved public-IPv4-only split policy.
+// It never selects/releases an exit or identifies a conflicting LAN as trusted.
+const PreserveExitMode = "preserve-exit"
+
 // Attestation must be obtained from the root-owned store, never decoded
 // from a user-provided configuration and treated as proof of authorization.
 type Attestation struct {
-	Protocol     int           `json:"protocol"`
-	PolicyEpoch  uint64        `json:"policyEpoch"`
-	UID          uint32        `json:"uid"`
-	BaseID       string        `json:"baseId"`
-	DeviceID     string        `json:"deviceId"`
-	TailnetID    string        `json:"tailnetId"`
-	Role         contract.Role `json:"role"`
-	PublisherKey []byte        `json:"publisherKey"`
-	BaseDigest   string        `json:"baseDigest"`
+	Protocol           int           `json:"protocol"`
+	PolicyEpoch        uint64        `json:"policyEpoch"`
+	UID                uint32        `json:"uid"`
+	BaseID             string        `json:"baseId"`
+	DeviceID           string        `json:"deviceId"`
+	TailnetID          string        `json:"tailnetId"`
+	Role               contract.Role `json:"role"`
+	PublisherKey       []byte        `json:"publisherKey"`
+	BaseDigest         string        `json:"baseDigest"`
+	AllowPreservedExit bool          `json:"allowPreservedExit,omitempty"`
 }
 
 func BaseDigest(base contract.BaseNetwork) (string, error) {
@@ -155,6 +160,7 @@ type Lease struct {
 	RulesDigest   string
 	IssuedAt      time.Time
 	ExpiresAt     time.Time
+	PreserveExit  bool `json:",omitempty"`
 }
 type Candidate struct {
 	Gateway, Interface, Source string
@@ -189,7 +195,14 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 	if b.Role == contract.SharedExit && len(base.LAN) > 0 {
 		return out, errors.New("shared exit cannot authorize LAN")
 	}
-	if MatchProfileLocation(base, b.Role, link, now) != Away || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
+	eligibleLocation := MatchProfileLocation(base, b.Role, link, now) == Away
+	if lease.PreserveExit {
+		// A root-approved separate mode deliberately does not infer location
+		// from overlapping private LANs. It still requires a stable observed
+		// physical path; signed rules forbid all private/reserved prefixes.
+		eligibleLocation = a.AllowPreservedExit && link.valid(now)
+	}
+	if !eligibleLocation || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
 		return out, errors.New("current route evidence not eligible")
 	}
 	if lease.Protocol != Protocol || lease.PolicyEpoch != a.PolicyEpoch || lease.Sequence <= g.Sequence || lease.Generation != link.Generation || lease.BaseID != base.ID || lease.DeviceID != b.DeviceID || lease.ExitID != base.ExitID ||

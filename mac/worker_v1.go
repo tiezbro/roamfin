@@ -93,7 +93,7 @@ func workerV1() error {
 	var lastTunnel bool
 	generation := uint64(1)
 	status := func(state string) {
-		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now()}); e != nil {
+		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
 			log.Print("v1 worker status unavailable")
 			_ = controller.Stop()
 		}
@@ -126,7 +126,7 @@ func workerV1() error {
 			fail("network-settling")
 			return
 		}
-		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now()}); e != nil {
+		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
 			fail("status-unavailable")
 			return
 		}
@@ -136,7 +136,9 @@ func workerV1() error {
 			fail("profile-or-lease-unavailable")
 			return
 		}
-		if input.Profile.Preferences.Mode != "auto" && input.Profile.Preferences.Mode != "split" {
+		mode := input.Profile.Preferences.Mode
+		lease, leaseErr := rt.DecodeLease(input.Lease)
+		if leaseErr != nil || lease.PreserveExit != (mode == rt.PreserveExitMode) || (mode != rt.PreserveExitMode && mode != "auto" && mode != "split") || (mode == rt.PreserveExitMode && (!a.AllowPreservedExit || input.Profile.Preferences.AllowFallback)) {
 			fail("mode-does-not-authorize-split")
 			return
 		}
@@ -166,6 +168,9 @@ func verifyProvisionV1(path string) error {
 		return e
 	}
 	fp, e := rt.ProfileFingerprint(p.Base, p.Binding)
+	if p.Preferences.Mode == rt.PreserveExitMode && !a.AllowPreservedExit {
+		return errors.New("preserved exit mode not authorized")
+	}
 	if e != nil || fp != rt.BindingFingerprint(a) {
 		return errors.New("provisioning identity or profile changed")
 	}

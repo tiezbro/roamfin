@@ -25,6 +25,7 @@ type WorkerStatus struct {
 	Build              string    `json:"build"`
 	BindingFingerprint string    `json:"bindingFingerprint"`
 	ObservedAt         time.Time `json:"observedAt"`
+	AllowPreservedExit bool      `json:"allowPreservedExit,omitempty"`
 }
 
 func rootDir(dir string, uid uint32) error {

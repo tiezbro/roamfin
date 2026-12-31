@@ -110,6 +110,10 @@ func (a *v1Agent) step() {
 	}
 	manual := false
 	ours := false
+	if profile.Preferences.Mode == rt.PreserveExitMode && recordErr == nil {
+		a.noLease("detach existing ownership before preserved exit")
+		return
+	}
 	if recordErr == nil {
 		if owned.BindingFingerprint != fp || owned.ExitID != profile.Base.ExitID {
 			a.noLease("ownership belongs to another policy")
@@ -160,7 +164,7 @@ func (a *v1Agent) step() {
 			}
 		}
 	}
-	input := rt.AgentInput{Mode: profile.Preferences.Mode, Location: loc, WorkerReady: true, IdentityReady: true, Selected: session.SelectedID, Target: profile.Base.ExitID, Owned: ours, ManualHold: manual, ExitOffered: session.TargetOffered && session.DNSReady, ExitOnline: session.TargetOnline, TunnelConfirmed: identity.DefaultTunnel(o.IPv4.String()), RulesFresh: ruleErr == nil, AllowFallback: profile.Preferences.AllowFallback}
+	input := rt.AgentInput{Mode: profile.Preferences.Mode, Location: loc, WorkerReady: true, IdentityReady: true, Selected: session.SelectedID, Target: profile.Base.ExitID, Owned: ours, ManualHold: manual, ExitOffered: session.TargetOffered && session.DNSReady, ExitOnline: session.TargetOnline, TunnelConfirmed: identity.DefaultTunnel(o.IPv4.String()), RulesFresh: ruleErr == nil, AllowFallback: profile.Preferences.AllowFallback, PreserveExitAllowed: worker.AllowPreservedExit, StablePhysical: stable}
 	action := rt.DecideAgent(input)
 	switch action {
 	case rt.SelectExit:
@@ -188,7 +192,7 @@ func (a *v1Agent) step() {
 		_ = a.store.RemoveOwnership(uid)
 	case rt.RenewSplit:
 		latest, e := rt.ReadSystemStatus(time.Now())
-		if e != nil || latest.BindingFingerprint != fp || latest.Epoch != worker.Epoch || latest.Generation != worker.Generation {
+		if e != nil || latest.BindingFingerprint != fp || latest.Epoch != worker.Epoch || latest.Generation != worker.Generation || (profile.Preferences.Mode == rt.PreserveExitMode && !latest.AllowPreservedExit) {
 			a.noLease("worker generation changed")
 			return
 		}
@@ -206,6 +210,7 @@ func (a *v1Agent) step() {
 			return
 		}
 		lease := rt.NewLease(latest.Epoch, a.sequence, latest.Generation, profile.Base.ID, profile.Binding.DeviceID, profile.Base.ExitID, rules.Revision, rules.Digest, now)
+		lease.PreserveExit = profile.Preferences.Mode == rt.PreserveExitMode
 		raw, e := lease.Encode()
 		if e != nil || a.store.WriteLease(uid, raw) != nil {
 			a.noLease("cannot renew route lease")

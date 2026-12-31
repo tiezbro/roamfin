@@ -76,11 +76,31 @@ func TestEnrollmentLifecycle(t *testing.T) {
 			t.Fatal("accepted mismatched enrollment")
 		}
 	}
+	if state, expiry := LocalEnrollmentStatus(member, publisher, demoBase, endpoint, contract.TeamMember, now); state != "not-enrolled" || expiry != 0 {
+		t.Fatal(state, expiry)
+	}
 	if e = StoreEnrollment(member, wire, publisher, demoBase, endpoint, contract.TeamMember, now); e != nil {
 		t.Fatal(e)
 	}
 	if e = StoreEnrollment(member, wire, publisher, demoBase, endpoint, contract.TeamMember, now); e == nil {
 		t.Fatal("replay")
+	}
+	for _, tc := range []struct {
+		at     time.Time
+		state  string
+		expiry int64
+	}{
+		{now, "renewal-needed", now.Add(time.Hour).Unix()},
+		{now.Add(-time.Second), "invalid", 0},
+		{now.Add(time.Hour), "expired", now.Add(time.Hour).Unix()},
+	} {
+		state, expiry := LocalEnrollmentStatus(member, publisher, demoBase, endpoint, contract.TeamMember, tc.at)
+		if state != tc.state || expiry != tc.expiry {
+			t.Fatal(state, expiry, tc)
+		}
+	}
+	if state, _ := LocalEnrollmentStatus(member, wrong, demoBase, endpoint, contract.TeamMember, now); state != "invalid" {
+		t.Fatal(state)
 	}
 	tlsConfig, e := LoadServerTLS(dir)
 	if e != nil {
@@ -114,6 +134,16 @@ func TestEnrollmentLifecycle(t *testing.T) {
 	}
 	defer c.http.CloseIdleConnections()
 	cache := contract.Cache{Dir: member, BaseID: demoBase, Publisher: publisher}
+	dial := c.http.Transport.(*http.Transport).DialContext
+	if got := probeEndpoint(context.Background(), endpoint, dial, c, publisher, demoBase, "renewal-needed", now); got.TCP != "reachable" || got.Rules != "verified" || got.Revision != 1 {
+		t.Fatal(got)
+	}
+	if _, err := cache.Current(now); err == nil {
+		t.Fatal("probe wrote cache")
+	}
+	if got := probeEndpoint(context.Background(), endpoint, dial, nil, publisher, demoBase, "expired", now); got.TCP != "reachable" || got.Rules != "not-tested" {
+		t.Fatal(got)
+	}
 	if got, changed, e := c.Sync(context.Background(), cache, now); e != nil || !changed || got.Revision != 1 {
 		t.Fatal(got, changed, e)
 	}
@@ -126,8 +156,31 @@ func TestEnrollmentLifecycle(t *testing.T) {
 	if _, _, e = c.Sync(context.Background(), cache, now); e == nil {
 		t.Fatal("revoked access")
 	}
+	if got := probeEndpoint(context.Background(), endpoint, dial, c, publisher, demoBase, "renewal-needed", now); got.TCP != "reachable" || got.Rules != "unavailable-or-untrusted" {
+		t.Fatal(got)
+	}
 	if _, e = EnrolledClient(member, publisher, demoBase, endpoint, contract.TeamMember, now.Add(time.Hour)); e == nil {
 		t.Fatal("expired enrollment")
+	}
+	// The same device key is reused on renewal, and expired prior material
+	// still supplies the authenticated issuance floor. Renewal is an explicit
+	// administrator grant, not an automatic reactivation of a revoked device.
+	renewalAt := now.Add(time.Hour + time.Second)
+	renewed, e := IssueEnrollment(dir, demoBase, endpoint, contract.TeamMember, csr, renewalAt, 48*time.Hour)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = StoreEnrollment(member, renewed, publisher, demoBase, endpoint, contract.TeamMember, renewalAt); e != nil {
+		t.Fatal(e)
+	}
+	if state, expiry := LocalEnrollmentStatus(member, publisher, demoBase, endpoint, contract.TeamMember, renewalAt); state != "locally-verified" || expiry != renewalAt.Add(48*time.Hour).Unix() {
+		t.Fatal(state, expiry)
+	}
+	if e = StoreEnrollment(member, wire, publisher, demoBase, endpoint, contract.TeamMember, now); e == nil {
+		t.Fatal("prior signed enrollment replay accepted after renewal")
+	}
+	if e = StoreEnrollment(member, renewed, publisher, demoBase, endpoint, contract.TeamMember, renewalAt); e == nil {
+		t.Fatal("renewal replay accepted")
 	}
 	if e = os.WriteFile(filepath.Join(dir, "acl.json"), []byte("{}"), 0600); e != nil {
 		t.Fatal(e)

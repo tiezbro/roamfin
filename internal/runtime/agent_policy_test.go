@@ -50,3 +50,34 @@ func TestAgentModesAndManual(t *testing.T) {
 		t.Fatal("stale identity mutation")
 	}
 }
+
+func TestPreserveExitNeverMutatesSelection(t *testing.T) {
+	base := AgentInput{Mode: PreserveExitMode, Location: Conflict, WorkerReady: true, IdentityReady: true, Selected: "target", Target: "target", ExitOffered: true, ExitOnline: true, TunnelConfirmed: true, RulesFresh: true, PreserveExitAllowed: true, StablePhysical: true}
+	for _, loc := range []Location{Conflict, Waiting, AtBase, Away} {
+		i := base
+		i.Location = loc
+		if got := DecideAgent(i); got != RenewSplit {
+			t.Fatal(loc, got)
+		}
+	}
+	for name, mutate := range map[string]func(*AgentInput){
+		"no-root-approval": func(i *AgentInput) { i.PreserveExitAllowed = false },
+		"unstable":         func(i *AgentInput) { i.StablePhysical = false },
+		"manual-hold":      func(i *AgentInput) { i.ManualHold = true },
+		"old-owned":        func(i *AgentInput) { i.Owned = true },
+		"no-exit":          func(i *AgentInput) { i.Selected = "" },
+		"other-exit":       func(i *AgentInput) { i.Selected = "other" },
+		"no-fallback":      func(i *AgentInput) { i.AllowFallback = true },
+		"stale-rules":      func(i *AgentInput) { i.RulesFresh = false },
+		"offline":          func(i *AgentInput) { i.ExitOnline = false },
+		"no-tunnel":        func(i *AgentInput) { i.TunnelConfirmed = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := base
+			mutate(&i)
+			if got := DecideAgent(i); got != WaitAgent {
+				t.Fatal(got)
+			}
+		})
+	}
+}

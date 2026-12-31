@@ -364,3 +364,33 @@ func HasEnrollment(dir string, pinned ed25519.PublicKey, base, endpoint string, 
 	_, _, e := readEnrollment(dir, pinned, base, endpoint, role, now)
 	return e == nil
 }
+
+// LocalEnrollmentStatus reports only authenticated local metadata. It never
+// grants access or treats expired material as a usable TLS credential.
+func LocalEnrollmentStatus(dir string, pinned ed25519.PublicKey, base, endpoint string, role contract.Role, now time.Time) (string, int64) {
+	raw, err := readPrivate(dir, "enrollment-v1.json", contract.MaxWire)
+	if os.IsNotExist(err) {
+		return "not-enrolled", 0
+	}
+	if err != nil {
+		return "invalid", 0
+	}
+	_, _, fp, err := enrollmentKey(dir)
+	if err != nil {
+		return "invalid", 0
+	}
+	v, err := contract.HistoricalEnrollment(raw, pinned, base, fp, endpoint, role)
+	if err != nil || now.Unix() < v.Issued {
+		return "invalid", 0
+	}
+	if now.Unix() >= v.Expires {
+		return "expired", v.Expires
+	}
+	if _, _, err := readEnrollment(dir, pinned, base, endpoint, role, now); err != nil {
+		return "invalid", 0
+	}
+	if v.Expires-now.Unix() <= int64((24*time.Hour)/time.Second) {
+		return "renewal-needed", v.Expires
+	}
+	return "locally-verified", v.Expires
+}

@@ -148,3 +148,48 @@ func TestSameBindingAuthorityUpgrade(t *testing.T) {
 		t.Fatal("different role")
 	}
 }
+
+func TestGateExplicitPreservedExit(t *testing.T) {
+	f := setup(t)
+	f.l.Gateway = "192.168.50.1"
+	f.l.Source = "192.168.50.8"
+	f.l.Prefix = "192.168.50.0/24"
+	if MatchLocation(f.base, f.l, f.now) != Conflict {
+		t.Fatal("not conflict")
+	}
+	f.lease.PreserveExit = true
+	g := Gate{Epoch: 2}
+	if _, e := f.authorize(&g); e == nil || g.Sequence != 0 {
+		t.Fatal("without root approval")
+	}
+	f.a.AllowPreservedExit = true
+	c, e := f.authorize(&g)
+	if e != nil || len(c.Prefixes) == 0 {
+		t.Fatal(c, e)
+	}
+	// Public direct rules must not include the conflicting local or Tailnet CIDR.
+	for _, v := range c.Prefixes {
+		p := netip.MustParsePrefix(v)
+		if p.Overlaps(netip.MustParsePrefix(f.l.Prefix)) || p.Overlaps(netip.MustParsePrefix("100.64.0.0/10")) {
+			t.Fatal(p)
+		}
+	}
+	for name, mutate := range map[string]func(*fixture){
+		"normal-lease":         func(f *fixture) { f.lease.PreserveExit = false },
+		"wrong-exit":           func(f *fixture) { f.l.ExitID = "nExampleOther" },
+		"unstable":             func(f *fixture) { f.l.Stable = false },
+		"stale-evidence":       func(f *fixture) { f.l.ObservedAt = f.now.Add(-time.Minute) },
+		"public-local-overlap": func(f *fixture) { f.l.Gateway = "1.1.1.1"; f.l.Source = "1.1.1.2"; f.l.Prefix = "1.1.1.0/24" },
+		"tamper":               func(f *fixture) { f.wire[0] ^= 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := f
+			x.wire = append([]byte(nil), f.wire...)
+			mutate(&x)
+			newGate := Gate{Epoch: 2}
+			if _, e := x.authorize(&newGate); e == nil || newGate.Sequence != 0 {
+				t.Fatal("unsafe lease accepted")
+			}
+		})
+	}
+}

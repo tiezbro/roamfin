@@ -57,6 +57,10 @@ func (p Profile) validateStructure(uid uint32, observed identity.Observation, no
 	}
 	switch p.Preferences.Mode {
 	case "auto", "direct", "split", "full":
+	case "preserve-exit":
+		if p.Preferences.AllowFallback {
+			return errors.New("preserved exit cannot fall back")
+		}
 	default:
 		return errors.New("invalid local mode")
 	}

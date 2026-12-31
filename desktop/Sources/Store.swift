@@ -49,12 +49,38 @@ enum Probe {
         let ok=(try? Local.call("/usr/bin/nc",["-z","-G","3","-w","3",host,String(port)]).0)==0
         return Outcome(id:entry.label,value:ok ? "可连接 · \(max(1,Int(Date().timeIntervalSince(t)*1000))) ms":"未连通",good:ok)
     }
-    static func check(_ key:String,_ profile:Profile) -> Outcome {
+    // The generic CLI validates the profile against the live local identity.
+    // The peer must also still be present at the same IPv4 in the actual tailnet.
+    // This grants only a read-only diagnostic, never legacy service authority.
+    static func genericGatewayTarget(_ expected:Profile,_ status:GenericProfileStatus?,_ tailnet:Tailnet) -> String? {
+        guard let status, status.protocolVersion==1, status.profileStatus=="profile-saved",
+              let id=status.profileExitId, !id.isEmpty, id==expected.exitID,
+              let ip=status.profileExitIPv4, ip==expected.exitIP,
+              Tailnet.ipFamily(ip)==4, tailnet.state == .running, tailnet.local?.online==true else{return nil}
+        let oct=ip.split(separator:".").compactMap{UInt8($0)}
+        guard oct.count==4, oct[0]==100, (64...127).contains(oct[1]),
+              tailnet.devices.contains(where:{!$0.isLocal && $0.id==id && $0.ipv4==ip}) else{return nil}
+        return ip
+    }
+    static func check(_ key:String,_ profile:Profile,generic:Bool=false) -> Outcome {
         var ok=false, value="未连通"
         switch key {
         case "网关连接":
-            guard ServiceController.canManage else{return Outcome(id:key,value:"未绑定网关",good:false)}
-            let raw=(try? Local.call(Local.ts,["ping","--c=2","--timeout=2s",profile.exitIP],timeout:7).1) ?? ""
+            let target:String
+            if generic {
+                guard let status=GenericProfileStatus.read(), status.profileStatus=="profile-saved" else{
+                    return Outcome(id:key,value:"通用配置或本机身份已变化",good:false)
+                }
+                guard let (rc,json)=try? Local.call(Local.ts,["status","--json"]),rc==0,
+                      let ip=genericGatewayTarget(profile,status,Tailnet.parse(Data(json.utf8))) else{
+                    return Outcome(id:key,value:"当前 Tailscale 中未核实网关",good:false)
+                }
+                target=ip
+            }else{
+                guard ServiceController.canManage else{return Outcome(id:key,value:"未绑定网关",good:false)}
+                target=profile.exitIP
+            }
+            let raw=(try? Local.call(Local.ts,["ping","--c=2","--timeout=2s",target],timeout:7).1) ?? ""
             let ping=TailPing.read(raw)
             ok=ping.ms != nil;value=ping.summary
         case "DNS 解析":
@@ -132,7 +158,7 @@ enum Sheet:Identifiable {
         return p
     }
     var evidenceBound:Bool {hasGeneric || !readOnly}
-    var displayMode:NetMode {hasGeneric ? NetMode(rawValue:genericProfile?.profileMode ?? "direct") ?? .direct : settings.mode}
+    var displayMode:NetMode {hasGeneric ? (genericProfile?.profileMode=="preserve-exit" ? .split : NetMode(rawValue:genericProfile?.profileMode ?? "direct") ?? .direct) : settings.mode}
     var selectedNode:Node? {evidenceBound ? last.nodes.first{$0.id==evidenceProfile.exitID && $0.ip==evidenceProfile.exitIP}:nil}
     var diagnosticKeys:[String] {hasGeneric && !evidenceProfile.exitIP.isEmpty ? ["网关连接","DNS 解析","百度","Google","ChatGPT"] : Probe.keys}
     var genericRuntimeReady:Bool {hasGeneric && genericProfile?.workerFresh()==true && genericProfile?.agentFresh()==true && genericProfile?.runtimeState != "stopped" && genericProfile?.runtimeState != "identity-unavailable"}
@@ -263,9 +289,10 @@ enum Sheet:Identifiable {
         diagnosing=true;results.removeAll()
         let p=evidenceProfile
         let keys=diagnosticKeys
+        let generic=hasGeneric
         Task {
             await withTaskGroup(of:Outcome.self) { g in
-                for key in keys {g.addTask{Probe.check(key,p)}}
+                for key in keys {g.addTask{Probe.check(key,p,generic:generic)}}
                 for await o in g {results[o.id]=o}
             }
             diagnosing=false;lastTest=Date();refresh()

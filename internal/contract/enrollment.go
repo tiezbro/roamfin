@@ -82,18 +82,24 @@ func VerifyEnrollment(raw []byte, pinned ed25519.PublicKey, baseID, deviceKey, e
 	return v, nil
 }
 
-// EnrollmentFloor verifies the saved signed identity at issuance time. Its
+// HistoricalEnrollment verifies the saved signed identity at issuance time. Its
 // timestamp remains a floor after certificate expiry; expiry does not erase history.
-func EnrollmentFloor(raw []byte, pinned ed25519.PublicKey, baseID, deviceKey, endpoint string, role Role) (int64, error) {
+func HistoricalEnrollment(raw []byte, pinned ed25519.PublicKey, baseID, deviceKey, endpoint string, role Role) (Enrollment, error) {
 	var v Enrollment
 	if err := verify(raw, "enrollment", pinned, &v); err != nil {
-		return 0, err
+		return Enrollment{}, err
 	}
 	if v.BaseID != baseID || v.DeviceKey != deviceKey || v.Role != role || v.RuleEndpoint != endpoint {
-		return 0, errors.New("saved enrollment binding mismatch")
+		return Enrollment{}, errors.New("saved enrollment binding mismatch")
 	}
 	if err := v.Validate(time.Unix(v.Issued, 0)); err != nil {
-		return 0, err
+		return Enrollment{}, err
 	}
-	return v.Issued, nil
+	return v, nil
+}
+
+// EnrollmentFloor retains the authenticated issuance timestamp even after expiry.
+func EnrollmentFloor(raw []byte, pinned ed25519.PublicKey, baseID, deviceKey, endpoint string, role Role) (int64, error) {
+	v, err := HistoricalEnrollment(raw, pinned, baseID, deviceKey, endpoint, role)
+	return v.Issued, err
 }

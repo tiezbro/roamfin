@@ -15,23 +15,33 @@ const (
 )
 
 type AgentInput struct {
-	Mode            string
-	Location        Location
-	WorkerReady     bool
-	IdentityReady   bool
-	Selected        string
-	Target          string
-	Owned           bool
-	ManualHold      bool
-	ExitOffered     bool
-	ExitOnline      bool
-	TunnelConfirmed bool
-	RulesFresh      bool
-	AllowFallback   bool
+	Mode                string
+	Location            Location
+	WorkerReady         bool
+	IdentityReady       bool
+	Selected            string
+	Target              string
+	Owned               bool
+	ManualHold          bool
+	ExitOffered         bool
+	ExitOnline          bool
+	TunnelConfirmed     bool
+	RulesFresh          bool
+	AllowFallback       bool
+	PreserveExitAllowed bool
+	StablePhysical      bool
 }
 
 func DecideAgent(i AgentInput) AgentAction {
 	if !i.IdentityReady || !i.WorkerReady || i.Target == "" {
+		return WaitAgent
+	}
+	if i.Mode == PreserveExitMode {
+		// This mode never changes Tailscale. A user-selected matching live
+		// exit is required, and loss of any evidence stops only our lease.
+		if i.PreserveExitAllowed && i.StablePhysical && !i.Owned && !i.ManualHold && i.Selected == i.Target && i.ExitOffered && i.ExitOnline && i.TunnelConfirmed && i.RulesFresh && !i.AllowFallback {
+			return RenewSplit
+		}
 		return WaitAgent
 	}
 	if i.ManualHold || i.Owned && i.Selected == "" || i.Selected != "" && !i.Owned || i.Selected != "" && i.Selected != i.Target {

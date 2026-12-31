@@ -262,6 +262,7 @@ struct RuleEnrollmentControls: View {
                     return rc==0
                 }.value
                 busy=false;message=ok ? "设备签名证书已验证并保存；可同步规则。" : "证书未保存：签名、权限、有效期或设备绑定不一致。"
+                if ok { s.genericProfile=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value }
             }
         }
     }

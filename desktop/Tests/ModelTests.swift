@@ -91,6 +91,30 @@ struct ModelTests {
         }
         try expect(!Probe.keys.contains("网关连接") && Probe.keys.contains("DNS 解析"), "unbound diagnostics")
         try expect(Probe.check("网关连接",Profile()).value=="未绑定网关", "reject sample gateway before ping")
+        // Pure generic diagnostic evidence tests: no real Tailscale or network calls.
+        var expected=Profile()
+        expected.exitID="nFixturePeer"; expected.exitIP="100.64.0.44"
+        func generic(_ id:String,_ ip:String,_ state:String="profile-saved") throws -> GenericProfileStatus {
+            let data=try JSONSerialization.data(withJSONObject:["protocol":1,"profileStatus":state,"profileExitId":id,"profileExitIPv4":ip])
+            return try JSONDecoder().decode(GenericProfileStatus.self,from:data)
+        }
+        func network(_ id:String,_ ip:String,_ state:String="Running") throws -> Tailnet {
+            let data=try JSONSerialization.data(withJSONObject:["BackendState":state,"Self":["ID":"nLocalFixture","Online":true,"TailscaleIPs":["100.64.0.45"]],"Peer":["p":["ID":id,"TailscaleIPs":[ip],"Online":true]]])
+            return Tailnet.parse(data)
+        }
+        let validProfile=try generic(expected.exitID,expected.exitIP)
+        let validNet=try network(expected.exitID,expected.exitIP)
+        try expect(Probe.genericGatewayTarget(expected,validProfile,validNet)==expected.exitIP,"generic read-only diagnostic target")
+        try expect(Probe.genericGatewayTarget(expected,nil,validNet)==nil,"missing live profile")
+        try expect(Probe.genericGatewayTarget(expected,try generic(expected.exitID,expected.exitIP,"identity-or-profile-invalid"),validNet)==nil,"invalid identity")
+        try expect(Probe.genericGatewayTarget(expected,try generic("nOther",expected.exitIP),validNet)==nil,"changed profile identity")
+        try expect(Probe.genericGatewayTarget(expected,try generic(expected.exitID,"100.64.0.46"),validNet)==nil,"changed profile IP")
+        try expect(Probe.genericGatewayTarget(expected,validProfile,try network("nOther",expected.exitIP))==nil,"different peer at IP")
+        try expect(Probe.genericGatewayTarget(expected,validProfile,try network(expected.exitID,"100.64.0.46"))==nil,"different peer IP")
+        try expect(Probe.genericGatewayTarget(expected,validProfile,try network(expected.exitID,expected.exitIP,"Stopped"))==nil,"stopped tailnet")
+        var invalid=expected; invalid.exitIP="192.168.1.1"
+        try expect(Probe.genericGatewayTarget(invalid,try generic(invalid.exitID,invalid.exitIP),try network(invalid.exitID,invalid.exitIP))==nil,"non-Tailscale destination")
+        print("PASS  Generic gateway diagnostic target and eight fail-closed controls")
         print("PASS  Unbound build, owner checks and gateway probe protection")
     }
 

@@ -151,7 +151,7 @@ struct Overview:View {
                         Text(r.headline).font(.system(size:30,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.75)
                         Text(subtitle).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                         HStack(spacing:9){
-                            Button {s.page = .mode} label:{Label(s.hasGeneric ? s.displayMode.title : s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.displayMode.symbol).fontWeight(.medium).padding(.horizontal,4)}
+                            Button {s.page = .mode} label:{Label(s.hasGeneric ? (s.genericProfile?.profileMode=="preserve-exit" ? "保留出口 · 公网分流" : s.displayMode.title) : s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.displayMode.symbol).fontWeight(.medium).padding(.horizontal,4)}
                                 .buttonStyle(.glass).controlSize(.regular)
                             Button{ s.pause() }label:{ Image(systemName:r.paused ? "play.fill":"pause.fill").frame(width:16,height:16) }
                                 .buttonStyle(.glass).buttonBorderShape(.circle).help(r.paused ? "恢复自动切换":"暂停自动切换")

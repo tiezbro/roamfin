@@ -35,37 +35,39 @@ type localUser = identity.User
 type identityProbe func() (localUser, identity.Observation, error)
 
 type inspector struct {
-	Protocol         int      `json:"protocol"`
-	UID              int      `json:"uid,omitempty"`
-	Identity         string   `json:"identity"`
-	DeviceID         string   `json:"deviceId,omitempty"`
-	TailnetBinding   string   `json:"tailnetBinding,omitempty"`
-	IPv4             string   `json:"ipv4,omitempty"`
-	LocalFingerprint string   `json:"localFingerprint,omitempty"`
-	ProfileStatus    string   `json:"profileStatus,omitempty"`
-	ProfileName      string   `json:"profileName,omitempty"`
-	ProfileMode      string   `json:"profileMode,omitempty"`
-	ProfileRole      string   `json:"profileRole,omitempty"`
-	ProfileRevision  uint64   `json:"profileRevision,omitempty"`
-	ProfileFallback  bool     `json:"profileFallback"`
-	RuntimeState     string   `json:"runtimeState,omitempty"`
-	AgentState       string   `json:"agentState,omitempty"`
-	AgentBuild       string   `json:"agentBuild,omitempty"`
-	ExitID           string   `json:"profileExitId,omitempty"`
-	ExitIP           string   `json:"profileExitIPv4,omitempty"`
-	LAN              []string `json:"profileLan,omitempty"`
-	Location         string   `json:"profileLocation,omitempty"`
-	RuleRevision     uint64   `json:"ruleRevision,omitempty"`
-	RuleCount        int      `json:"ruleCount,omitempty"`
-	RuleExpires      int64    `json:"ruleExpires,omitempty"`
-	RuleSample       string   `json:"ruleSample,omitempty"`
-	Enrollment       string   `json:"enrollmentStatus,omitempty"`
-	WorkerObserved   int64    `json:"workerObservedAt,omitempty"`
-	AgentObserved    int64    `json:"agentObservedAt,omitempty"`
-	ObservedGateway  string   `json:"profileObservedGateway,omitempty"`
-	ObservedMAC      string   `json:"profileObservedMac,omitempty"`
-	RouterAlias      string   `json:"routerAlias,omitempty"`
-	ExitAlias        string   `json:"exitAlias,omitempty"`
+	Protocol           int      `json:"protocol"`
+	UID                int      `json:"uid,omitempty"`
+	Identity           string   `json:"identity"`
+	DeviceID           string   `json:"deviceId,omitempty"`
+	TailnetBinding     string   `json:"tailnetBinding,omitempty"`
+	IPv4               string   `json:"ipv4,omitempty"`
+	LocalFingerprint   string   `json:"localFingerprint,omitempty"`
+	ProfileStatus      string   `json:"profileStatus,omitempty"`
+	ProfileName        string   `json:"profileName,omitempty"`
+	ProfileMode        string   `json:"profileMode,omitempty"`
+	ProfileRole        string   `json:"profileRole,omitempty"`
+	ProfileRevision    uint64   `json:"profileRevision,omitempty"`
+	ProfileFallback    bool     `json:"profileFallback"`
+	RuntimeState       string   `json:"runtimeState,omitempty"`
+	AgentState         string   `json:"agentState,omitempty"`
+	AgentBuild         string   `json:"agentBuild,omitempty"`
+	ExitID             string   `json:"profileExitId,omitempty"`
+	ExitIP             string   `json:"profileExitIPv4,omitempty"`
+	LAN                []string `json:"profileLan,omitempty"`
+	Location           string   `json:"profileLocation,omitempty"`
+	RuleRevision       uint64   `json:"ruleRevision,omitempty"`
+	RuleCount          int      `json:"ruleCount,omitempty"`
+	RuleExpires        int64    `json:"ruleExpires,omitempty"`
+	RuleSample         string   `json:"ruleSample,omitempty"`
+	Enrollment         string   `json:"enrollmentStatus,omitempty"`
+	AllowPreservedExit bool     `json:"allowPreservedExit,omitempty"`
+	EnrollmentExpires  int64    `json:"enrollmentExpires,omitempty"`
+	WorkerObserved     int64    `json:"workerObservedAt,omitempty"`
+	AgentObserved      int64    `json:"agentObservedAt,omitempty"`
+	ObservedGateway    string   `json:"profileObservedGateway,omitempty"`
+	ObservedMAC        string   `json:"profileObservedMac,omitempty"`
+	RouterAlias        string   `json:"routerAlias,omitempty"`
+	ExitAlias          string   `json:"exitAlias,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -150,10 +152,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						v.ExitIP = p.Base.ExitIPv4
 						v.LAN = p.Base.LAN
 						v.Location = "waiting"
-						v.Enrollment = "not-enrolled"
-						if ruleservice.HasEnrollment(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now) {
-							v.Enrollment = "locally-verified"
-						}
+						v.Enrollment, v.EnrollmentExpires = ruleservice.LocalEnrollmentStatus(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 						cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: ed25519.PublicKey(p.Binding.PublisherKey)}
 						if rule, e := cache.Current(now); e == nil {
 							if effective, e := rule.EffectiveDirect(); e == nil && len(effective) > 0 {
@@ -169,6 +168,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
 							if worker, e := rt.ReadSystemStatus(now); e == nil && worker.BindingFingerprint == fp {
 								v.RuntimeState = worker.State
+								v.AllowPreservedExit = worker.AllowPreservedExit
 								v.WorkerObserved = worker.ObservedAt.Unix()
 								if agent, e := store.AgentStatus(uint32(u.UID), fp, now); e == nil && agent.Build == worker.Build {
 									v.AgentState = agent.State
@@ -271,6 +271,21 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		return json.NewEncoder(out).Encode(map[string]string{"baseId": id})
 	case "request-enrollment", "import-enrollment":
 		return enrollmentCommand(args[0], args[1:], out, probe, now)
+	case "check-rules":
+		if len(args) != 1 {
+			return errors.New("unexpected check-rules arguments")
+		}
+		u, o, e := probe()
+		if e != nil {
+			return errors.New("local identity unavailable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		result, e := ruleservice.ProbeLocalProfile(ctx, u, o, now)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
 	case "sync-rules":
 		if len(args) != 1 {
 			return errors.New("unexpected sync-rules arguments")

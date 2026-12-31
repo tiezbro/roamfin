@@ -49,10 +49,18 @@ struct GenericModeControls: View {
                     }.buttonStyle(.plain).disabled(busy)
                     Line()
                 }
+                Button{
+                    s.confirm("保留当前已选出口？","仅使用当前已选、已授权的同一出口。即使网络位置未确认或网段重叠，也只应用签名的公开 IPv4 直连前缀；不管理冲突内网、不切换或释放出口、不允许故障回退。须先经管理员安装授权并停用其他控制器。",action:"保存"){change("preserve-exit",fallback:false)}
+                } label:{
+                    Item("保留出口 · 仅公网分流",value.allowPreservedExit == true ? "管理员已授权该受限模式":"需生成并安装专门授权的后台候选","lock.shield"){
+                        Image(systemName:value.profileMode=="preserve-exit" ? "checkmark.circle.fill":"circle")
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(busy || value.allowPreservedExit != true)
+                Line()
                 Item("允许故障回退到本地","启用后出口故障可能使流量直接经当地网络发出。","arrow.uturn.backward"){
                     Toggle("允许回退",isOn:Binding(get:{value.profileFallback ?? false},set:{newValue in
                         s.confirm("调整故障回退？","改变通用后台的本地回退策略。",action:"保存"){change(value.profileMode ?? "direct",fallback:newValue)}
-                    })).labelsHidden().toggleStyle(.switch).disabled(busy)
+                    })).labelsHidden().toggleStyle(.switch).disabled(busy || value.profileMode=="preserve-exit")
                 }
                 if !message.isEmpty{Hint(message).padding(12)}
             }
@@ -69,16 +77,58 @@ struct GenericRulesSync: View {
     @State private var status: GenericProfileStatus?
     @State private var busy = false
     @State private var message = ""
+    private struct RuleProbe: Decodable {
+        let protocolVersion:Int
+        let tcp:String
+        let enrollment:String
+        let rules:String
+        enum CodingKeys:String,CodingKey {case protocolVersion="protocol",tcp,enrollment,rules}
+    }
+    private func checkReachability() {
+        busy=true
+        Task {
+            let result=await Task.detached(priority:.utility){() -> RuleProbe? in
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["check-rules"],timeout:18),rc==0 else{return nil}
+                return try? JSONDecoder().decode(RuleProbe.self,from:Data(text.utf8))
+            }.value
+            if let result,result.protocolVersion==1 {
+                if result.tcp != "reachable" { message="本机无法连接规则端口；检查 Tailnet 路由、监听和防火墙。未修改防火墙。" }
+                else if result.rules=="verified" { message="端口可达，mTLS 与签名规则均已核验；未写入缓存或改变路由。" }
+                else if result.rules=="not-tested" { message="端口可达；设备证书未核实，尚未验证 mTLS 及访问权限。" }
+                else { message="端口可达，但 mTLS、服务授权或签名快照验证失败。" }
+            } else {message="无法核验本机配置或身份。"}
+            busy=false
+        }
+    }
+    private func enrollmentLabel(_ value: GenericProfileStatus) -> String {
+        switch value.enrollmentStatus {
+        case "locally-verified": return "已核验"
+        case "renewal-needed": return "即将到期"
+        case "expired": return "已到期"
+        case "invalid": return "无效"
+        default: return "未授权"
+        }
+    }
+    private func enrollmentDetail(_ value: GenericProfileStatus) -> String {
+        let expiry = value.enrollmentExpires.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? ""
+        switch value.enrollmentStatus {
+        case "locally-verified": return "本机证书已核验 · 到期 "+expiry+"；仍需服务端授权"
+        case "renewal-needed", "expired": return "到期 "+expiry+"；重新导出申请，管理员签发后导入新证书"
+        case "invalid": return "证书或设备绑定无效；请核验后重新授权"
+        default: return "尚未完成设备证书授权"
+        }
+    }
     var body: some View {
         if let value=s.genericProfile ?? status, value.profileStatus == "profile-saved" {
             BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
-                Item("规则证书",value.enrollmentStatus=="locally-verified" ? "已核实本机证书（仍需服务端授权）":"尚未完成设备证书授权"){Tail(value.enrollmentStatus=="locally-verified" ? "已核验":"未授权")}
+                Item("规则证书", enrollmentDetail(value)){Tail(enrollmentLabel(value))}
                 Line()
                 RuleEnrollmentControls()
                 Line()
                 Item("有效直连快照",value.ruleRevision.map{"Revision "+String($0)} ?? "没有有效快照"){Tail(value.ruleCount.map{String($0)+" 条"} ?? "—")}
                 Line()
                 Item("更新签名快照",message,"arrow.triangle.2.circlepath"){
+                    Button("检查连通性"){checkReachability()}.disabled(busy || s.preview)
                     Button("同步规则"){
                         busy=true
                         Task{
@@ -87,6 +137,7 @@ struct GenericRulesSync: View {
                                 return rc==0
                             }.value
                             message=ok ? "已核实签名规则；未更改路由":"同步未完成，请检查证书、权限与服务。"
+                            status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status
                             busy=false
                         }
                     }.disabled(busy || s.preview)
@@ -224,14 +275,15 @@ struct GenericInstallControls: View {
         let planDigest:String
         let helperBuild:String
     }
-    private func prepare(migration:Bool=false,upgrade:Bool=false){
+    private func prepare(migration:Bool=false,upgrade:Bool=false,preserveExit:Bool=false){
         let panel=NSSavePanel();panel.nameFieldStringValue=upgrade ? "Roamfin-Generic-Upgrade.pkg" : migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;package=nil
+        let request=[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path]+(preserveExit ? ["--allow-preserved-exit"] : [])
         Task{
             let result=await Task.detached(priority:.utility){() -> Candidate? in
-                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path],timeout:60),
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:60),
                       rc==0,let data=text.data(using:.utf8) else{return nil}
                 return try? JSONDecoder().decode(Candidate.self,from:data)
             }.value
@@ -262,8 +314,14 @@ struct GenericInstallControls: View {
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
                         Button("干净安装"){prepare()}
+                        Button("干净安装 · 授权保留出口"){
+                            s.confirm("授权受限公网分流候选？","仅适用于已经单独安全停用其他路线控制器的 Mac。系统管理员安装后，仍需要选择保留出口模式。不会自动接管既有退出节点所有权。",action:"生成"){prepare(preserveExit:true)}
+                        }
                         Button("通用升级 / 重新授权"){
                             s.confirm("生成通用升级候选？","核对已安装组件与旧策略代数，备份后替换。须先停用旧用户代理；不会改变账号、发布者或 Base Network 身份。失败时恢复原组件。",action:"生成"){prepare(upgrade:true)}
+                        }
+                        Button("通用升级 · 授权保留出口"){
+                            s.confirm("重新授权受限公网分流候选？","确认其他控制器已停用。经管理员安装后，允许保留现有已选出口并只应用签名公网 IPv4 前缀。",action:"生成"){prepare(upgrade:true,preserveExit:true)}
                         }
                         Button("迁移旧版站点安装"){
                             s.confirm("创建旧版迁移候选？","固定当前旧版组件摘要；必须先在原版中停用并移除旧用户代理，确认活动路由已恢复。生成包本身不改系统。",action:"生成"){prepare(migration:true)}
