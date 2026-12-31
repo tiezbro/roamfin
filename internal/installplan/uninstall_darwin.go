@@ -17,14 +17,14 @@ type Removal struct {
 	Artifacts Artifacts
 }
 
-var backupIDPattern = regexp.MustCompile(`^roamfin-legacy\.[A-Za-z0-9]{8}$`)
+var backupIDPattern = regexp.MustCompile(`^roamfin-(legacy|v1-upgrade)\.[A-Za-z0-9]{8}$`)
 
 func UninstallPackage(p Removal, bundle, output, version string) (string, error) {
 	return maintenancePackage(p, bundle, output, version, "")
 }
 func RollbackPackage(p Removal, bundle, output, version, backupID string) (string, error) {
 	if !backupIDPattern.MatchString(backupID) {
-		return "", errors.New("invalid legacy backup identifier")
+		return "", errors.New("invalid backup identifier")
 	}
 	return maintenancePackage(p, bundle, output, version, backupID)
 }
@@ -49,6 +49,10 @@ func maintenancePackage(p Removal, bundle, output, version, backupID string) (st
 	if backupID != "" {
 		script = "rollback"
 		identifier = "io.github.tiezbro.roamfin.routes.v1.rollback"
+		if strings.HasPrefix(backupID, "roamfin-v1-upgrade.") {
+			script = "rollback-generic"
+			identifier = "io.github.tiezbro.roamfin.routes.v1.rollback-generic"
+		}
 	}
 	if e = copyInput(filepath.Join(bundle, script), filepath.Join(stage, "postinstall"), 0700, MaxBinary); e != nil {
 		return "", e
@@ -77,6 +81,16 @@ func maintenancePackage(p Removal, bundle, output, version, backupID string) (st
 			return "", e
 		}
 		checks.WriteString(d + "  backup-id\n")
+		if script == "rollback-generic" {
+			if e = copyInput(filepath.Join(bundle, "postinstall"), filepath.Join(stage, "upgrade-postinstall"), 0700, MaxBinary); e != nil {
+				return "", e
+			}
+			d, e = HashFile(filepath.Join(stage, "upgrade-postinstall"))
+			if e != nil {
+				return "", e
+			}
+			checks.WriteString(d + "  upgrade-postinstall\n")
+		}
 	}
 	if e = os.WriteFile(filepath.Join(stage, "checksums"), []byte(checks.String()), 0600); e != nil {
 		return "", e

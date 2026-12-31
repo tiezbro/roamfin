@@ -231,3 +231,10 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 	g.Sequence, g.Revision, g.Digest, g.WireDigest = lease.Sequence, s.Revision, s.Digest, wireDigest
 	return Candidate{link.Gateway, link.Interface, link.Source, prefixes, expiry}, nil
 }
+
+// SameBindingAuthority is deliberately narrower than an observable profile
+// hash. An upgrade may authorize a newly verified BaseDigest, but it may not
+// change login, account, Base ID, role or publisher under an old approval.
+func SameBindingAuthority(a, b Attestation) bool {
+	return a.Protocol == Protocol && b.Protocol == Protocol && a.UID == b.UID && a.BaseID == b.BaseID && a.DeviceID == b.DeviceID && a.TailnetID == b.TailnetID && a.Role == b.Role && len(a.PublisherKey) == ed25519.PublicKeySize && len(b.PublisherKey) == ed25519.PublicKeySize && string(a.PublisherKey) == string(b.PublisherKey)
+}

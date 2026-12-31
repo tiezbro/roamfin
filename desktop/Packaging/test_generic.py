@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 HERE=pathlib.Path(__file__).resolve().parent
-NAMES=("worker","msroute","agent-v2","worker.plist","attestation.json","login-uid","binding-fingerprint","operation")
+NAMES=("worker","msroute","agent-v2","worker.plist","attestation.json","login-uid","binding-fingerprint","operation","helper-build")
 
 class GenericInstall(unittest.TestCase):
     def setUp(self):
@@ -24,9 +24,9 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\ncase "$1" in verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];; verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];; *) exit 1;; esac\n',
-            "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1}',
-            "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install"
+            "worker":'#!/bin/sh\ncase "$1" in\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
+            "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1,"policyEpoch":1}',
+            "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install","helper-build":"fixture-build"
         }.items():
             path=self.candidate/filename
             path.write_text(contents)
@@ -38,7 +38,7 @@ class GenericInstall(unittest.TestCase):
         self.plist=self.fs/"Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"
     def checksum(self):
         (self.candidate/"checksums").write_text("".join(
-            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())+(("backup-id",) if (self.candidate/"backup-id").exists() else ())))
+            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())+(("backup-id",) if (self.candidate/"backup-id").exists() else ())+ (("upgrade-baseline","old-fingerprint","old-epoch") if (self.candidate/"upgrade-baseline").exists() else ())+ (("upgrade-postinstall",) if (self.candidate/"upgrade-postinstall").exists() else ())))
     def run_fixture(self,ok,operation="postinstall"):
         src=(HERE/"generic-v1"/operation).read_text()
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
@@ -63,7 +63,7 @@ launchctl(){
       if grep -q worker-v1 "$3"; then
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
-      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" > "$TESTDIR/private/var/run/roamfin/worker-status-v1.json"; fi
+      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" > "$TESTDIR/private/var/run/roamfin/worker-status-v1.json"; fi
       else [ ! -f "$TESTDIR/deny-old" ] || return 1; touch "$TESTDIR/job"; fi
       ;;
     bootout) rm -f "$TESTDIR/job";;
@@ -203,5 +203,56 @@ launchctl(){
         self.assertTrue(self.status.exists())
         self.assertTrue((archive/"tools").exists())
         self.assertTrue((self.fs/"job").exists())
+
+    def prepare_generic_upgrade(self):
+        self.run_fixture(True)
+        prior={"worker":self.base/"roamfin","msroute":self.base/"msroute","agent-v2":self.base/"agent-v2","worker.plist":self.plist}
+        (self.candidate/"upgrade-baseline").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+name+"\n" for name,f in prior.items()))
+        (self.candidate/"old-fingerprint").write_text("a"*64)
+        (self.candidate/"old-epoch").write_text("1")
+        (self.candidate/"operation").write_text("upgrade-generic")
+        (self.candidate/"attestation.json").write_text('{"uid":503,"protocol":1,"policyEpoch":2}')
+        (self.candidate/"binding-fingerprint").write_text("b"*64)
+        (self.candidate/"helper-build").write_text("fixture-build-2")
+        self.checksum()
+
+    def test_generic_upgrade_archives_previous_epoch(self):
+        self.prepare_generic_upgrade()
+        self.run_fixture(True)
+        self.assertEqual(json.loads((self.status/"worker-status-v1.json").read_text())["epoch"],2)
+        backups=list((self.fs/"private/var/backups").glob("roamfin-v1-upgrade.*"))
+        self.assertEqual(len(backups),1)
+        self.assertEqual(json.loads((backups[0]/"status/worker-status-v1.json").read_text())["epoch"],1)
+
+    def test_generic_upgrade_tamper_and_runtime_failure(self):
+        self.prepare_generic_upgrade()
+        (self.fs/"upgrade-deny").touch()
+        self.run_fixture(False)
+        self.assertEqual(json.loads((self.status/"worker-status-v1.json").read_text())["epoch"],1)
+        (self.fs/"upgrade-deny").unlink()
+        (self.fs/"no-status").touch()
+        self.run_fixture(False)
+        self.assertEqual(json.loads((self.status/"worker-status-v1.json").read_text())["epoch"],1)
+        self.assertTrue((self.fs/"job").exists())
+
+    def test_generic_post_success_rollback_prepares_fresh_epoch(self):
+        self.prepare_generic_upgrade()
+        self.run_fixture(True)
+        backup=next((self.fs/"private/var/backups").glob("roamfin-v1-upgrade.*"))
+        (self.candidate/"backup-id").write_text(backup.name)
+        # Nested install is a non-mutating stub; the upgrade script is
+        # exercised separately with fake launchd and filesystem commands.
+        stub=self.candidate/"upgrade-postinstall"
+        stub.write_text('#!/bin/sh\ncd "$(dirname "$0")"\n[ "$(cat operation)" = upgrade-generic ] && [ "$(cat old-epoch)" = 2 ] && [ "$(cat helper-build)" = fixture-build ] && [ "$(/usr/bin/plutil -extract policyEpoch raw -o - attestation.json)" = 3 ] && touch "$TESTDIR/rollback-stage-verified"\n')
+        stub.chmod(0o700)
+        self.checksum()
+        self.run_fixture(True,"rollback-generic")
+        self.assertTrue((self.fs/"rollback-stage-verified").exists())
+        self.assertTrue((backup/"tools/roamfin").exists())
+        (self.fs/"rollback-stage-verified").unlink()
+        (self.fs/"deny-rollback-profile").touch()
+        self.run_fixture(False,"rollback-generic")
+        self.assertFalse((self.fs/"rollback-stage-verified").exists())
+        self.assertTrue(self.base.exists())
 
 if __name__=="__main__":unittest.main()

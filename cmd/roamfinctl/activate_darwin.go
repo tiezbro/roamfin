@@ -274,3 +274,35 @@ func deactivateAgent(out io.Writer, probe identityProbe, now time.Time, preserve
 	}
 	return json.NewEncoder(out).Encode(map[string]string{"status": "agent-deactivated", "exit": disposition})
 }
+
+// detachOwnership is a deliberate management-only action after the agent has
+// been stopped. The selected exit remains untouched and becomes manual.
+func detachOwnership(out io.Writer, probe identityProbe) error {
+	u, _, _ := probe()
+	if u.UID != os.Getuid() || u.UID < 501 {
+		return errors.New("local login required")
+	}
+	st, e := config.UserStore(u.Home, uint32(u.UID), false)
+	if e != nil {
+		return e
+	}
+	dir, e := userLaunchDir(u.Home, uint32(u.UID))
+	if e != nil {
+		return e
+	}
+	if _, e = os.Lstat(filepath.Join(dir, userAgentLabel+".plist")); !os.IsNotExist(e) {
+		return errors.New("stop and archive user agent first")
+	}
+	if launchctl("print", fmt.Sprintf("gui/%d/%s", u.UID, userAgentLabel)) == nil {
+		return errors.New("user agent still active")
+	}
+	lock, e := st.LockUserAgent(uint32(u.UID))
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = st.ArchiveOwnership(uint32(u.UID)); e != nil {
+		return e
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": "ownership-archived-exit-preserved"})
+}

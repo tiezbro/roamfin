@@ -66,13 +66,34 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 	source := f.String("source", "", "source for inline configuration")
 	proposal := f.String("proposal", "", "local private proposal path")
 	digest := f.String("digest", "", "confirmed proposal SHA-256")
-	if e := f.Parse(args); e != nil || f.NArg() != 0 || *proposal == "" {
+	create := f.Bool("confirm-create-roamfin", false, "explicit dedicated service account creation")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 || (*proposal == "" && command != "gateway-account") {
 		return errors.New("invalid gateway deployment arguments")
 	}
 	ctx := context.Background()
 	switch command {
+	case "gateway-account":
+		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || !*create || *proposal != "" || *digest != "" || *base != "" || *endpoint != "" || *source != "" || *config != "" {
+			return errors.New("explicit account confirmation, host and artifact pins required")
+		}
+		image, e := localArtifact(*artifact)
+		if e != nil {
+			return e
+		}
+		h := gateway.PinnedHost{Address: *host, Port: *port, Fingerprint: *pin}
+		run, close, e := gateway.OpenPinnedTransport(ctx, h, *identity)
+		if e != nil {
+			return e
+		}
+		defer close()
+		result, e := gateway.ProvisionRemoteAccount(ctx, h, image, *sha, *create, run)
+		if e != nil {
+			return e
+		}
+		_, e = out.Write(result)
+		return e
 	case "gateway-prepare":
-		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || *digest != "" {
+		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || *digest != "" || *create {
 			return errors.New("gateway-prepare requires host pin, artifact hash, config and new proposal path")
 		}
 		if _, e := os.Lstat(*proposal); !os.IsNotExist(e) {
@@ -129,7 +150,7 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"status": "proposal-only", "digest": d, "taskId": p.Plan.Task, "expires": p.Plan.Expires})
 	case "gateway-apply", "gateway-status":
-		if *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *base != "" || *endpoint != "" || *source != "" || *digest == "" {
+		if *create || *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *base != "" || *endpoint != "" || *source != "" || *digest == "" {
 			return errors.New("gateway-apply requires saved proposal and confirmed digest")
 		}
 		raw, e := safeRead(*proposal)

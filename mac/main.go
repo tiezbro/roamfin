@@ -409,6 +409,24 @@ func loop(tick func(), stop func()) {
 }
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime)
+	if len(os.Args) == 4 && os.Args[1] == "prepare-rollback-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
+		fp, e := prepareRollbackAttestationV1(os.Args[2], os.Args[3])
+		if e != nil {
+			log.Fatal(e)
+		}
+		fmt.Print(fp)
+		return
+	}
+	if len(os.Args) == 5 && os.Args[1] == "verify-upgrade-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
+		epoch, e := strconv.ParseUint(os.Args[4], 10, 64)
+		if e != nil {
+			log.Fatal("invalid upgrade epoch")
+		}
+		if e = verifyGenericUpgradeV1(os.Args[2], os.Args[3], epoch); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "verify-legacy-idle-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
 		uid, err := strconv.ParseUint(os.Args[2], 10, 32)
 		if err != nil {

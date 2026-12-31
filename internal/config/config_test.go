@@ -5,11 +5,13 @@ package config
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/identity"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,5 +167,42 @@ func TestSignedEntranceRemovedOnNewShare(t *testing.T) {
 	p.Samples = []contract.NetworkSample{old}
 	if _, e = contract.SignTeam(p, key, now); e == nil {
 		t.Fatal("cross-Tailnet gateway disclosed")
+	}
+}
+
+func TestArchiveOwnershipWithoutChangingRecordData(t *testing.T) {
+	uid := uint32(os.Getuid())
+	if uid < 501 {
+		t.Skip("ordinary user only")
+	}
+	home := t.TempDir()
+	_ = os.Chmod(home, 0700)
+	st, e := UserStore(home, uid, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := Ownership{BindingFingerprint: strings.Repeat("a", 64), ExitID: "nExampleGateway", PreferenceRevision: 1, Phase: "owned"}
+	if e = st.WriteOwnership(uid, old); e != nil {
+		t.Fatal(e)
+	}
+	lock, e := st.LockUserAgent(uid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer lock.Close()
+	if e = st.ArchiveOwnership(uid); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = st.ReadOwnership(uid); !os.IsNotExist(e) {
+		t.Fatal("ownership still active", e)
+	}
+	archives, e := filepath.Glob(filepath.Join(st.Dir, "ownership-backup-*", "ownership-v1.json"))
+	if e != nil || len(archives) != 1 {
+		t.Fatal(archives, e)
+	}
+	raw, e := os.ReadFile(archives[0])
+	var preserved Ownership
+	if e != nil || json.Unmarshal(raw, &preserved) != nil || preserved != old {
+		t.Fatal("archive differs")
 	}
 }

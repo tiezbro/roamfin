@@ -123,3 +123,28 @@ func TestGateRejectsMissingOrChangedEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestSameBindingAuthorityUpgrade(t *testing.T) {
+	a := Attestation{Protocol: Protocol, PolicyEpoch: 1, UID: 503, BaseID: "example", DeviceID: "device", TailnetID: "account", Role: contract.Administrator, PublisherKey: make([]byte, 32), BaseDigest: "old"}
+	b := a
+	b.PolicyEpoch = 2
+	b.BaseDigest = "new"
+	if !SameBindingAuthority(a, b) {
+		t.Fatal("same authority new configuration")
+	}
+	b.UID = 504
+	if SameBindingAuthority(a, b) {
+		t.Fatal("different login")
+	}
+	b = a
+	b.PublisherKey = append([]byte(nil), a.PublisherKey...)
+	b.PublisherKey[0] = 1
+	if SameBindingAuthority(a, b) {
+		t.Fatal("different publisher")
+	}
+	b = a
+	b.Role = contract.TeamMember
+	if SameBindingAuthority(a, b) {
+		t.Fatal("different role")
+	}
+}

@@ -277,3 +277,34 @@ func RemoteAdmin(ctx context.Context, p RemoteProposal, approved string, r gs.Ad
 	binary := gs.Binary
 	return run(ctx, "set -eu; [ \"$(id -u)\" = 0 ]; "+shaGuard(binary, p.Plan.Artifact)+binary+" gateway-admin --digest "+planDigest, raw, 35*time.Second)
 }
+
+// ProvisionRemoteAccount is a separate explicit operation. It creates only
+// the non-login service user/group using the chosen verified artifact, not
+// a network service or an account login.
+func ProvisionRemoteAccount(ctx context.Context, h PinnedHost, artifact []byte, expectedSHA string, confirmed bool, run RemoteCommand) ([]byte, error) {
+	if !confirmed || h.Validate() != nil || run == nil || !lowerSHA.MatchString(expectedSHA) || len(artifact) < 64 || len(artifact) > 32<<20 || digestOf(artifact) != expectedSHA {
+		return nil, errors.New("exact account provisioning approval required")
+	}
+	id, e := contract.NewID()
+	if e != nil {
+		return nil, e
+	}
+	dir := stagePath(id)
+	if _, e = run(ctx, "set -eu; umask 077; [ \"$(id -u)\" = 0 ]; mkdir -m 700 "+dir, nil, 10*time.Second); e != nil {
+		return nil, e
+	}
+	if _, e = run(ctx, stageGuard(dir)+"set -C; cat >"+dir+"/roamfin-rules; chmod 700 "+dir+"/roamfin-rules; "+shaGuard(dir+"/roamfin-rules", expectedSHA), artifact, 90*time.Second); e != nil {
+		return nil, e
+	}
+	result, e := run(ctx, stageGuard(dir)+shaGuard(dir+"/roamfin-rules", expectedSHA)+dir+"/roamfin-rules gateway-account --create-roamfin", nil, 35*time.Second)
+	if e != nil {
+		return nil, e
+	}
+	var v map[string]string
+	if json.Unmarshal(result, &v) != nil || v["status"] != "dedicated-account-verified" {
+		return nil, errors.New("account prerequisite not verified")
+	}
+	// Only the private temporary copy just staged by this operation.
+	_, _ = run(ctx, stageGuard(dir)+shaGuard(dir+"/roamfin-rules", expectedSHA)+"rm -- "+dir+"/roamfin-rules; rmdir "+dir, nil, 10*time.Second)
+	return result, nil
+}

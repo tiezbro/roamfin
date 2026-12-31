@@ -187,7 +187,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		return json.NewEncoder(out).Encode(v)
 	case "gateway-share", "gateway-grant", "gateway-revoke":
 		return remoteAdminCommand(args[0], args[1:], out, probe, now)
-	case "gateway-prepare", "gateway-apply", "gateway-status":
+	case "gateway-prepare", "gateway-apply", "gateway-status", "gateway-account":
 		return remoteCommand(args[0], args[1:], out, now)
 	case "inspect-gateway":
 		return inspectGateway(args[1:], out, gateway.Probe)
@@ -212,6 +212,11 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			return e
 		}
 		return json.NewEncoder(out).Encode(preview)
+	case "detach-ownership":
+		if len(args) != 1 {
+			return errors.New("unexpected ownership arguments")
+		}
+		return detachOwnership(out, probe)
 	case "deactivate-agent":
 		if len(args) == 1 {
 			return deactivateAgent(out, probe, now, false)
@@ -235,9 +240,11 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		}
 		return listRollbackCandidates(out)
 	case "prepare-install":
-		return prepareInstall(args[1:], out, probe, now, false)
+		return prepareInstall(args[1:], out, probe, now, "clean-install")
+	case "prepare-upgrade":
+		return prepareInstall(args[1:], out, probe, now, "upgrade-generic")
 	case "prepare-migration":
-		return prepareInstall(args[1:], out, probe, now, true)
+		return prepareInstall(args[1:], out, probe, now, "migrate-site")
 	case "init-admin", "mode", "trust-sample":
 		return profileCommand(args[0], args[1:], out, probe, now)
 	case "new-id":

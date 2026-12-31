@@ -39,7 +39,7 @@ func copyInput(src, dst string, mode os.FileMode, limit int64) error {
 // writes the plan's exact attestation, and binds every executable/data file
 // to a checksum. Caller uses a fresh private staging directory.
 func Stage(p Plan, bundle, stage string) error {
-	if p.Schema != Schema || (p.Operation != "clean-install" && p.Operation != "migrate-site") || p.Attestation.UID < 501 || p.Attestation.Protocol != rt.Protocol {
+	if p.Schema != Schema || (p.Operation != "clean-install" && p.Operation != "migrate-site" && p.Operation != "upgrade-generic") || p.Attestation.UID < 501 || p.Attestation.Protocol != rt.Protocol {
 		return errors.New("invalid candidate plan")
 	}
 	if !filepath.IsAbs(bundle) || !filepath.IsAbs(stage) {
@@ -72,13 +72,13 @@ func Stage(p Plan, bundle, stage string) error {
 	if e != nil {
 		return e
 	}
-	for name, contents := range map[string][]byte{"attestation.json": raw, "login-uid": []byte(strconv.FormatUint(uint64(p.Attestation.UID), 10)), "binding-fingerprint": []byte(rt.BindingFingerprint(p.Attestation)), "operation": []byte(p.Operation)} {
+	for name, contents := range map[string][]byte{"attestation.json": raw, "login-uid": []byte(strconv.FormatUint(uint64(p.Attestation.UID), 10)), "binding-fingerprint": []byte(rt.BindingFingerprint(p.Attestation)), "operation": []byte(p.Operation), "helper-build": []byte(p.Artifacts.Build)} {
 		if e = os.WriteFile(filepath.Join(stage, name), contents, 0600); e != nil {
 			return e
 		}
 	}
 	var checksums strings.Builder
-	names := []string{"worker", "msroute", "agent-v2", "worker.plist", "attestation.json", "login-uid", "binding-fingerprint", "operation"}
+	names := []string{"worker", "msroute", "agent-v2", "worker.plist", "attestation.json", "login-uid", "binding-fingerprint", "operation", "helper-build"}
 	if p.Operation == "migrate-site" {
 		if p.Legacy == nil || !digestPattern.MatchString(p.Legacy.WorkerSHA256) || !digestPattern.MatchString(p.Legacy.RouteSHA256) || !digestPattern.MatchString(p.Legacy.PlistSHA256) {
 			return errors.New("missing legacy baseline")
@@ -88,6 +88,25 @@ func Stage(p Plan, bundle, stage string) error {
 			return e
 		}
 		names = append(names, "migration-baseline")
+	}
+	if p.Operation == "upgrade-generic" {
+		old := p.Generic
+		if old == nil || old.Epoch == 0 || p.Attestation.PolicyEpoch != old.Epoch+1 || !digestPattern.MatchString(old.Fingerprint) {
+			return errors.New("invalid upgrade baseline")
+		}
+		var b strings.Builder
+		for n, d := range map[string]string{"worker": old.WorkerSHA256, "msroute": old.RouteSHA256, "agent-v2": old.AgentSHA256, "worker.plist": old.PlistSHA256} {
+			if !digestPattern.MatchString(d) {
+				return errors.New("invalid upgrade artifact")
+			}
+			b.WriteString(d + "  " + n + "\n")
+		}
+		for n, raw := range map[string][]byte{"upgrade-baseline": []byte(b.String()), "old-fingerprint": []byte(old.Fingerprint), "old-epoch": []byte(strconv.FormatUint(old.Epoch, 10))} {
+			if e = os.WriteFile(filepath.Join(stage, n), raw, 0600); e != nil {
+				return e
+			}
+			names = append(names, n)
+		}
 	}
 	for _, name := range names {
 		d, e := HashFile(filepath.Join(stage, name))

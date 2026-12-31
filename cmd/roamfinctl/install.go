@@ -14,9 +14,10 @@ import (
 
 	"github.com/tiezbro/roamfin/internal/config"
 	"github.com/tiezbro/roamfin/internal/installplan"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
-func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.Time, migrate bool) error {
+func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.Time, operation string) error {
 	f := flag.NewFlagSet("prepare-install", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	output := f.String("output", "", "new local installer package")
@@ -37,7 +38,7 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	}
 	// The bundled package is clean-install only. Existing installations
 	// require a separate migration plan; do not generate a deceptive upgrade.
-	if !migrate {
+	if operation == "clean-install" {
 		for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"} {
 			if _, e := os.Lstat(p); !os.IsNotExist(e) {
 				return errors.New("existing installation requires separate migration")
@@ -75,11 +76,22 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	if e != nil {
 		return errors.New("candidate application version unavailable")
 	}
-	p, e := installplan.Build(profile, o, uint32(u.UID), 1, a, now)
+	epoch := uint64(1)
+	var oldGeneric installplan.GenericBaseline
+	if operation == "upgrade-generic" {
+		w, e := rt.ReadSystemStatus(now)
+		if e != nil || w.Epoch == ^uint64(0) {
+			return errors.New("existing generic worker status unavailable")
+		}
+		oldGeneric.Fingerprint = w.BindingFingerprint
+		oldGeneric.Epoch = w.Epoch
+		epoch = w.Epoch + 1
+	}
+	p, e := installplan.Build(profile, o, uint32(u.UID), epoch, a, now)
 	if e != nil {
 		return e
 	}
-	if migrate {
+	if operation == "migrate-site" {
 		var old installplan.LegacyBaseline
 		for path, d := range map[string]*string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin": &old.WorkerSHA256, "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/msroute": &old.RouteSHA256, "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist": &old.PlistSHA256} {
 			*d, e = installplan.HashFile(path)
@@ -92,6 +104,18 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 			return errors.New("unknown legacy launch descriptor; preserve existing service")
 		}
 		p, e = installplan.Migration(p, old)
+		if e != nil {
+			return e
+		}
+	}
+	if operation == "upgrade-generic" {
+		for path, d := range map[string]*string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin": &oldGeneric.WorkerSHA256, "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/msroute": &oldGeneric.RouteSHA256, "/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/agent-v2": &oldGeneric.AgentSHA256, "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist": &oldGeneric.PlistSHA256} {
+			*d, e = installplan.HashFile(path)
+			if e != nil {
+				return errors.New("incomplete generic installed baseline")
+			}
+		}
+		p, e = installplan.Upgrade(p, oldGeneric)
 		if e != nil {
 			return e
 		}
@@ -170,9 +194,9 @@ func prepareUninstall(args []string, out io.Writer, probe identityProbe, now tim
 func listRollbackCandidates(out io.Writer) error {
 	entries, e := os.ReadDir("/private/var/backups")
 	if e != nil {
-		return errors.New("legacy backup inventory unavailable")
+		return errors.New("backup inventory unavailable")
 	}
-	pattern := regexp.MustCompile(`^roamfin-legacy\.[A-Za-z0-9]{8}$`)
+	pattern := regexp.MustCompile(`^roamfin-(legacy|v1-upgrade)\.[A-Za-z0-9]{8}$`)
 	ids := []string{}
 	for _, entry := range entries {
 		if entry.IsDir() && pattern.MatchString(entry.Name()) {

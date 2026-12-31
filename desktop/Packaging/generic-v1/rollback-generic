@@ -1,0 +1,73 @@
+#!/bin/bash
+# Restore one verified generic archive as a new, monotonically increasing
+# policy epoch. This script only prepares a fresh root-owned upgrade stage;
+# the same upgrade transaction handles transaction and recovery.
+set -eu
+umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset ENV BASH_ENV CDPATH
+die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
+trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die 'untrusted root directory'; }
+trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die 'untrusted root file'; }
+verify(){
+    local file=$1 name=$2 manifest=$3 expected actual
+    trusted_file "$file"; trusted_file "$manifest"
+    expected=$(awk -v name="$name" '$2==name {print $1}' "$manifest")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die 'missing expected hash'
+    actual=$(shasum -a 256 "$file")
+    [ "${actual%% *}" = "$expected" ] || die 'artifact changed'
+}
+base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
+db=/private/var/db/roamfin
+status=/private/var/run/roamfin
+plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
+backup_root=/private/var/backups
+source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
+[ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'rollback only on current startup volume'
+for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db /private/var/run "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
+for item in login-uid backup-id upgrade-postinstall; do verify "$source_dir/$item" "$item" "$source_dir/checksums"; done
+uid=$(cat "$source_dir/login-uid")
+[[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] && [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login changed'
+id=$(cat "$source_dir/backup-id")
+[[ "$id" =~ ^roamfin-v1-upgrade\.[A-Za-z0-9]{8}$ ]] || die 'invalid generic archive identifier'
+old="$backup_root/$id"
+for dir in "$old" "$old/tools" "$old/state" "$old/status"; do trusted_dir "$dir"; done
+trusted_file "$old/login-uid"; [ "$(cat "$old/login-uid")" = "$uid" ] || die 'archive belongs to another login'
+manifest="$old/baseline.sha256"
+for name in worker msroute agent-v2 worker.plist; do
+    current="$base/$name"; prior="$old/tools/$name"
+    if [ "$name" = worker ]; then current="$base/roamfin"; prior="$old/tools/roamfin"; fi
+    if [ "$name" = worker.plist ]; then current="$plist"; prior="$old/worker.plist"; fi
+    verify "$current" "$name" "$source_dir/checksums"
+    verify "$prior" "$name" "$manifest"
+done
+verify "$old/state/attestation-v1.json" attestation.json "$manifest"
+trusted_file "$status/worker-status-v1.json"
+old_fingerprint=$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json")
+old_epoch=$(plutil -extract epoch raw -o - "$status/worker-status-v1.json")
+[[ "$old_fingerprint" =~ ^[0-9a-f]{64}$ ]] && [[ "$old_epoch" =~ ^[0-9]{1,20}$ ]] || die 'current worker identity unavailable'
+stage=$(mktemp -d /private/var/run/roamfin-restore-stage.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+# The current exact root helper validates archived authority and requires the
+# user's currently verified profile to match it. No old epoch is restored.
+fingerprint=$("$base/roamfin" prepare-rollback-v1 "$old/state/attestation-v1.json" "$stage/attestation.json") || die 'archived profile is no longer valid'
+[[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid restored binding'
+install -o root -g wheel -m 0700 "$old/tools/roamfin" "$stage/worker"
+install -o root -g wheel -m 0700 "$old/tools/msroute" "$stage/msroute"
+install -o root -g wheel -m 0700 "$old/tools/agent-v2" "$stage/agent-v2"
+install -o root -g wheel -m 0600 "$old/worker.plist" "$stage/worker.plist"
+install -o root -g wheel -m 0700 "$source_dir/upgrade-postinstall" "$stage/postinstall"
+"$stage/worker" protocol-v1 > "$stage/protocol.json"
+[ "$(plutil -extract protocol raw -o - "$stage/protocol.json")" = 1 ] || die 'archive protocol mismatch'
+plutil -extract build raw -o - "$stage/protocol.json" | tr -d '\n' > "$stage/helper-build"
+for name in worker msroute agent-v2 worker.plist; do
+    awk -v name="$name" '$2==name {print $1 "  " name}' "$source_dir/checksums"
+done > "$stage/upgrade-baseline"
+printf '%s' "$uid" > "$stage/login-uid"
+printf '%s' "$fingerprint" > "$stage/binding-fingerprint"
+printf '%s' upgrade-generic > "$stage/operation"
+printf '%s' "$old_fingerprint" > "$stage/old-fingerprint"
+printf '%s' "$old_epoch" > "$stage/old-epoch"
+(cd "$stage" && shasum -a 256 worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build upgrade-baseline old-fingerprint old-epoch > checksums)
+"$stage/postinstall" "$@"

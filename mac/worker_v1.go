@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -195,4 +196,70 @@ func verifyLegacyIdleV1(uid uint32) error {
 		}
 	}
 	return nil
+}
+
+// Verify the old and new attestation under root before replacing services.
+// A different login, Base ID, account, publisher or role requires a clean,
+// independently approved enrollment, not a silent upgrade.
+func verifyGenericUpgradeV1(candidate, oldFingerprint string, epoch uint64) error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || epoch == 0 || epoch == ^uint64(0) {
+		return errors.New("invalid upgrade authority")
+	}
+	old, e := rt.LoadSystemAttestation()
+	if e != nil {
+		return e
+	}
+	next, e := rt.LoadProvisionCandidate(candidate)
+	if e != nil {
+		return e
+	}
+	if old.PolicyEpoch != epoch || rt.BindingFingerprint(old) != oldFingerprint || next.PolicyEpoch != epoch+1 || !rt.SameBindingAuthority(old, next) {
+		return errors.New("generic upgrade changes binding authority or baseline")
+	}
+	return verifyProvisionV1(candidate)
+}
+
+// prepareRollbackAttestationV1 retains the archived authority but advances
+// the epoch beyond the current installation. It refuses to resurrect an
+// older/revoked profile: the current validated profile must still match it.
+func prepareRollbackAttestationV1(archive, output string) (string, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 {
+		return "", errors.New("root maintenance required")
+	}
+	current, e := rt.LoadSystemAttestation()
+	if e != nil {
+		return "", e
+	}
+	previous, e := rt.LoadProvisionCandidate(archive)
+	if e != nil {
+		return "", e
+	}
+	if current.PolicyEpoch == ^uint64(0) || previous.PolicyEpoch >= current.PolicyEpoch || !rt.SameBindingAuthority(current, previous) {
+		return "", errors.New("archive changes authority or is not an older epoch")
+	}
+	previous.PolicyEpoch = current.PolicyEpoch + 1
+	data, e := json.Marshal(previous)
+	if e != nil {
+		return "", e
+	}
+	f, e := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return "", e
+	}
+	if _, e = f.Write(data); e != nil {
+		f.Close()
+		return "", e
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return "", e
+	}
+	if e = f.Close(); e != nil {
+		return "", e
+	}
+	if e = verifyProvisionV1(output); e != nil {
+		_ = os.Remove(output)
+		return "", errors.New("saved profile no longer matches the archive")
+	}
+	return rt.BindingFingerprint(previous), nil
 }

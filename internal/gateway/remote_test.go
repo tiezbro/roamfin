@@ -80,3 +80,25 @@ func TestRemoteStageAndApprovedApply(t *testing.T) {
 		t.Fatal("interrupted apply success")
 	}
 }
+
+func TestRemoteAccountRequiresSeparateConfirmation(t *testing.T) {
+	host := PinnedHost{"192.0.2.3", 22, strings.Repeat("a", 64)}
+	artifact := bytes.Repeat([]byte("fixture"), 20)
+	var calls []string
+	run := func(_ context.Context, s string, _ []byte, _ time.Duration) ([]byte, error) {
+		calls = append(calls, s)
+		if strings.Contains(s, "gateway-account --create-roamfin") {
+			return []byte(`{"status":"dedicated-account-verified"}`), nil
+		}
+		return nil, nil
+	}
+	if _, e := ProvisionRemoteAccount(context.Background(), host, artifact, digestOf(artifact), false, run); e == nil || len(calls) != 0 {
+		t.Fatal("account mutation unconfirmed")
+	}
+	if _, e := ProvisionRemoteAccount(context.Background(), host, artifact, digestOf(artifact), true, run); e != nil || len(calls) != 4 {
+		t.Fatal(e, calls)
+	}
+	if strings.Contains(strings.Join(calls, "\n"), "gateway-apply") {
+		t.Fatal("account creation started installation")
+	}
+}

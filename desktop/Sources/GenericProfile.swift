@@ -189,14 +189,14 @@ struct GenericTrustEntrance: View {
                 Item("当前物理网关",s.last.gateway+" · "+s.last.mac,"wifi.router"){
                     Button("登记此入口"){
                         let gateway=s.last.gateway, mac=s.last.mac
-                        s.confirm("登记当前物理网关？","请确认你确实处于需要作为 Base Network 的网络。",action:"登记"){
+                        s.confirm("登记当前物理网关？","请确认你确实处于需要作为 Base Network 的网络。变更将使旧特权授权失效；如已有通用后台，须在网络诊断重新授权。",action:"登记"){
                             busy=true
                             Task{
                                 let ok=await Task.detached(priority:.utility){
                                     guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["trust-sample","--gateway",gateway,"--mac",mac],timeout:15) else{return false}
                                     return rc==0
                                 }.value
-                                busy=false;message=ok ? "已保存可信入口；后台授权需重新核对。":"未保存，网络或身份可能变化。"
+                                busy=false;message=ok ? "已保存可信入口；已安装后台需生成通用重新授权候选。":"未保存，网络或身份可能变化。"
                             }
                         }
                     }.disabled(busy || s.preview || s.last.mac.isEmpty || s.last.gateway=="—")
@@ -224,14 +224,14 @@ struct GenericInstallControls: View {
         let planDigest:String
         let helperBuild:String
     }
-    private func prepare(migration:Bool=false){
-        let panel=NSSavePanel();panel.nameFieldStringValue=migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
+    private func prepare(migration:Bool=false,upgrade:Bool=false){
+        let panel=NSSavePanel();panel.nameFieldStringValue=upgrade ? "Roamfin-Generic-Upgrade.pkg" : migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;package=nil
         Task{
             let result=await Task.detached(priority:.utility){() -> Candidate? in
-                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,[migration ? "prepare-migration":"prepare-install","--output",url.path],timeout:60),
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path],timeout:60),
                       rc==0,let data=text.data(using:.utf8) else{return nil}
                 return try? JSONDecoder().decode(Candidate.self,from:data)
             }.value
@@ -262,6 +262,9 @@ struct GenericInstallControls: View {
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
                         Button("干净安装"){prepare()}
+                        Button("通用升级 / 重新授权"){
+                            s.confirm("生成通用升级候选？","核对已安装组件与旧策略代数，备份后替换。须先停用旧用户代理；不会改变账号、发布者或 Base Network 身份。失败时恢复原组件。",action:"生成"){prepare(upgrade:true)}
+                        }
                         Button("迁移旧版站点安装"){
                             s.confirm("创建旧版迁移候选？","固定当前旧版组件摘要；必须先在原版中停用并移除旧用户代理，确认活动路由已恢复。生成包本身不改系统。",action:"生成"){prepare(migration:true)}
                         }
@@ -325,7 +328,7 @@ struct GenericRemovalControls: View {
                 return obj["packageSha256"]
             }.value
             busy=false
-            if let result{file=url;digest=result;message=rollback ? "旧版恢复候选已生成 · 未运行":"卸载候选已生成 · 未运行"}
+            if let result{file=url;digest=result;message=rollback ? "归档恢复候选已生成 · 未运行":"卸载候选已生成 · 未运行"}
             else{message="未生成卸载候选。已安装组件与当前应用不一致或不是通用版本。"}
         }
     }
@@ -355,11 +358,25 @@ struct GenericRemovalControls: View {
                     }.disabled(busy)
                 }
                 Line()
+                Item("归档旧出口归属","仅在用户代理已停用时移除旧归属标记；当前 Tailscale 出口保持不变。","archivebox"){
+                    Button("转为手动出口…"){
+                        s.confirm("归档旧出口归属？","不更改当前出口，只归档旧程序的所有权记录。若当前仍选择原出口，新后台将视为手动选择。",action:"归档"){
+                            busy=true
+                            Task{
+                                let ok=await Task.detached(priority:.utility){
+                                    guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["detach-ownership"],timeout:15) else{return false};return rc==0
+                                }.value
+                                busy=false;message=ok ? "归属已归档，当前出口未更改。":"归属未归档，请先停用并归档用户代理。"
+                            }
+                        }
+                    }.disabled(busy || s.preview)
+                }
+                Line()
                 Item("准备卸载包",message,"archivebox"){
                     Button("生成卸载候选…"){prepare()}.disabled(busy)
                 }
                 Line()
-                Item("恢复已归档旧版","需先停用通用代理；仅生成指定备份的恢复候选。","clock.arrow.circlepath"){
+                Item("恢复已归档版本","需先停用通用代理；仅生成指定备份的恢复候选。","clock.arrow.circlepath"){
                     Button("查看归档"){listBackups()}.disabled(busy)
                     if !backups.isEmpty {
                         Picker("归档",selection:$selectedBackup){ForEach(backups,id:\.self){Text($0).tag($0)}}.labelsHidden().frame(width:180)

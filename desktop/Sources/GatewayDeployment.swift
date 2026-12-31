@@ -75,6 +75,25 @@ struct GatewayDeployment: View {
             }else{message="只读探测失败；请先核对 SSH 信任。"}
         }
     }
+    private func provisionAccount(){
+        guard !s.preview,!busy,!host.isEmpty,UInt16(port) != nil,pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil,
+              let data=try? Data(contentsOf:Local.resource("gateway/manifest.json")),
+              let manifest=try? JSONDecoder().decode(Manifest.self,from:data),manifest.schema==1,
+              let entry=manifest.artifacts.first(where:{$0.architecture==architecture}),entry.file=="roamfin-rules-linux-"+architecture else{return}
+        let image=Local.resource("gateway/"+entry.file).path
+        var args=["gateway-account","--host",host,"--port",port,"--host-key",pin,"--artifact",image,"--artifact-sha256",entry.sha256,"--confirm-create-roamfin"]
+        if !identity.isEmpty{args += ["--identity",identity]}
+        let request=args
+        s.confirm("创建专用网关服务账号？","目标 "+host+":"+port+"；仅创建非登录 roamfin 用户及组，复用已有匹配账号，不安装服务、不修改网络。制品 SHA-256："+entry.sha256,action:"创建并核验"){
+            busy=true
+            Task{
+                let ok=await Task.detached(priority:.utility){
+                    guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:160) else{return false};return rc==0
+                }.value
+                busy=false;message=ok ? "专用服务账号已核验，可生成部署计划。":"未核实服务账号；请检查已存在的名称、组或 SSH 权限。"
+            }
+        }
+    }
     private func prepare() {
         guard ready,!s.preview else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Gateway-Proposal.json"
@@ -177,6 +196,8 @@ struct GatewayDeployment: View {
                 }.disabled(busy)
                 if !identity.isEmpty{Button("清除"){identity=""}.disabled(busy)}
             }
+            Line()
+            Item("专用服务账号","如尚未创建，可明确授权创建非登录账户。"){Button("创建并核验…"){provisionAccount()}.disabled(host.isEmpty || UInt16(port)==nil || pin.wholeMatch(of:#/[a-f0-9]{64}/#)==nil || busy || s.preview)}
             Line()
             Item("生成并暂存部署计划","需先填写上方网络 ID 与规则端点。暂存不激活。"){
                 if busy{ProgressView().controlSize(.small)}

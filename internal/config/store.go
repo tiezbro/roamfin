@@ -440,3 +440,65 @@ func (s Store) AgentStatus(uid uint32, fp string, now time.Time) (AgentStatus, e
 	}
 	return v, nil
 }
+
+// ArchiveOwnership records an explicit abandonment of prior exit ownership.
+// It never changes Tailscale or network routes. Caller must hold the
+// single-agent lock with the service stopped.
+func (s Store) ArchiveOwnership(uid uint32) error {
+	old, e := s.ReadOwnership(uid)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(old)
+	if e != nil {
+		return e
+	}
+	dir, e := os.MkdirTemp(s.Dir, "ownership-backup-")
+	if e != nil {
+		return e
+	}
+	name := filepath.Join(dir, "ownership-v1.json")
+	f, e := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if e != nil {
+		return e
+	}
+	if _, e = f.Write(raw); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	archiveDir, e := os.Open(dir)
+	if e != nil {
+		return e
+	}
+	e = archiveDir.Sync()
+	archiveDir.Close()
+	if e != nil {
+		return e
+	}
+	parent, e := os.Open(s.Dir)
+	if e != nil {
+		return e
+	}
+	defer parent.Close()
+	if e = parent.Sync(); e != nil {
+		return e
+	}
+	again, e := s.ReadOwnership(uid)
+	if e != nil || again != old {
+		return errors.New("ownership changed while archiving")
+	}
+	if e = s.RemoveOwnership(uid); e != nil {
+		return e
+	}
+	return parent.Sync()
+}

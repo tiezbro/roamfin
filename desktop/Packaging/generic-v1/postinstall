@@ -30,9 +30,9 @@ verify(){
     actual=$(shasum -a 256 "$file")
     [ "${actual%% *}" = "$expected" ] || die "candidate checksum mismatch"
 }
-for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation; do verify "$name"; done
+for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build; do verify "$name"; done
 operation=$(cat "$source_dir/operation")
-case "$operation" in clean-install) ;; migrate-site) verify migration-baseline ;; *) die "unsupported installation operation";; esac
+case "$operation" in clean-install) ;; migrate-site) verify migration-baseline ;; upgrade-generic) verify upgrade-baseline; verify old-fingerprint; verify old-epoch ;; *) die "unsupported installation operation";; esac
 uid=$(cat "$source_dir/login-uid")
 [[ "$uid" =~ ^[0-9]{3,10}$ ]] && [ "$uid" -ge 501 ] || die 'invalid login identity'
 [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
@@ -40,7 +40,7 @@ fingerprint=$(cat "$source_dir/binding-fingerprint")
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid binding fingerprint'
 mkdir -m 0700 "$lock" || die 'another installation or unresolved recovery exists'
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
-legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no
+legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no
 cleanup(){
     rc=$?
     if [ "$committed" = yes ]; then rmdir "$lock" || true; return; fi
@@ -62,12 +62,15 @@ cleanup(){
     if [ "$legacy_db" = yes ]; then
         if present "$db"; then restore_ok=no; else mv "$legacy_backup/state" "$db" || restore_ok=no; fi
     fi
+    if [ "$legacy_status" = yes ]; then
+        if present "$status"; then restore_ok=no; else mv "$legacy_backup/status" "$status" || restore_ok=no; fi
+    fi
     if [ "$legacy_plist" = yes ]; then
         if present "$plist"; then restore_ok=no; else mv "$legacy_backup/worker.plist" "$plist" || restore_ok=no; fi
     fi
     if [ "$legacy_stopped" = yes ] && [ "$restore_ok" = yes ]; then launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no; fi
     if [ "$restore_ok" = yes ]; then
-        if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running"; rmdir "$legacy_backup" 2>/dev/null || true; fi
+        if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running" "$legacy_backup/old-fingerprint" "$legacy_backup/old-epoch"; rmdir "$legacy_backup" 2>/dev/null || true; fi
         rmdir "$lock" || true
     else
         printf '%s\n' 'Roamfin: migration recovery incomplete; backup and guard retained' >&2
@@ -84,7 +87,7 @@ if [ "$operation" = clean-install ]; then
         if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
     done
     if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
-else
+elif [ "$operation" = migrate-site ]; then
     # Archive a specifically approved legacy site baseline. Do not migrate
     # an active, partial, unknown, or already-generic installation.
     for dir in "$base" "$db" /private/var/backups; do trusted_dir "$dir"; done
@@ -118,6 +121,54 @@ else
     install -o root -g wheel -m 0600 "$source_dir/migration-baseline" "$legacy_backup/baseline.sha256"
     printf '%s' "$uid" > "$legacy_backup/login-uid"
     printf '%s' "$legacy_stopped" > "$legacy_backup/was-running"
+else
+    # An upgrade requires the existing root attestation and policy epoch,
+    # canonical active fingerprint, and exact installed binaries.
+    for dir in "$base" "$db" "$status" /private/var/backups; do trusted_dir "$dir"; done
+    trusted_file "$db/attestation-v1.json"
+    trusted_file "$status/worker-status-v1.json"
+    old_fingerprint=$(cat "$source_dir/old-fingerprint")
+    old_epoch=$(cat "$source_dir/old-epoch")
+    [[ "$old_fingerprint" =~ ^[0-9a-f]{64}$ ]] && [[ "$old_epoch" =~ ^[0-9]{1,20}$ ]] || die 'invalid prior binding or epoch'
+    [ "$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json")" = "$old_fingerprint" ] || die 'old worker binding changed'
+    [ "$(plutil -extract epoch raw -o - "$status/worker-status-v1.json")" = "$old_epoch" ] || die 'old worker epoch changed'
+    verify_upgrade(){
+        file=$1; name=$2; trusted_file "$file"
+        expected=$(awk -v name="$name" '$2==name {print $1}' "$source_dir/upgrade-baseline")
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die 'invalid prior generic baseline'
+        actual=$(shasum -a 256 "$file")
+        [ "${actual%% *}" = "$expected" ] || die 'generic baseline changed'
+    }
+    check_upgrade(){
+        verify_upgrade "$base/roamfin" worker
+        verify_upgrade "$base/msroute" msroute
+        verify_upgrade "$base/agent-v2" agent-v2
+        verify_upgrade "$plist" worker.plist
+        "$source_dir/worker" verify-upgrade-v1 "$source_dir/attestation.json" "$old_fingerprint" "$old_epoch" || die 'generic binding or epoch changed'
+        "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'user agent still configured or active'
+    }
+    check_upgrade
+    legacy_backup=$(mktemp -d /private/var/backups/roamfin-v1-upgrade.XXXXXXXX)
+    if launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootout "$job" || die 'generic worker failed to stop'
+        legacy_stopped=yes
+        if launchctl print "$job" >/dev/null 2>&1; then die 'generic worker still active'; fi
+    fi
+    check_upgrade
+    if present "$db/msroute.ledger"; then
+        "$base/msroute" clear || die 'owned route cleanup failed'
+        if present "$db/msroute.ledger"; then die 'owned route ledger persists'; fi
+    fi
+    mv "$base" "$legacy_backup/tools"; legacy_base=yes
+    mv "$db" "$legacy_backup/state"; legacy_db=yes
+    mv "$status" "$legacy_backup/status"; legacy_status=yes
+    mv "$plist" "$legacy_backup/worker.plist"; legacy_plist=yes
+    install -o root -g wheel -m 0600 "$source_dir/upgrade-baseline" "$legacy_backup/baseline.sha256"
+    actual=$(shasum -a 256 "$legacy_backup/state/attestation-v1.json")
+    printf '%s  attestation.json\n' "${actual%% *}" >> "$legacy_backup/baseline.sha256"
+    printf '%s' "$old_fingerprint" > "$legacy_backup/old-fingerprint"
+    printf '%s' "$old_epoch" > "$legacy_backup/old-epoch"
+    printf '%s' "$uid" > "$legacy_backup/login-uid"
 fi
 mkdir -m 0755 "$base"; created_base=yes
 mkdir -m 0700 "$db"; created_db=yes
@@ -137,10 +188,14 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if [ -f "$status/worker-status-v1.json" ] && [ ! -L "$status/worker-status-v1.json" ]; then
         observed=$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
         protocol=$(plutil -extract protocol raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
-        if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && launchctl print "$job" >/dev/null 2>&1; then
+        observed_epoch=$(plutil -extract epoch raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
+        observed_build=$(plutil -extract build raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
+        expected_epoch=$(plutil -extract policyEpoch raw -o - "$source_dir/attestation.json")
+        expected_build=$(cat "$source_dir/helper-build")
+        if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && [ "$observed_epoch" = "$expected_epoch" ] && [ "$observed_build" = "$expected_build" ] && launchctl print "$job" >/dev/null 2>&1; then
             committed=yes
             printf '%s\n' 'Roamfin: attested worker responded; user agent is not started by this package'
-            if [ -n "$legacy_backup" ]; then printf '%s\n' "Roamfin: legacy backup: $(basename "$legacy_backup")"; fi
+            if [ -n "$legacy_backup" ]; then printf '%s\n' "Roamfin: previous installation backup: $(basename "$legacy_backup")"; fi
             exit 0
         fi
     fi

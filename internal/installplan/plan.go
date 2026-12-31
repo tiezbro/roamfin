@@ -35,12 +35,21 @@ type LegacyBaseline struct {
 	RouteSHA256  string `json:"routeSha256"`
 	PlistSHA256  string `json:"plistSha256"`
 }
+type GenericBaseline struct {
+	WorkerSHA256 string `json:"workerSha256"`
+	RouteSHA256  string `json:"routeSha256"`
+	AgentSHA256  string `json:"agentSha256"`
+	PlistSHA256  string `json:"plistSha256"`
+	Fingerprint  string `json:"bindingFingerprint"`
+	Epoch        uint64 `json:"epoch"`
+}
 type Plan struct {
-	Schema      int             `json:"schema"`
-	Attestation rt.Attestation  `json:"attestation"`
-	Artifacts   Artifacts       `json:"artifacts"`
-	Operation   string          `json:"operation"`
-	Legacy      *LegacyBaseline `json:"legacy,omitempty"`
+	Schema      int              `json:"schema"`
+	Attestation rt.Attestation   `json:"attestation"`
+	Artifacts   Artifacts        `json:"artifacts"`
+	Operation   string           `json:"operation"`
+	Legacy      *LegacyBaseline  `json:"legacy,omitempty"`
+	Generic     *GenericBaseline `json:"generic,omitempty"`
 }
 
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -90,5 +99,14 @@ func Migration(p Plan, old LegacyBaseline) (Plan, error) {
 	}
 	p.Operation = "migrate-site"
 	p.Legacy = &old
+	return p, nil
+}
+
+func Upgrade(p Plan, old GenericBaseline) (Plan, error) {
+	if p.Operation != "clean-install" || old.Epoch == 0 || old.Epoch == ^uint64(0) || p.Attestation.PolicyEpoch != old.Epoch+1 || !digestPattern.MatchString(old.WorkerSHA256) || !digestPattern.MatchString(old.RouteSHA256) || !digestPattern.MatchString(old.AgentSHA256) || !digestPattern.MatchString(old.PlistSHA256) || !digestPattern.MatchString(old.Fingerprint) {
+		return Plan{}, errors.New("invalid generic upgrade baseline")
+	}
+	p.Operation = "upgrade-generic"
+	p.Generic = &old
 	return p, nil
 }
