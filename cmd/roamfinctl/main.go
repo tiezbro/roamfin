@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
+	"github.com/tiezbro/roamfin/internal/ruleservice"
 )
 
 const cliProtocol = 1
@@ -82,7 +84,7 @@ type verification struct {
 
 func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	if len(args) == 0 {
-		return errors.New("usage: roamfinctl inspect | plan | verify | join | version")
+		return errors.New("usage: roamfinctl inspect | plan | verify | join | sync-rules | version")
 	}
 	switch args[0] {
 	case "version":
@@ -119,6 +121,19 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "sync-rules":
+		if len(args) != 1 {
+			return errors.New("unexpected sync-rules arguments")
+		}
+		u, o, e := probe()
+		if e != nil {
+			return errors.New("local identity unavailable")
+		}
+		result, e := ruleservice.SyncLocalProfile(context.Background(), u, o, now)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(result)
 	case "plan":
 		flags := flag.NewFlagSet("plan", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)

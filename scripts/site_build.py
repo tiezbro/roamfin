@@ -13,6 +13,8 @@ FILES = (
     "cmd/roamfinctl/main.go", "internal/identity/identity.go", "internal/identity/local.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/config/config.go", "internal/config/store.go",
+    "internal/ruleservice/service.go", "internal/ruleservice/client.go", "internal/ruleservice/files.go",
+    "internal/ruleservice/persist.go", "internal/ruleservice/sync_profile.go",
     "internal/contract/contract.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "desktop/build.sh", "desktop/package-release.sh",

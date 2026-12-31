@@ -361,3 +361,17 @@ func VerifyRules(raw []byte, pinned ed25519.PublicKey, baseID string, after uint
 	}
 	return s, nil
 }
+
+// VerifyHistoricalRules authenticates a previously published snapshot to
+// recover its revision floor. Its return value must never be used to serve
+// or install routes without a separate fresh VerifyRules call.
+func VerifyHistoricalRules(raw []byte, pinned ed25519.PublicKey, baseID string) (RuleSnapshot, error) {
+	var s RuleSnapshot
+	if err := verify(raw, "rules", pinned, &s); err != nil {
+		return RuleSnapshot{}, err
+	}
+	if s.BaseID != baseID || s.Validate(time.Unix(s.Issued, 0)) != nil {
+		return RuleSnapshot{}, errors.New("invalid historical snapshot")
+	}
+	return s, nil
+}
