@@ -189,6 +189,9 @@ enum RuntimeLogCatalog {
     static func category(_ records:[RuntimeLogRow],type:Int)->[RuntimeLogRow] {
         Array(records.filter{type==0 || $0.source.rawValue==type}.prefix(limit))
     }
+    static func exportText(_ records:[RuntimeLogRow])->String {
+        records.map{"[\($0.source.title)] \($0.raw)"}.joined(separator:"\n")
+    }
     static func matching(_ records:[RuntimeLogRow],query:String)->[RuntimeLogRow] {
         let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !term.isEmpty else{return records}

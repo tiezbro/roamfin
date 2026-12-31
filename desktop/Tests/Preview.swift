@@ -12,10 +12,11 @@ import SwiftUI
                 if args.contains("--logs") || args.contains("--logs-empty"){
                     store.page = .logs
                     if args.contains("--logs"){
+                        let long=args.contains("--logs-long") ? (1...80).map{String(format:"2027/01/01 07:22:%02d 滚动验收样例 %d",$0 % 60,$0)}.joined(separator:"\n"):""
                         store.logRows=RuntimeLogCatalog.rows([
                             .agent:"2027/01/01 07:20:00 已检查网络状态\n2027/01/01 07:20:15 已确认出口可用",
                             .installation:"2027/01/01 07:18:00 安装候选验证通过\n签名、组件和本机身份校验完成",
-                            .worker:"2027/01/01 07:21:00 已核验签名规则\n2027/01/01 07:21:12 当前路由观察正常"
+                            .worker:"2027/01/01 07:21:00 已核验签名规则\n2027/01/01 07:21:12 当前路由观察正常"+(long.isEmpty ? "":"\n"+long)
                         ])
                     }
                 }

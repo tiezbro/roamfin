@@ -93,9 +93,26 @@ struct DiagnosticsPage:View {
     }
 }
 
+// Capture the exact visible filter result before displaying the system save
+// sheet. A background refresh or query edit must not alter the export.
+private struct RuntimeLogDocument:FileDocument {
+    static var readableContentTypes:[UTType]{[.plainText]}
+    let text:String
+    init(text:String){self.text=text}
+    init(configuration:ReadConfiguration)throws {
+        guard let data=configuration.file.regularFileContents,let value=String(data:data,encoding:.utf8) else{throw CocoaError(.fileReadCorruptFile)}
+        text=value
+    }
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper{
+        FileWrapper(regularFileWithContents:Data(text.utf8))
+    }
+}
+
 struct LogsPage:View {
     @EnvironmentObject var s:Store
     @State private var query=""
+    @State private var exportDocument:RuntimeLogDocument?
+    @State private var presentingExport=false
     private var category:[RuntimeLogRow] {
         RuntimeLogCatalog.category(RuntimeLogCatalog.recent(s.diagnosticLog+s.logRows),type:s.logType)
     }
@@ -121,7 +138,7 @@ struct LogsPage:View {
     }
     private var exportButton:some View {
         Button{export()}label:{Label("导出",systemImage:"square.and.arrow.up")}
-            .disabled(lines.isEmpty || s.preview)
+            .disabled(lines.isEmpty || s.preview || presentingExport)
             .help("导出当前筛选结果到本机文件")
     }
     private var search:some View {
@@ -195,15 +212,19 @@ struct LogsPage:View {
             }
         }.padding(.horizontal,28).padding(.vertical,20)
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .fileExporter(isPresented:$presentingExport,document:exportDocument,contentType:.plainText,defaultFilename:"Roamfin 日志.txt"){result in
+                exportDocument=nil
+                if case let .failure(error)=result {
+                    let e=error as NSError
+                    if e.domain != NSCocoaErrorDomain || e.code != NSUserCancelledError {s.fail(error.localizedDescription)}
+                }
+            }
     }
     func export(){
-        let panel=NSSavePanel()
-        panel.nameFieldStringValue="Roamfin 日志.txt"
-        panel.allowedContentTypes=[.plainText]
-        if panel.runModal() == .OK,let url=panel.url{
-            let report=lines.map{"[\($0.source.title)] \($0.raw)"}.joined(separator:"\n")
-            do{try report.write(to:url,atomically:true,encoding:.utf8)}catch{s.fail(error.localizedDescription)}
-        }
+        let selected=lines
+        guard !s.preview && !presentingExport && !selected.isEmpty else{return}
+        exportDocument=RuntimeLogDocument(text:RuntimeLogCatalog.exportText(selected))
+        presentingExport=true
     }
 }
 
