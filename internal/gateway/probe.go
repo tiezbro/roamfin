@@ -43,26 +43,29 @@ if command -v ip >/dev/null 2>&1; then
   gateway=$(ip -4 route show default | awk '$1=="default" && $2=="via" {print $3; count++} END {if(count!=1) exit 1}' || true)
   printf 'default-gateway=%s\n' "$gateway"
 else printf 'default-gateway=\n'; fi
+addresses=$(ip -4 addr show scope global 2>/dev/null | awk '$1=="inet" {split($2,a,"/"); if(n++)printf ","; printf "%s",a[1]}' || true)
+printf 'ipv4-addresses=%s\n' "$addresses"
 space=$(df -Pk / 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ {print $4}')
 printf 'free-kib=%s\n' "$space"
 `
 
 type Report struct {
-	Fingerprint        string `json:"fingerprint"`
-	Platform           string `json:"platform"`
-	Architecture       string `json:"architecture"`
-	Root               bool   `json:"root"`
-	TailscaleInstalled bool   `json:"tailscaleInstalled"`
-	TailscaledRunning  bool   `json:"tailscaledRunning"`
-	NFT                bool   `json:"nft"`
-	OpenClashInstalled bool   `json:"openClashInstalled"`
-	EngineRunning      bool   `json:"engineRunning"`
-	FW4Observed        bool   `json:"fw4Observed"`
-	ServiceManager     string `json:"serviceManager"`
-	Forwarding         bool   `json:"forwarding"`
-	PublisherPresent   bool   `json:"publisherPresent"`
-	DefaultGateway     string `json:"defaultGateway,omitempty"`
-	FreeKiB            uint64 `json:"freeKiB"`
+	Fingerprint        string   `json:"fingerprint"`
+	Platform           string   `json:"platform"`
+	Architecture       string   `json:"architecture"`
+	Root               bool     `json:"root"`
+	TailscaleInstalled bool     `json:"tailscaleInstalled"`
+	TailscaledRunning  bool     `json:"tailscaledRunning"`
+	NFT                bool     `json:"nft"`
+	OpenClashInstalled bool     `json:"openClashInstalled"`
+	EngineRunning      bool     `json:"engineRunning"`
+	FW4Observed        bool     `json:"fw4Observed"`
+	ServiceManager     string   `json:"serviceManager"`
+	Forwarding         bool     `json:"forwarding"`
+	PublisherPresent   bool     `json:"publisherPresent"`
+	DefaultGateway     string   `json:"defaultGateway,omitempty"`
+	IPv4Addresses      []string `json:"ipv4Addresses,omitempty"`
+	FreeKiB            uint64   `json:"freeKiB"`
 }
 
 func HostFingerprint(debug []byte) (string, error) {
@@ -96,7 +99,7 @@ func ParseReport(raw, debug []byte) (Report, error) {
 		return Report{}, errors.New("invalid gateway observation")
 	}
 	values := map[string]string{}
-	allowed := map[string]bool{"platform": true, "architecture": true, "root": true, "tailscale": true, "tailscaled": true, "nft": true, "openclash": true, "engine-running": true, "fw4": true, "service-manager": true, "forwarding": true, "publisher": true, "default-gateway": true, "free-kib": true}
+	allowed := map[string]bool{"platform": true, "architecture": true, "root": true, "tailscale": true, "tailscaled": true, "nft": true, "openclash": true, "engine-running": true, "fw4": true, "service-manager": true, "forwarding": true, "publisher": true, "default-gateway": true, "ipv4-addresses": true, "free-kib": true}
 	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || !allowed[key] || strings.ContainsAny(value, "\r\n\x00") {
@@ -135,6 +138,17 @@ func ParseReport(raw, debug []byte) (Report, error) {
 			return Report{}, errors.New("invalid gateway observation")
 		}
 		out.DefaultGateway = addr.String()
+	}
+	if v := values["ipv4-addresses"]; v != "" {
+		seen := map[string]bool{}
+		for _, text := range strings.Split(v, ",") {
+			ip, e := netip.ParseAddr(text)
+			if e != nil || !ip.Is4() || !ip.IsGlobalUnicast() || seen[ip.String()] || len(out.IPv4Addresses) >= 64 {
+				return Report{}, errors.New("invalid gateway interface addresses")
+			}
+			seen[ip.String()] = true
+			out.IPv4Addresses = append(out.IPv4Addresses, ip.String())
+		}
 	}
 	if v := values["free-kib"]; v != "" {
 		out.FreeKiB, e = strconv.ParseUint(v, 10, 64)
@@ -177,4 +191,23 @@ func Probe(ctx context.Context, alias string) (Report, error) {
 		return Report{}, errors.New("SSH connection or read-only gateway probe failed")
 	}
 	return ParseReport(out.Bytes(), debug.Bytes())
+}
+
+// SeparateForwardingCandidate checks only the independently observed Linux
+// default gateway against a private interface address on the OpenClash host.
+// Packet flow, exit permission and Tailscale transport exclusions are separate.
+func SeparateForwardingCandidate(router, exit Report) bool {
+	if router.Fingerprint == "" || exit.Fingerprint == "" || router.Fingerprint == exit.Fingerprint || !router.OpenClashInstalled || !router.EngineRunning || !router.FW4Observed || !exit.Forwarding || !exit.TailscaleInstalled || !exit.TailscaledRunning {
+		return false
+	}
+	gw, e := netip.ParseAddr(exit.DefaultGateway)
+	if e != nil || !gw.Is4() || !gw.IsPrivate() {
+		return false
+	}
+	for _, addr := range router.IPv4Addresses {
+		if addr == gw.String() {
+			return true
+		}
+	}
+	return false
 }

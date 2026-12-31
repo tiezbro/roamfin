@@ -502,3 +502,34 @@ func (s Store) ArchiveOwnership(uid uint32) error {
 	}
 	return parent.Sync()
 }
+
+// UpdateManagement updates only administrator SSH aliases. It deliberately
+// retains the routing preference revision and attested Base Network.
+func (s Store) UpdateManagement(uid uint32, o identity.Observation, oldRouter, oldExit, router, exit string, now time.Time) error {
+	fi, e := s.dir(uid)
+	if e != nil {
+		return e
+	}
+	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return errors.New("profile store busy")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	p, e := s.Load(uid, o, now)
+	if e != nil {
+		return e
+	}
+	if p.Binding.Role != contract.Administrator || p.Binding.SSHRouter != oldRouter || p.Binding.SSHExit != oldExit {
+		return errors.New("management reference changed or administrator unavailable")
+	}
+	p.Binding.SSHRouter = router
+	p.Binding.SSHExit = exit
+	if e = p.Validate(uid, o, now); e != nil {
+		return e
+	}
+	return s.save(p, uid, fi)
+}

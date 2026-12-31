@@ -7,7 +7,7 @@ import (
 )
 
 func sample() ([]byte, []byte) {
-	raw := []byte("platform=openwrt\narchitecture=arm64\nroot=yes\ntailscale=yes\ntailscaled=yes\nnft=yes\nopenclash=yes\nengine-running=yes\nfw4=yes\nservice-manager=procd\nforwarding=yes\npublisher=no\ndefault-gateway=192.168.50.2\nfree-kib=12345\n")
+	raw := []byte("platform=openwrt\narchitecture=arm64\nroot=yes\ntailscale=yes\ntailscaled=yes\nnft=yes\nopenclash=yes\nengine-running=yes\nfw4=yes\nservice-manager=procd\nforwarding=yes\npublisher=no\ndefault-gateway=192.168.50.2\nipv4-addresses=192.168.50.1,100.101.102.1\nfree-kib=12345\n")
 	debug := []byte("debug1: Server host key: ssh-ed25519 SHA256:" + base64.RawStdEncoding.EncodeToString(make([]byte, 32)) + "\n")
 	return raw, debug
 }
@@ -38,5 +38,21 @@ func TestSSHArguments(t *testing.T) {
 		if _, e := Arguments(alias); e == nil {
 			t.Fatal("unsafe alias accepted", alias)
 		}
+	}
+}
+
+func TestSeparateRouterCandidate(t *testing.T) {
+	router := Report{Fingerprint: "router", OpenClashInstalled: true, EngineRunning: true, FW4Observed: true, IPv4Addresses: []string{"192.168.50.1", "100.101.102.1"}}
+	exit := Report{Fingerprint: "exit", TailscaleInstalled: true, TailscaledRunning: true, Forwarding: true, DefaultGateway: "192.168.50.1"}
+	if !SeparateForwardingCandidate(router, exit) {
+		t.Fatal("matching distinct forwarding path")
+	}
+	exit.DefaultGateway = "192.168.50.2"
+	if SeparateForwardingCandidate(router, exit) {
+		t.Fatal("different upstream")
+	}
+	exit.DefaultGateway = "100.101.102.1"
+	if SeparateForwardingCandidate(router, exit) {
+		t.Fatal("Tailnet as physical upstream")
 	}
 }

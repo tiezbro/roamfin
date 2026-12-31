@@ -90,7 +90,7 @@ func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, n
 	if !exit.TailscaleInstalled {
 		inv.Components[deploy.RemoteExit] = deploy.Missing
 	}
-	if exit.TailscaleInstalled && exit.TailscaledRunning && exit.Forwarding {
+	if exit.TailscaleInstalled && exit.TailscaledRunning && exit.Forwarding && (!separate || gateway.SeparateForwardingCandidate(router, exit)) {
 		// Approval/use rights must be checked separately before activation.
 		inv.Components[deploy.RemoteExit] = deploy.Ready
 	}
@@ -101,4 +101,62 @@ func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, n
 	// OS/service manager presence is NOT independent rollback proof.
 	inv.RemoteRollback = false
 	return json.NewEncoder(out).Encode(inv)
+}
+
+func gatewayPath(out io.Writer, local identityProbe, remote gatewayProbe, now time.Time) error {
+	u, o, e := local()
+	if e != nil || !o.Online {
+		return errors.New("local identity unavailable")
+	}
+	st, e := config.UserStore(u.Home, uint32(u.UID), false)
+	if e != nil {
+		return e
+	}
+	p, e := st.Load(uint32(u.UID), o, now)
+	if e != nil || p.Binding.Role != contract.Administrator || p.Binding.SSHRouter == "" {
+		return errors.New("administrator router reference required")
+	}
+	router, e := remote(context.Background(), p.Binding.SSHRouter)
+	if e != nil {
+		return e
+	}
+	result := "not-confirmed"
+	if p.Binding.SSHExit == "" {
+		if router.OpenClashInstalled && router.EngineRunning && router.FW4Observed && router.TailscaleInstalled && router.TailscaledRunning && router.Forwarding {
+			result = "same-host-candidate"
+		}
+	} else {
+		exit, e := remote(context.Background(), p.Binding.SSHExit)
+		if e != nil {
+			return e
+		}
+		if gateway.SeparateForwardingCandidate(router, exit) {
+			result = "separate-default-gateway-candidate"
+		}
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": result, "evidence": "read-only-observation-not-packet-trace"})
+}
+
+func managementAliases(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+	f := flag.NewFlagSet("management-aliases", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	oldRouter := f.String("old-router", "", "expected prior router")
+	oldExit := f.String("old-exit", "", "expected prior exit")
+	router := f.String("router", "", "trusted local SSH alias")
+	exit := f.String("exit", "", "distinct local SSH alias or empty")
+	if e := f.Parse(args); e != nil || f.NArg() != 0 {
+		return errors.New("invalid management aliases")
+	}
+	u, o, e := probe()
+	if e != nil || !o.Online || u.UID < 501 {
+		return errors.New("identity unavailable")
+	}
+	st, e := config.UserStore(u.Home, uint32(u.UID), false)
+	if e != nil {
+		return e
+	}
+	if e = st.UpdateManagement(uint32(u.UID), o, *oldRouter, *oldExit, *router, *exit, now); e != nil {
+		return e
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": "management-aliases-saved"})
 }

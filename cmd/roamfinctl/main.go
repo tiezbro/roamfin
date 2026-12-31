@@ -64,6 +64,8 @@ type inspector struct {
 	AgentObserved    int64    `json:"agentObservedAt,omitempty"`
 	ObservedGateway  string   `json:"profileObservedGateway,omitempty"`
 	ObservedMAC      string   `json:"profileObservedMac,omitempty"`
+	RouterAlias      string   `json:"routerAlias,omitempty"`
+	ExitAlias        string   `json:"exitAlias,omitempty"`
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -138,6 +140,10 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						v.ProfileName = p.Base.Name
 						v.ProfileMode = p.Preferences.Mode
 						v.ProfileRole = string(p.Binding.Role)
+						if p.Binding.Role == contract.Administrator {
+							v.RouterAlias = p.Binding.SSHRouter
+							v.ExitAlias = p.Binding.SSHExit
+						}
 						v.ProfileRevision = p.Preferences.Revision
 						v.ProfileFallback = p.Preferences.AllowFallback
 						v.ExitID = p.Base.ExitID
@@ -191,6 +197,13 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		return remoteCommand(args[0], args[1:], out, now)
 	case "inspect-gateway":
 		return inspectGateway(args[1:], out, gateway.Probe)
+	case "management-aliases":
+		return managementAliases(args[1:], out, probe, now)
+	case "gateway-path":
+		if len(args) != 1 {
+			return errors.New("unexpected gateway path arguments")
+		}
+		return gatewayPath(out, probe, gateway.Probe, now)
 	case "gateway-inventory":
 		if len(args) != 1 {
 			return errors.New("unexpected inventory arguments")

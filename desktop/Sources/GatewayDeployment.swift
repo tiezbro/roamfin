@@ -24,6 +24,7 @@ struct GatewayDeployment: View {
     @State private var preparedBase = ""
     @State private var preparedArtifact = ""
     @State private var applied = false
+    @State private var repairStatus = ""
     struct Manifest: Decodable {
         struct Entry: Decodable { let architecture: String; let file: String; let sha256: String }
         let schema: Int
@@ -112,7 +113,7 @@ struct GatewayDeployment: View {
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
         preparedHost=host+":"+port;preparedEndpoint=endpoint;preparedBase=baseID;preparedArtifact=entry.sha256
-        busy=true;applied=false;proposal=nil;proposalURL=nil
+        busy=true;applied=false;proposal=nil;proposalURL=nil;repairStatus=""
         Task{
             let result=await Task.detached(priority:.utility){() -> Proposal? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:165),rc==0 else{return nil}
@@ -141,7 +142,7 @@ struct GatewayDeployment: View {
             if let result,result.revision>0,result.source=="openclash"{
                 publisher=result.publisherPublicKey;applied=true
                 message="网关服务已返回 mTLS 健康凭证；已填入发布者公钥。另行核验客户端及实际流量路径。"
-            }else{message="安装未取得健康凭证。不要盲目重试；通过下方核查独立回滚或已提交状态。"}
+            }else{repairStatus="未取得安装回执";message="安装未取得健康凭证。不要盲目重试；通过下方核查独立回滚或已提交状态。"}
         }
     }
     private func status() {
@@ -156,6 +157,7 @@ struct GatewayDeployment: View {
                 return try? JSONDecoder().decode(HealthStatus.self,from:Data(text.utf8))
             }.value
             busy=false
+            repairStatus=result?.status ?? "无法核对事务"
             switch result?.status {
             case "committed":
                 if let health=result?.health,preparedBase==baseID,preparedEndpoint==endpoint{publisher=health.publisherPublicKey}
@@ -209,6 +211,15 @@ struct GatewayDeployment: View {
                 Item("待确认计划",preparedHost+" · "+preparedEndpoint){Tail(p.taskId)}
                 Item("制品 SHA-256"){Text(preparedArtifact).font(.caption.monospaced()).textSelection(.enabled)}
                 Item("计划摘要"){Text(p.digest).font(.caption.monospaced()).textSelection(.enabled)}
+                if !repairStatus.isEmpty {
+                    Item("故障修复 Prompt","不含 SSH 私钥、密码、授权链接或实际地址。"){
+                        Button("复制修复 Prompt"){
+                            let prompt="Roamfin 网关事务 "+p.taskId+"，已批准的计划 SHA-256 "+p.digest+"，状态 "+repairStatus+"。先核对本机保存的计划、预先信任的设备指纹、独立回滚回执；只读获取 gateway-status。若未提交，禁止重复安装，等待或核实守护回滚；若已回滚，核对原服务和归档后重新规划；若已提交，核验当前实际证书同步。不得修改 Tailscale、OpenClash、防火墙、账号或其他服务。仅对新的明确修复计划请求授权，记录实际观察、失败步骤、恢复证据。"
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(prompt,forType:.string)
+                        }
+                    }
+                }
                 Item("运行部署","只安装新的规则服务；独立回滚守护先行。"){
                     Button("核查事务"){status()}.disabled(busy || s.preview)
                     Button("确认安装…"){
@@ -356,6 +367,81 @@ struct GatewayAdminControls: View {
             }
             if busy{ProgressView().controlSize(.small).padding(10)}
             if !message.isEmpty{Hint(message).padding(12)}
+        }
+    }
+}
+
+struct GenericManagementAliases: View {
+    @EnvironmentObject private var s:Store
+    @State private var router=""
+    @State private var exit=""
+    @State private var loaded=false
+    @State private var oldRouter=""
+    @State private var oldExit=""
+    @State private var busy=false
+    @State private var message=""
+    struct Observation:Decodable{let platform:String;let architecture:String;let fingerprint:String;let root:Bool;let serviceManager:String}
+    private func verify(_ alias:String){
+        guard !alias.isEmpty,!busy,!s.preview else{return}
+        busy=true
+        Task{
+            let result=await Task.detached(priority:.utility){() -> Observation? in
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["inspect-gateway","--alias",alias],timeout:25),rc==0 else{return nil}
+                return try? JSONDecoder().decode(Observation.self,from:Data(text.utf8))
+            }.value
+            busy=false
+            if let result{message="已核对受信 SSH 连接："+result.platform+" / "+result.architecture+" / "+(result.root ? "root":"普通用户")+"；主机指纹："+result.fingerprint}
+            else{message="SSH 只读探测失败：请核对别名、端口、密钥或登录权限。"}
+        }
+    }
+    private func save(){
+        guard !busy,!s.preview else{return}
+        let request=["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit]
+        busy=true
+        Task{
+            let ok=await Task.detached(priority:.utility){
+                guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:15) else{return false};return rc==0
+            }.value
+            busy=false
+            if ok{oldRouter=router;oldExit=exit;s.refresh();message="本机管理引用已保存，不改变网络模式。"}else{message="未保存；请检查本机管理员身份或旧配置变化。"}
+        }
+    }
+    private func path(){
+        guard !busy,!s.preview else{return}
+        busy=true
+        Task{
+            let state=await Task.detached(priority:.utility){() -> String? in
+                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["gateway-path"],timeout:40),rc==0,
+                      let obj=try? JSONDecoder().decode([String:String].self,from:Data(text.utf8)) else{return nil}
+                return obj["status"]
+            }.value
+            busy=false
+            switch state{
+            case "same-host-candidate":message="同机引擎及转发组件已观察到；真实流量尚需验证。"
+            case "separate-default-gateway-candidate":message="独立出口的 IPv4 默认网关与 OpenClash 设备接口匹配；这不是实际报文流向证明。"
+            default:message="未核对转发布局；检查默认网关、OpenClash、Tailscale 和转发。"
+            }
+        }
+    }
+    var body:some View{
+        BoxGroup("管理员管理连接",foot:"仅保留本机 SSH 别名；别名中的端口、身份路径和主机密钥仍由本机 SSH 管理。成员看不到管理引用。"){
+            Item("OpenClash 管理设备"){
+                TextField("SSH 别名",text:$router).textFieldStyle(.roundedBorder).frame(width:185)
+                Button("只读探测"){verify(router)}.disabled(router.isEmpty || busy || s.preview)
+            }
+            Line()
+            Item("独立出口设备","同机部署留空"){
+                TextField("SSH 别名",text:$exit).textFieldStyle(.roundedBorder).frame(width:185)
+                Button("只读探测"){verify(exit)}.disabled(exit.isEmpty || busy || s.preview)
+            }
+            Line()
+            Item("核对设备布局","仅观察默认网关和组件，不改变远端网络"){
+                Button("保存别名…"){s.confirm("保存管理员 SSH 引用？","仅更新本机管理别名，不改后台或网络模式。",action:"保存"){save()}}.disabled(busy || s.preview || (router==oldRouter && exit==oldExit))
+                Button("核对布局"){path()}.disabled(oldRouter.isEmpty || router != oldRouter || exit != oldExit || busy || s.preview)
+            }
+            if !message.isEmpty{Hint(message).padding(12)}
+        }.onAppear{
+            if !loaded{oldRouter=s.genericProfile?.routerAlias ?? "";oldExit=s.genericProfile?.exitAlias ?? "";router=oldRouter;exit=oldExit;loaded=true}
         }
     }
 }

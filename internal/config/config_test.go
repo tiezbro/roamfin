@@ -206,3 +206,36 @@ func TestArchiveOwnershipWithoutChangingRecordData(t *testing.T) {
 		t.Fatal("archive differs")
 	}
 }
+
+func TestAdministratorAliasesPreservePolicyRevision(t *testing.T) {
+	uid := uint32(os.Getuid())
+	if uid < 501 {
+		t.Skip("ordinary user only")
+	}
+	home := t.TempDir()
+	_ = os.Chmod(home, 0700)
+	st, e := UserStore(home, uid, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	o := identityFixture()
+	now := time.Now()
+	p := Profile{Schema: 1, Base: contract.BaseNetwork{Schema: 1, ID: demoID, Name: "Example", Engine: "openclash", ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", RuleEndpoint: "https://100.101.102.1:8443/v1/rules", LAN: []string{}}, Binding: contract.LocalBinding{Schema: 1, BaseID: demoID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, PublisherKey: pub}, Preferences: Preferences{Mode: "direct", Revision: 5}}
+	if e = st.CreateAdmin(p, uid, o, now); e != nil {
+		t.Fatal(e)
+	}
+	if e = st.UpdateManagement(uid, o, "", "", "router", "separate", now); e != nil {
+		t.Fatal(e)
+	}
+	got, e := st.Load(uid, o, now)
+	if e != nil || got.Binding.SSHRouter != "router" || got.Binding.SSHExit != "separate" || got.Preferences != p.Preferences {
+		t.Fatal(got, e)
+	}
+	if e = st.UpdateManagement(uid, o, "", "", "other", "", now); e == nil {
+		t.Fatal("stale prior")
+	}
+	if e = st.UpdateManagement(uid, o, "router", "separate", "-invalid", "", now); e == nil {
+		t.Fatal("unsafe alias")
+	}
+}

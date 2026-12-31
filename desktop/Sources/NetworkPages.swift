@@ -54,6 +54,7 @@ struct OfficePage:View {
                     Line()
                     Item("授权内网"){Tail((s.genericProfile?.profileLan ?? []).isEmpty ? "无" : (s.genericProfile?.profileLan ?? []).joined(separator:", "))}
                 }
+                if s.genericProfile?.profileRole=="administrator"{GenericManagementAliases()}
             } else if !s.readOnly {
             BoxGroup("网络识别",foot:"这里只设置这台 Mac 的识别条件。请确保旁路由已经发布对应的子网。"){
                 Item("本地网关",s.settings.officeMAC,"building.2.fill",.blue){ Tail(s.settings.officeGateway) }

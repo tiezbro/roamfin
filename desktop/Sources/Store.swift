@@ -184,7 +184,7 @@ enum Sheet:Identifiable {
         }
     }
     func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){
-        guard !busy && !preview && !readOnly else{return}
+        guard !busy && !preview && !readOnly && !hasGeneric else{return}
         busy=true
         Task {
             do {
@@ -199,7 +199,7 @@ enum Sheet:Identifiable {
         guard !preview else{return}
         next=Request(title:title,message:message,action:action,destructive:danger,body:work)
     }
-    var readyToManage:Bool {!readOnly && last.isOffice && last.exit.isEmpty && !last.testing}
+    var readyToManage:Bool {!hasGeneric && !readOnly && last.isOffice && last.exit.isEmpty && !last.testing}
     func install(){
         guard readyToManage else{return fail("请连接 Base Network、取消出口并等候验收结束。")}
         confirm("启用图形版管理？","将备份并替换这台 Mac 上的用户代理，保留现有配置并让它生效。登录服务会短暂重启，管理员路由服务和旁路由保持不变。",action:"备份并启用"){
@@ -207,7 +207,7 @@ enum Sheet:Identifiable {
         }
     }
     func save(_ p:Profile){
-        guard !preview && !readOnly else{return}
+        guard !preview && !readOnly && !hasGeneric else{return}
         guard !last.configProblem else{return fail("原有设置无法读取，为保护配置已停止写入。")}
         let prior=settings
         guard p != prior else{sheet=nil;return}
@@ -235,7 +235,7 @@ enum Sheet:Identifiable {
         var draft=settings;draft.mode=m;save(draft)
     }
     func pause(){
-        guard !readOnly else{return}
+        guard !readOnly && !hasGeneric else{return}
         let was=last.paused
         confirm(was ? "恢复网络管理？":"暂停网络管理？",was ? "将按已保存的模式重新检查网络。":"会清理应用管理的国内路由，并释放应用自动选择的出口。Tailscale 私网保留。",action:was ? "恢复":"暂停"){
             self.execute(was ? "已请求恢复":"已请求暂停"){
@@ -247,7 +247,7 @@ enum Sheet:Identifiable {
         }
     }
     func sync(){
-        guard !readOnly else{return}
+        guard !readOnly && !hasGeneric else{return}
         guard last.isOffice else{return fail("只在 Base Network 下从旁路由同步。")}
         let v=last.version
         confirm("同步国内地址库？","使用现有的 SSH 身份读取远端 OpenClash 规则，并在校验通过后更新本机副本。",action:"立即同步"){
@@ -288,7 +288,7 @@ enum Sheet:Identifiable {
         if let data=try? JSONEncoder().encode(entries){UserDefaults.standard.set(data,forKey:"bookmarks");lan=entries;sheet=nil}
     }
     func openPackage(_ name:String){
-        guard !preview && !readOnly else{return}
+        guard !preview && !readOnly && !hasGeneric else{return}
         let u=Local.resource(name+".pkg")
         if !Local.exists(u) || !NSWorkspace.shared.open(u){fail("无法打开安装包，请重新安装完整应用。")}
     }

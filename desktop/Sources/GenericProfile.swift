@@ -18,7 +18,7 @@ struct GenericModeControls: View {
         }
     }
     private func change(_ mode: String, fallback: Bool) {
-        guard let revision = status?.profileRevision, !busy, !s.preview else { return }
+        guard let revision = (s.genericProfile ?? status)?.profileRevision, !busy, !s.preview else { return }
         let actions = ["mode","--mode",mode,"--expected-revision",String(revision),"--fallback="+String(fallback)]
         busy = true
         Task {
@@ -32,7 +32,7 @@ struct GenericModeControls: View {
         }
     }
     var body: some View {
-        if let value = status ?? (s.preview ? s.genericProfile:nil), value.profileStatus == "profile-saved" {
+        if let value = s.genericProfile ?? status, value.profileStatus == "profile-saved" {
             BoxGroup("通用 Base Network 模式", foot:"设置保存至本机通用配置。路由启用仍需要已授权的 v1 后台；旧版站点服务不受这些偏好影响。"){
                 Item(value.profileName ?? "Base Network", value.runtimeState == "not-activated" ? "尚未激活后台" : "需以实际运行状态为准","network"){
                     Button("刷新"){refresh()}.disabled(busy)
@@ -70,7 +70,7 @@ struct GenericRulesSync: View {
     @State private var busy = false
     @State private var message = ""
     var body: some View {
-        if let value=status ?? (s.preview ? s.genericProfile:nil), value.profileStatus == "profile-saved" {
+        if let value=s.genericProfile ?? status, value.profileStatus == "profile-saved" {
             BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
                 Item("规则证书",value.enrollmentStatus=="locally-verified" ? "已核实本机证书（仍需服务端授权）":"尚未完成设备证书授权"){Tail(value.enrollmentStatus=="locally-verified" ? "已核验":"未授权")}
                 Line()
@@ -93,7 +93,7 @@ struct GenericRulesSync: View {
                 }
             }
         }
-        if (status ?? (s.preview ? s.genericProfile:nil))?.profileRole=="administrator"{GatewayAdminControls()}
+        if (s.genericProfile ?? status)?.profileRole=="administrator"{GatewayAdminControls()}
         Color.clear.frame(height:0).onAppear{
             guard !s.preview else{return}
             Task{ status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status }
@@ -257,7 +257,7 @@ struct GenericInstallControls: View {
         }
     }
     var body:some View{
-        if (status ?? (s.preview ? s.genericProfile:nil))?.profileStatus=="profile-saved"{
+        if (s.genericProfile ?? status)?.profileStatus=="profile-saved"{
             BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
