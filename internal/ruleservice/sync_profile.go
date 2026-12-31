@@ -30,7 +30,7 @@ func SyncLocalProfile(ctx context.Context, u identity.User, o identity.Observati
 	if e != nil {
 		return SyncResult{}, errors.New("profile or account not verified")
 	}
-	client, e := LoadClient(st.Dir, p.Base.RuleEndpoint)
+	client, e := EnrolledClient(st.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 	if e != nil {
 		return SyncResult{}, errors.New("rule TLS enrollment incomplete")
 	}

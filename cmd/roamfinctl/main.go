@@ -22,6 +22,7 @@ import (
 	"github.com/tiezbro/roamfin/internal/config"
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/deploy"
+	"github.com/tiezbro/roamfin/internal/gateway"
 	"github.com/tiezbro/roamfin/internal/identity"
 	"github.com/tiezbro/roamfin/internal/ruleservice"
 	rt "github.com/tiezbro/roamfin/internal/runtime"
@@ -144,6 +145,13 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "inspect-gateway":
+		return inspectGateway(args[1:], out, gateway.Probe)
+	case "gateway-inventory":
+		if len(args) != 1 {
+			return errors.New("unexpected inventory arguments")
+		}
+		return gatewayInventory(out, probe, gateway.Probe, now)
 	case "migration-preview":
 		flags := flag.NewFlagSet("migration-preview", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -197,6 +205,8 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			return e
 		}
 		return json.NewEncoder(out).Encode(map[string]string{"baseId": id})
+	case "request-enrollment", "import-enrollment":
+		return enrollmentCommand(args[0], args[1:], out, probe, now)
 	case "sync-rules":
 		if len(args) != 1 {
 			return errors.New("unexpected sync-rules arguments")

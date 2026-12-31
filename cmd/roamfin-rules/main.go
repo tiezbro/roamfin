@@ -71,6 +71,12 @@ func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey) e
 	}
 }
 func run(args []string, out io.Writer, executor func(string, string, string, ed25519.PublicKey) error) error {
+	if len(args) > 0 && (args[0] == "init-tls" || args[0] == "grant" || args[0] == "revoke") {
+		return enrollmentCommand(args[0], args[1:], out, time.Now())
+	}
+	if len(args) > 0 && args[0] == "collect-openclash" {
+		return collectOpenClash(args[1:], out, time.Now(), readOpenClashTable)
+	}
 	if len(args) > 0 && args[0] == "make-team" {
 		return teamCommand(args[1:], out, time.Now())
 	}

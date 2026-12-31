@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
+    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/gateway.go", "cmd/roamfinctl/enrollment.go", "internal/gateway/probe.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go", "internal/config/legacy.go",
     "internal/installplan/plan.go", "internal/installplan/uninstall_darwin.go", "internal/installplan/stage.go", "internal/installplan/package_darwin.go",
@@ -18,8 +18,8 @@ FILES = (
     "internal/runtime/controller.go", "internal/runtime/root_state.go", "internal/runtime/agent_policy.go",
     "internal/ruleservice/service.go", "internal/ruleservice/client.go", "internal/ruleservice/files.go",
     "internal/ruleservice/persist.go", "internal/ruleservice/sync_profile.go",
-    "internal/ruleservice/sign.go",
-    "internal/contract/contract.go", "internal/contract/effective.go", "internal/contract/cache.go",
+    "internal/ruleservice/sign.go", "internal/ruleservice/enrollment.go",
+    "internal/contract/contract.go", "internal/contract/enrollment.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/worker_v1.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "desktop/build.sh", "desktop/package-release.sh",
     "desktop/Icon/build.sh", "desktop/Icon/DrawIcon.swift", "desktop/Icon/Roamfin.png",

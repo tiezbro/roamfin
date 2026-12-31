@@ -1,0 +1,180 @@
+// Package gateway implements bounded, read-only discovery of administrator
+// targets. SSH trust comes from the operator's existing known-hosts policy;
+// credentials and arbitrary remote output are never embedded in a plan.
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var aliasPattern = regexp.MustCompile(`^[A-Za-z0-9_][-A-Za-z0-9_.]{0,252}$`)
+var keyPattern = regexp.MustCompile(`(?m)Server host key: [^ \r\n]+ SHA256:([A-Za-z0-9+/=]+)`)
+
+const probeScript = `set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+case "$(uname -s)" in Linux) platform=linux;; *) platform=unsupported;; esac
+if [ -r /etc/openwrt_release ]; then platform=openwrt; fi
+case "$(uname -m)" in aarch64|arm64) architecture=arm64;; x86_64) architecture=amd64;; *) architecture=unsupported;; esac
+has(){ if command -v "$1" >/dev/null 2>&1; then printf yes; else printf no; fi; }
+running(){ if command -v pidof >/dev/null 2>&1 && pidof "$1" >/dev/null 2>&1; then printf yes; else printf no; fi; }
+printf 'platform=%s\narchitecture=%s\n' "$platform" "$architecture"
+if [ "$(id -u)" = 0 ]; then printf 'root=yes\n'; else printf 'root=no\n'; fi
+printf 'tailscale=%s\ntailscaled=%s\nnft=%s\n' "$(has tailscale)" "$(running tailscaled)" "$(has nft)"
+if [ -f /etc/init.d/openclash ]; then printf 'openclash=yes\n'; else printf 'openclash=no\n'; fi
+if [ "$(running clash)" = yes ] || [ "$(running mihomo)" = yes ]; then printf 'engine-running=yes\n'; else printf 'engine-running=no\n'; fi
+if command -v nft >/dev/null 2>&1 && nft -j list table inet fw4 >/dev/null 2>&1; then printf 'fw4=yes\n'; else printf 'fw4=no\n'; fi
+if [ -x /sbin/procd ]; then printf 'service-manager=procd\n'; elif command -v systemctl >/dev/null 2>&1; then printf 'service-manager=systemd\n'; else printf 'service-manager=unknown\n'; fi
+if [ -r /proc/sys/net/ipv4/ip_forward ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]; then printf 'forwarding=yes\n'; else printf 'forwarding=no\n'; fi
+if [ -x /usr/local/bin/roamfin-rules ]; then printf 'publisher=yes\n'; else printf 'publisher=no\n'; fi
+if command -v ip >/dev/null 2>&1; then
+  gateway=$(ip -4 route show default | awk '$1=="default" && $2=="via" {print $3; count++} END {if(count!=1) exit 1}' || true)
+  printf 'default-gateway=%s\n' "$gateway"
+else printf 'default-gateway=\n'; fi
+space=$(df -Pk / 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ {print $4}')
+printf 'free-kib=%s\n' "$space"
+`
+
+type Report struct {
+	Fingerprint        string `json:"fingerprint"`
+	Platform           string `json:"platform"`
+	Architecture       string `json:"architecture"`
+	Root               bool   `json:"root"`
+	TailscaleInstalled bool   `json:"tailscaleInstalled"`
+	TailscaledRunning  bool   `json:"tailscaledRunning"`
+	NFT                bool   `json:"nft"`
+	OpenClashInstalled bool   `json:"openClashInstalled"`
+	EngineRunning      bool   `json:"engineRunning"`
+	FW4Observed        bool   `json:"fw4Observed"`
+	ServiceManager     string `json:"serviceManager"`
+	Forwarding         bool   `json:"forwarding"`
+	PublisherPresent   bool   `json:"publisherPresent"`
+	DefaultGateway     string `json:"defaultGateway,omitempty"`
+	FreeKiB            uint64 `json:"freeKiB"`
+}
+
+func HostFingerprint(debug []byte) (string, error) {
+	matches := keyPattern.FindAllSubmatch(debug, -1)
+	var result string
+	for _, m := range matches {
+		encoded := strings.TrimRight(string(m[1]), "=")
+		raw, e := base64.RawStdEncoding.DecodeString(encoded)
+		if e != nil || len(raw) != 32 {
+			return "", errors.New("invalid SSH host key evidence")
+		}
+		d := hex.EncodeToString(raw)
+		if result != "" && result != d {
+			return "", errors.New("ambiguous SSH host key evidence")
+		}
+		result = d
+	}
+	if result == "" {
+		return "", errors.New("SSH host key not observed")
+	}
+	return result, nil
+}
+func ParseReport(raw, debug []byte) (Report, error) {
+	var out Report
+	fp, e := HostFingerprint(debug)
+	if e != nil {
+		return out, e
+	}
+	out.Fingerprint = fp
+	if len(raw) == 0 || len(raw) > 16384 {
+		return Report{}, errors.New("invalid gateway observation")
+	}
+	values := map[string]string{}
+	allowed := map[string]bool{"platform": true, "architecture": true, "root": true, "tailscale": true, "tailscaled": true, "nft": true, "openclash": true, "engine-running": true, "fw4": true, "service-manager": true, "forwarding": true, "publisher": true, "default-gateway": true, "free-kib": true}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || !allowed[key] || strings.ContainsAny(value, "\r\n\x00") {
+			return Report{}, errors.New("unexpected SSH output")
+		}
+		if _, exists := values[key]; exists {
+			return Report{}, errors.New("duplicate gateway observation")
+		}
+		values[key] = value
+	}
+	if len(values) != len(allowed) {
+		return Report{}, errors.New("incomplete gateway observation")
+	}
+	out.Platform = values["platform"]
+	out.Architecture = values["architecture"]
+	out.ServiceManager = values["service-manager"]
+	if out.Platform != "openwrt" && out.Platform != "linux" && out.Platform != "unsupported" {
+		return Report{}, errors.New("unknown gateway platform")
+	}
+	if out.Architecture != "amd64" && out.Architecture != "arm64" && out.Architecture != "unsupported" {
+		return Report{}, errors.New("unknown gateway architecture")
+	}
+	if out.ServiceManager != "procd" && out.ServiceManager != "systemd" && out.ServiceManager != "unknown" {
+		return Report{}, errors.New("unknown service manager")
+	}
+	for key, dst := range map[string]*bool{"root": &out.Root, "tailscale": &out.TailscaleInstalled, "tailscaled": &out.TailscaledRunning, "nft": &out.NFT, "openclash": &out.OpenClashInstalled, "engine-running": &out.EngineRunning, "fw4": &out.FW4Observed, "forwarding": &out.Forwarding, "publisher": &out.PublisherPresent} {
+		v := values[key]
+		if v != "yes" && v != "no" {
+			return Report{}, errors.New("invalid capability result")
+		}
+		*dst = v == "yes"
+	}
+	if v := values["default-gateway"]; v != "" {
+		addr, e := netip.ParseAddr(v)
+		if e != nil || !addr.Is4() || !addr.IsGlobalUnicast() {
+			return Report{}, errors.New("invalid gateway observation")
+		}
+		out.DefaultGateway = addr.String()
+	}
+	if v := values["free-kib"]; v != "" {
+		out.FreeKiB, e = strconv.ParseUint(v, 10, 64)
+		if e != nil {
+			return Report{}, errors.New("invalid free space observation")
+		}
+	}
+	return out, nil
+}
+func Arguments(alias string) ([]string, error) {
+	if !aliasPattern.MatchString(alias) {
+		return nil, errors.New("invalid local SSH alias")
+	}
+	return []string{"-T", "-v", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oControlMaster=no", "-oControlPath=none", "-oConnectTimeout=5", "-oConnectionAttempts=1", "--", alias, "sh -s"}, nil
+}
+
+type limited struct{ bytes.Buffer }
+
+func (b *limited) Write(p []byte) (int, error) {
+	if len(p) > 65536-b.Len() {
+		return 0, fmt.Errorf("gateway observation too large")
+	}
+	return b.Buffer.Write(p)
+}
+func Probe(ctx context.Context, alias string) (Report, error) {
+	args, e := Arguments(alias)
+	if e != nil {
+		return Report{}, e
+	}
+	c, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(c, "/usr/bin/ssh", args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=" + os.Getenv("HOME"), "SSH_AUTH_SOCK=" + os.Getenv("SSH_AUTH_SOCK")}
+	cmd.Stdin = strings.NewReader(probeScript)
+	var out, debug limited
+	cmd.Stdout = &out
+	cmd.Stderr = &debug
+	cmd.WaitDelay = time.Second
+	if e = cmd.Run(); e != nil {
+		return Report{}, errors.New("SSH connection or read-only gateway probe failed")
+	}
+	return ParseReport(out.Bytes(), debug.Bytes())
+}
