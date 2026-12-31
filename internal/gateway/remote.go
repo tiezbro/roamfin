@@ -254,3 +254,26 @@ func RemoteStatus(ctx context.Context, p RemoteProposal, approved string, run Re
 	}
 	return nil, errors.New("unknown gateway transaction status")
 }
+
+// RemoteAdmin uses only the committed plan digest and constrained wire
+// actions. The caller must verify the signed response with the already
+// pinned publisher before exporting it.
+func RemoteAdmin(ctx context.Context, p RemoteProposal, approved string, r gs.AdminRequest, now time.Time, run RemoteCommand) ([]byte, error) {
+	d, e := p.Digest()
+	if e != nil || d != approved || run == nil {
+		return nil, errors.New("exact saved remote proposal required")
+	}
+	raw, e := json.Marshal(r)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = gs.DecodeAdmin(raw, p.Plan.Config, now); e != nil {
+		return nil, e
+	}
+	planDigest, e := p.Plan.Digest()
+	if e != nil {
+		return nil, e
+	}
+	binary := gs.Binary
+	return run(ctx, "set -eu; [ \"$(id -u)\" = 0 ]; "+shaGuard(binary, p.Plan.Artifact)+binary+" gateway-admin --digest "+planDigest, raw, 35*time.Second)
+}

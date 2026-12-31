@@ -7,7 +7,7 @@ if [[ -z "$out" || "$out" != /* || -e "$out" ]]; then
 fi
 mkdir -m 700 "$out"
 for arch in amd64 arm64; do
-    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w -buildid=' -o "$out/roamfin-rules-linux-$arch" ./cmd/roamfin-rules
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$out/roamfin-rules-linux-$arch" ./cmd/roamfin-rules
 done
 python3 - "$out" <<'PY2'
 import hashlib,json,sys

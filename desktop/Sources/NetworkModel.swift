@@ -149,7 +149,9 @@ enum Local {
 
     static func call(_ file:String, _ args:[String], stdin:Data?=nil, timeout:Double=5) throws -> (Int32,String) {
         let p=Process(), output=Pipe(), inp=Pipe()
-        p.environment=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LC_ALL":"C","HOME":NSHomeDirectory(),"TAILSCALE_BE_CLI":"1"]
+        var environment=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LC_ALL":"C","HOME":NSHomeDirectory(),"TAILSCALE_BE_CLI":"1"]
+        if file==resource("roamfinctl").path, let action=args.first, action.hasPrefix("gateway-") || action=="inspect-gateway", let sock=ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] {environment["SSH_AUTH_SOCK"]=sock}
+        p.environment=environment
         p.executableURL=URL(fileURLWithPath:file);p.arguments=args
         p.standardOutput=output
         p.standardError = file==agent ? output : FileHandle.nullDevice

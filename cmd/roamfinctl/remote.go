@@ -61,6 +61,9 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 	artifact := f.String("artifact", "", "Linux rule binary")
 	sha := f.String("artifact-sha256", "", "trusted artifact SHA-256")
 	config := f.String("config", "", "canonical gateway config")
+	base := f.String("base", "", "Base Network ID")
+	endpoint := f.String("endpoint", "", "rule endpoint")
+	source := f.String("source", "", "source for inline configuration")
 	proposal := f.String("proposal", "", "local private proposal path")
 	digest := f.String("digest", "", "confirmed proposal SHA-256")
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *proposal == "" {
@@ -69,19 +72,35 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 	ctx := context.Background()
 	switch command {
 	case "gateway-prepare":
-		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || *config == "" || *digest != "" {
+		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || *digest != "" {
 			return errors.New("gateway-prepare requires host pin, artifact hash, config and new proposal path")
 		}
 		if _, e := os.Lstat(*proposal); !os.IsNotExist(e) {
 			return errors.New("proposal already exists")
 		}
-		raw, e := safeRead(*config)
-		if e != nil {
-			return e
-		}
-		c, e := gs.Decode(raw)
-		if e != nil {
-			return e
+		var c gs.Config
+		var raw []byte
+		var e error
+		if *config != "" {
+			if *base != "" || *endpoint != "" || *source != "" {
+				return errors.New("choose either canonical file or inline OpenClash config")
+			}
+			raw, e = safeRead(*config)
+			if e != nil {
+				return e
+			}
+			c, e = gs.Decode(raw)
+			if e != nil {
+				return e
+			}
+		} else {
+			if *source != "openclash" {
+				return errors.New("inline config supports OpenClash only")
+			}
+			c = gs.Config{Schema: 1, Base: *base, Endpoint: *endpoint, Source: *source, TTLSeconds: 3600, IntervalSeconds: 60}
+			if e = c.Validate(); e != nil {
+				return e
+			}
 		}
 		image, e := localArtifact(*artifact)
 		if e != nil {
@@ -110,7 +129,7 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"status": "proposal-only", "digest": d, "taskId": p.Plan.Task, "expires": p.Plan.Expires})
 	case "gateway-apply", "gateway-status":
-		if *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *digest == "" {
+		if *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *base != "" || *endpoint != "" || *source != "" || *digest == "" {
 			return errors.New("gateway-apply requires saved proposal and confirmed digest")
 		}
 		raw, e := safeRead(*proposal)

@@ -44,10 +44,14 @@ func (b *outputLimit) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 func trustedCommand(ctx context.Context, path string, args []string, cred *syscall.Credential, timeout time.Duration) ([]byte, error) {
+	return trustedInput(ctx, path, args, cred, timeout, nil)
+}
+func trustedInput(ctx context.Context, path string, args []string, cred *syscall.Credential, timeout time.Duration, input []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	cmd.Stdin = bytes.NewReader(input)
 	if cred != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	}
@@ -593,6 +597,51 @@ func transactionStatus(digest string) (map[string]any, error) {
 func gatewayInstallCommand(ctx context.Context, command string, args []string, out io.Writer) error {
 	if os.Geteuid() != 0 || os.Getuid() != 0 {
 		return errors.New("gateway transaction requires explicit root authorization")
+	}
+	if command == "gateway-admin" {
+		f := flag.NewFlagSet(command, flag.ContinueOnError)
+		f.SetOutput(io.Discard)
+		d := f.String("digest", "", "exact committed plan digest")
+		if e := f.Parse(args); e != nil || f.NArg() != 0 || *d == "" {
+			return errors.New("gateway-admin requires committed plan digest")
+		}
+		status, e := transactionStatus(*d)
+		if e != nil || status["status"] != "committed" {
+			return errors.New("gateway install not committed")
+		}
+		raw, e := readBounded(txnDir+"/plan.json", 32768)
+		if e != nil {
+			return e
+		}
+		p, e := gs.DecodePlan(raw)
+		if e != nil {
+			return e
+		}
+		cfg, e := readServiceConfig()
+		if e != nil || cfg != p.Config {
+			return errors.New("installed gateway configuration changed")
+		}
+		image, e := readBounded(gs.Binary, 32<<20)
+		if e != nil || hashBytes(image) != p.Artifact {
+			return errors.New("installed gateway artifact changed")
+		}
+		request, e := io.ReadAll(io.LimitReader(os.Stdin, 128*1024+1))
+		if e != nil {
+			return e
+		}
+		if _, e = gs.DecodeAdmin(request, cfg, time.Now()); e != nil {
+			return e
+		}
+		cred, e := dedicatedAccount()
+		if e != nil {
+			return e
+		}
+		result, e := trustedInput(ctx, gs.Binary, []string{"gateway-admin-wire"}, cred, 20*time.Second, request)
+		if e != nil {
+			return e
+		}
+		_, e = out.Write(result)
+		return e
 	}
 	if command == "gateway-account" {
 		if len(args) != 1 || args[0] != "--create-roamfin" {

@@ -145,6 +145,8 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 			}
 		}
 		return json.NewEncoder(out).Encode(v)
+	case "gateway-share", "gateway-grant", "gateway-revoke":
+		return remoteAdminCommand(args[0], args[1:], out, probe, now)
 	case "gateway-prepare", "gateway-apply", "gateway-status":
 		return remoteCommand(args[0], args[1:], out, now)
 	case "inspect-gateway":

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
     "go.mod", "route/Makefile", "route/msroute.c",
-    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/gateway.go", "cmd/roamfinctl/remote.go", "cmd/roamfinctl/enrollment.go", "internal/gateway/probe.go", "internal/gateway/remote.go", "internal/gatewayservice/config.go", "internal/gatewayservice/transaction.go", "internal/rulesource/source.go", "internal/rulesource/openclash.go", "internal/rulesource/https.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
+    "cmd/roamfinctl/main.go", "cmd/roamfinctl/profile.go", "cmd/roamfinctl/install.go", "cmd/roamfinctl/gateway.go", "cmd/roamfinctl/remote.go", "cmd/roamfinctl/gateway_admin.go", "cmd/roamfinctl/enrollment.go", "internal/gateway/probe.go", "internal/gateway/remote.go", "internal/gatewayservice/config.go", "internal/gatewayservice/admin.go", "internal/gatewayservice/transaction.go", "internal/rulesource/source.go", "internal/rulesource/openclash.go", "internal/rulesource/https.go", "cmd/roamfinctl/activate_darwin.go", "cmd/roamfinctl/physical_darwin.go", "internal/identity/identity.go", "internal/identity/local.go", "internal/identity/physical_darwin.go",
     "internal/deploy/plan.go", "internal/deploy/engine.go", "internal/deploy/store.go",
     "internal/config/config.go", "internal/config/store.go", "internal/config/worker.go", "internal/config/legacy.go",
     "internal/installplan/plan.go", "internal/installplan/uninstall_darwin.go", "internal/installplan/stage.go", "internal/installplan/package_darwin.go",
@@ -21,6 +21,7 @@ FILES = (
     "internal/ruleservice/sign.go", "internal/ruleservice/enrollment.go",
     "internal/contract/contract.go", "internal/contract/enrollment.go", "internal/contract/effective.go", "internal/contract/cache.go",
     "mac/main.go", "mac/worker.go", "mac/worker_v1.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
+    "scripts/build-gateway.sh", "cmd/roamfin-rules/main.go", "cmd/roamfin-rules/admin_wire.go", "cmd/roamfin-rules/collect.go", "cmd/roamfin-rules/enrollment.go", "cmd/roamfin-rules/service.go", "cmd/roamfin-rules/watch.go", "cmd/roamfin-rules/team.go", "cmd/roamfin-rules/snapshot.go", "cmd/roamfin-rules/install_linux.go", "cmd/roamfin-rules/install_darwin.go", "internal/ruleservice/health.go",
     "desktop/build.sh", "desktop/package-release.sh",
     "desktop/Icon/build.sh", "desktop/Icon/DrawIcon.swift", "desktop/Icon/Roamfin.png",
     "desktop/Resources/Info.plist", "desktop/Resources/Guide.html",
@@ -39,7 +40,7 @@ FILES = (
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
     "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",
-    "desktop/Sources/FinScene.swift", "desktop/Sources/GenericProfile.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
+    "desktop/Sources/FinScene.swift", "desktop/Sources/GenericProfile.swift", "desktop/Sources/GatewayDeployment.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
 )
 # Match the address exclusions in desktop/Agent/feed.go and route/msroute.c.
 EXCLUDED = tuple(map(IPv4Network, (

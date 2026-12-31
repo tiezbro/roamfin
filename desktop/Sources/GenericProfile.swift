@@ -72,6 +72,8 @@ struct GenericRulesSync: View {
     var body: some View {
         if status?.profileStatus == "profile-saved" {
             BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
+                RuleEnrollmentControls()
+                Line()
                 Item("更新签名快照",message,"arrow.triangle.2.circlepath"){
                     Button("同步规则"){
                         busy=true
@@ -87,6 +89,7 @@ struct GenericRulesSync: View {
                 }
             }
         }
+        if status?.profileRole=="administrator"{GatewayAdminControls()}
         Color.clear.frame(height:0).onAppear{
             guard !s.preview else{return}
             Task{ status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status }
@@ -166,6 +169,7 @@ struct AdminProfileSetup: View {
                 }.buttonStyle(.borderedProminent).disabled(!ready || busy || s.preview)
             }.padding(15)
         }.disabled(busy || s.preview)
+        GatewayDeployment(baseID:$baseID,endpoint:$endpoint,publisher:$publisher)
     }
 }
 

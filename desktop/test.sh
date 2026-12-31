@@ -45,4 +45,18 @@ cmp "$dist/SurfDark.png" Resources/SurfDark.png
 cmp "$dist/agent.plist" ../mac/agent.plist
 cmp "$dist/cn4-seed.txt" ../data/cn4.txt
 test "$(shasum -a 256 ../roamfin|awk '{print $1}')" = "$(cat "$dist/legacy.sha256")"
+python3 - "$dist/gateway" <<'PY2'
+import hashlib,json,sys
+from pathlib import Path
+p=Path(sys.argv[1]);manifest=json.loads((p/"manifest.json").read_text())
+assert manifest["schema"]==1
+assert {x["architecture"] for x in manifest["artifacts"]}=={"amd64","arm64"}
+for item in manifest["artifacts"]:
+    arch=item["architecture"]
+    assert item["file"]=="roamfin-rules-linux-"+arch
+    data=(p/item["file"]).read_bytes()
+    assert len(data)==item["bytes"] and hashlib.sha256(data).hexdigest()==item["sha256"]
+    assert data[:6]==b"\x7fELF\x02\x01" and int.from_bytes(data[18:20],"little")=={"amd64":62,"arm64":183}[arch]
+print("PASS Linux gateway artifact SHA-256 and architecture")
+PY2
 echo 'PASS  release bundle'

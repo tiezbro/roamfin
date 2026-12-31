@@ -2,8 +2,10 @@ package gatewayservice
 
 import (
 	"encoding/json"
+	"github.com/tiezbro/roamfin/internal/contract"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture() Config {
@@ -61,5 +63,37 @@ func TestConfigAndServicePrivilegeSeparation(t *testing.T) {
 				t.Fatal("network mutation")
 			}
 		}
+	}
+}
+
+func TestAdminTeamScope(t *testing.T) {
+	c := fixture()
+	now := time.Now()
+	team := contract.TeamProfile{Schema: 1, BaseID: c.Base, Name: "Example", Role: contract.SharedExit, ExitID: "nExample", ExitIPv4: "100.101.102.1", RuleEndpoint: c.Endpoint, LAN: []string{}}
+	req := AdminRequest{Action: "team", Base: c.Base, TTLSeconds: 3600, Team: &team}
+	raw, _ := json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e != nil {
+		t.Fatal(e)
+	}
+	team.LAN = []string{"192.168.1.0/24"}
+	raw, _ = json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e == nil {
+		t.Fatal("shared exit granted LAN")
+	}
+	team.LAN = []string{}
+	team.Role = contract.Administrator
+	raw, _ = json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e == nil {
+		t.Fatal("team administrator")
+	}
+	req = AdminRequest{Action: "revoke", Base: c.Base, DeviceKey: strings.Repeat("a", 64)}
+	raw, _ = json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e != nil {
+		t.Fatal(e)
+	}
+	req.DeviceKey = "broken"
+	raw, _ = json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e == nil {
+		t.Fatal("invalid device")
 	}
 }

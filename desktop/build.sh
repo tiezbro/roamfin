@@ -38,6 +38,7 @@ go build -trimpath -buildvcs=false -ldflags="-s -w -X main.agentBuild=$agent_bui
 codesign --force --sign - --identifier io.github.tiezbro.roamfin.agent.v2 "$res/agent-v2"
 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$res/roamfinctl" ../cmd/roamfinctl
 codesign --force --sign - --identifier io.github.tiezbro.roamfin.ctl "$res/roamfinctl"
+../scripts/build-gateway.sh "$res/gateway"
 mkdir -p "$res/generic-v1"
 cp ../roamfin "$res/generic-v1/worker"
 cp ../route/msroute "$res/generic-v1/msroute"
