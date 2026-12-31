@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.."
 version=$(cat VERSION)
 python3 -B scripts/check_public.py
 python3 -B scripts/test_site_build.py
-go test -race -count=1 ./mac
-go vet ./mac
+go test -race -count=1 ./mac ./internal/...
+go vet ./mac ./internal/...
 make -C route test
 ./desktop/build.sh
 ./desktop/test.sh
