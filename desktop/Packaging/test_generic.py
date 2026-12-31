@@ -24,7 +24,7 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\ncase "$1" in\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
+            "worker":'#!/bin/sh\ncase "$1" in\n claim-install-owner-v1) tmp=$(mktemp "$TESTDIR/private/var/db/.owner.XXXXXXXX"); cat > "$tmp"; if ln "$tmp" "$TESTDIR/private/var/db/roamfin-install-v1.owner"; then rm "$tmp"; else rm "$tmp";exit 1;fi;;\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
             "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1,"policyEpoch":1}',
             "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install","helper-build":"fixture-build"
         }.items():
@@ -90,6 +90,7 @@ launchctl(){
         self.assertTrue((self.status/"worker-status-v1.json").exists())
         self.assertTrue((self.db/"attestation-v1.json").exists())
         self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.lock").exists())
+        self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
         owner=dict(line.split("=",1) for line in (self.fs/"owner-observed").read_text().splitlines())
         self.assertTrue(owner["pid"].isdigit() and owner["start"] and owner["command"] and owner["boot"])
         self.assertEqual(owner["operation"],"clean-install")
@@ -102,6 +103,20 @@ launchctl(){
         self.assertFalse((self.fs/"private/var/run/roamfin").exists())
         self.run_fixture(True,"uninstall")
         self.assert_clean()
+    def test_stable_owner_without_directory_blocks_new_install(self):
+        marker=self.fs/"private/var/db/roamfin-install-v1.owner"
+        marker.write_text("already claimed")
+        self.run_fixture(False)
+        self.assertFalse(self.base.exists())
+        self.assertFalse(self.db.exists())
+        self.assertEqual(marker.read_text(),"already claimed")
+    def test_maintenance_refuses_stable_owner(self):
+        self.run_fixture(True)
+        marker=self.fs/"private/var/db/roamfin-install-v1.owner"
+        marker.write_text("pending recovery")
+        self.run_fixture(False,"uninstall")
+        self.assertTrue((self.base/"roamfin").exists() and (self.fs/"job").exists())
+        self.assertEqual(marker.read_text(),"pending recovery")
     def test_refuse_ambiguous_or_old_lock(self):
         (self.fs/"private/var/run/roamfin-install-v1.lock").mkdir()
         self.run_fixture(False)

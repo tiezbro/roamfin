@@ -30,6 +30,7 @@ source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 if present "$status" && present "$run_status"; then die 'ambiguous worker status'; fi
 if ! present "$status"; then trusted_dir /private/var/run; status="$run_status"; fi
 if present /private/var/run/roamfin-install-v1.lock; then die 'prior transaction recovery pending'; fi
+if present /private/var/db/roamfin-install-v1.owner; then die 'recorded transaction owner requires recovery'; fi
 for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
 for item in login-uid backup-id upgrade-postinstall; do verify "$source_dir/$item" "$item" "$source_dir/checksums"; done
 uid=$(cat "$source_dir/login-uid")
@@ -63,6 +64,7 @@ install -o root -g wheel -m 0700 "$old/tools/msroute" "$stage/msroute"
 install -o root -g wheel -m 0700 "$old/tools/agent-v2" "$stage/agent-v2"
 install -o root -g wheel -m 0600 "$old/worker.plist" "$stage/worker.plist"
 install -o root -g wheel -m 0700 "$source_dir/upgrade-postinstall" "$stage/postinstall"
+install -o root -g wheel -m 0700 "$base/roamfin" "$stage/owner-helper"
 "$stage/worker" protocol-v1 > "$stage/protocol.json"
 [ "$(plutil -extract protocol raw -o - "$stage/protocol.json")" = 1 ] || die 'archive protocol mismatch'
 plutil -extract build raw -o - "$stage/protocol.json" | tr -d '\n' > "$stage/helper-build"
@@ -74,5 +76,5 @@ printf '%s' "$fingerprint" > "$stage/binding-fingerprint"
 printf '%s' upgrade-generic > "$stage/operation"
 printf '%s' "$old_fingerprint" > "$stage/old-fingerprint"
 printf '%s' "$old_epoch" > "$stage/old-epoch"
-(cd "$stage" && shasum -a 256 worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build upgrade-baseline old-fingerprint old-epoch > checksums)
+(cd "$stage" && shasum -a 256 worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build upgrade-baseline old-fingerprint old-epoch owner-helper > checksums)
 "$stage/postinstall" "$@"

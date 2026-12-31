@@ -24,3 +24,16 @@ previous status path, and a failed upgrade restores that same path. A rollback
 to an older worker requiring the temporary layout is refused when its parent is
 not trusted; the current installation is left intact. This does not change any
 owner, permissions or unrelated system directories.
+
+An installation owner receipt is published atomically in the trusted database
+parent *before* the transaction lock directory can be created. It contains
+the root transaction process identity and exact authorized build and binding.
+The receipt is fully written and fsynced before its exclusive link becomes
+visible. If a process fails in the short interval before creating the directory
+lock, the receipt survives and a new installation or maintenance operation
+refuses to proceed. Normal cleanup verifies the identical receipt and removes
+only its own markers. A crash or uncertain recovery deliberately retains the
+marker for reviewed recovery; never remove a retained transaction marker based on
+age alone. The archived-worker rollback path may use a separately hash-pinned
+current helper to claim the marker when an older archived worker predates this
+capability.

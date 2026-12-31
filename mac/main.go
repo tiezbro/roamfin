@@ -451,6 +451,12 @@ func main() {
 		return
 	}
 	if os.Getuid() == 0 {
+		if os.Args[1] == "claim-install-owner-v1" {
+			if err := claimInstallOwner(os.Stdin); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		if os.Args[1] == "worker-v1" {
 			if err := workerV1(); err != nil {
 				log.Fatal(err)

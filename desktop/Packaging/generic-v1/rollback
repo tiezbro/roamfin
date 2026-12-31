@@ -24,6 +24,7 @@ source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 if present "$status" && present "$run_status"; then die 'ambiguous worker status'; fi
 if ! present "$status"; then trusted_dir /private/var/run; status="$run_status"; fi
 if present /private/var/run/roamfin-install-v1.lock; then die 'prior transaction recovery pending'; fi
+if present /private/var/db/roamfin-install-v1.owner; then die 'recorded transaction owner requires recovery'; fi
 for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db "$backup_root" "$base" "$db" "$status" "$source_dir"; do trusted_dir "$dir"; done
 trusted_file "$source_dir/checksums"
 verify(){
@@ -63,6 +64,7 @@ trusted_file "$db/attestation-v1.json"
 [ "$(plutil -extract protocol raw -o - "$db/attestation-v1.json")" = 1 ] || die 'unknown installed protocol'
 if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'deactivate user agent first'; fi
 mkdir -m 0700 "$lock" || die 'another installation or recovery exists'
+if present /private/var/db/roamfin-install-v1.owner;then rmdir "$lock";die 'another transaction owner appeared';fi
 legacy_lock=no
 if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
     if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi

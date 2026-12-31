@@ -40,7 +40,7 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	// The bundled package is clean-install only. Existing installations
 	// require a separate migration plan; do not generate a deceptive upgrade.
 	if operation == "clean-install" {
-		for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist", "/private/var/db/roamfin-status", "/private/var/run/roamfin", "/private/var/db/roamfin-install-v1.lock", "/private/var/run/roamfin-install-v1.lock"} {
+		for _, p := range []string{"/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes", "/private/var/db/roamfin", "/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist", "/private/var/db/roamfin-status", "/private/var/run/roamfin", "/private/var/db/roamfin-install-v1.lock", "/private/var/db/roamfin-install-v1.owner", "/private/var/run/roamfin-install-v1.lock"} {
 			if _, e := os.Lstat(p); !os.IsNotExist(e) {
 				return errors.New("existing installation requires separate migration")
 			}

@@ -20,6 +20,7 @@ plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 job=system/io.github.tiezbro.roamfin.routes
 lock=/private/var/db/roamfin-install-v1.lock
 old_lock=/private/var/run/roamfin-install-v1.lock
+owner_file=/private/var/db/roamfin-install-v1.owner
 source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
 [ "$(id -u)" = 0 ] && [ "${3:-}" = / ] || die 'install only on the current startup volume'
 for dir in /Library /Library/PrivilegedHelperTools /Library/LaunchDaemons /private /private/var /private/var/db; do trusted_dir "$dir"; done
@@ -37,6 +38,14 @@ verify(){
 for name in worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build; do verify "$name"; done
 operation=$(cat "$source_dir/operation")
 case "$operation" in clean-install) ;; migrate-site) verify migration-baseline ;; upgrade-generic) verify upgrade-baseline; verify old-fingerprint; verify old-epoch ;; *) die "unsupported installation operation";; esac
+owner_helper="$source_dir/worker"
+# Rollback can target an older exact worker without the atomic-owner command.
+# Its current verified helper is separately pinned by the rollback stage.
+if present "$source_dir/owner-helper"; then
+    [ "$operation" = upgrade-generic ] || die 'owner helper only valid in explicit upgrade stage'
+    verify owner-helper
+    owner_helper="$source_dir/owner-helper"
+fi
 # Read only the exact verified candidate executable. Old archive workers lack
 # statusLayout and can only be restored on a trusted old run directory.
 protocol_json=$("$source_dir/worker" protocol-v1) || die 'candidate protocol unavailable'
@@ -51,29 +60,30 @@ uid=$(cat "$source_dir/login-uid")
 [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
 fingerprint=$(cat "$source_dir/binding-fingerprint")
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid binding fingerprint'
-mkdir -m 0700 "$lock" || die 'another installation or unresolved recovery exists'
-legacy_lock=no
-if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
-    if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi
-    legacy_lock=yes
-fi
-# Record the exact postinstall owner before any service or file mutation.
-# An independent recovery guard can distinguish this process from a reused
-# PID or a different transaction. Never remove a retained lock blindly.
+# Publish the complete owner receipt atomically BEFORE acquiring the
+# directory lock. A crash before writing lock/owner is now recoverable.
 owner_start=$(ps -p $$ -o lstart= | sed -e 's/^[[:space:]]*//')
 owner_cmd=$(ps -p $$ -o command=)
 owner_boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || true)
 owner_build=$(cat "$source_dir/helper-build")
-if [ -z "$owner_start" ] || [ -z "$owner_cmd" ] || [ -z "$owner_boot" ] || ! [[ "$owner_build" =~ ^[A-Za-z0-9._+-]{1,128}$ ]]; then
-    if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || true; fi
-    rmdir "$lock" || true; die 'could not identify transaction owner'
+if [ -z "$owner_start" ] || [ -z "$owner_cmd" ] || [ -z "$owner_boot" ] || ! [[ "$owner_build" =~ ^[A-Za-z0-9._+-]{1,128}$ ]]; then die 'could not identify transaction owner';fi
+owner_receipt=$(printf 'pid=%s\nstart=%s\ncommand=%s\nboot=%s\nbinding=%s\nbuild=%s\noperation=%s' "$$" "$owner_start" "$owner_cmd" "$owner_boot" "$fingerprint" "$owner_build" "$operation")
+printf '%s\n' "$owner_receipt" | "$owner_helper" claim-install-owner-v1 || die 'transaction owner already recorded or unavailable'
+match_owner(){ trusted_file "$owner_file"; [ "$(cat "$owner_file")" = "$owner_receipt" ] || die 'transaction owner changed'; }
+release_owner(){ match_owner; rm -f -- "$owner_file"; }
+if ! mkdir -m 0700 "$lock"; then release_owner; die 'another installation or unresolved recovery exists'; fi
+legacy_lock=no
+if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
+    if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock";release_owner;die 'prior transaction already active'; fi
+    legacy_lock=yes
 fi
-if ! printf 'pid=%s\nstart=%s\ncommand=%s\nboot=%s\nbinding=%s\nbuild=%s\noperation=%s\n' "$$" "$owner_start" "$owner_cmd" "$owner_boot" "$fingerprint" "$owner_build" "$operation" > "$lock/owner"; then
+match_owner
+if ! printf '%s\n' "$owner_receipt" > "$lock/owner";then
     rm -f -- "$lock/owner"
-    if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || true; fi
-    rmdir "$lock" || true; die 'could not record transaction owner'
+    if [ "$legacy_lock" = yes ];then rmdir "$old_lock" || true;fi
+    rmdir "$lock" || true;release_owner;die 'could not record lock owner copy'
 fi
-release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rm -f -- "$lock/owner" && rmdir "$lock"; }
+release_locks(){ match_owner; [ "$(cat "$lock/owner")" = "$owner_receipt" ] || die 'lock owner changed'; if [ "$legacy_lock" = yes ];then rmdir "$old_lock" || return 1;fi;rm -f -- "$lock/owner" && rmdir "$lock" && release_owner; }
 
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
 legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no
