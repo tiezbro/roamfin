@@ -15,3 +15,7 @@ func activateAgent(_ io.Writer, _ identityProbe, _ time.Time) error {
 func deactivateAgent(_ io.Writer, _ identityProbe, _ time.Time, _ bool) error {
 	return errors.New("agent deactivation requires macOS")
 }
+
+func detachOwnership(_ io.Writer, _ identityProbe) error {
+	return errors.New("exit ownership archival requires macOS")
+}
