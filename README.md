@@ -2,7 +2,7 @@
 <h1 align="center">Roamfin</h1>
 <p align="center"><strong>See which path your Mac is taking.</strong><br>Native macOS controls for Tailscale exit nodes and office-based IPv4 split routing.</p>
 <p align="center">
-<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">Download v0.1.1</a> ·
+<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">Stable v0.1.1</a> ·
 <a href="README.zh-CN.md">简体中文</a> ·
 <a href="docs/screenshots.md">v0.1.1 gallery</a> ·
 <a href="docs/site-build.md">Legacy private build</a> ·
@@ -20,9 +20,9 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
-## v0.2.0 development candidate (not released)
+## v0.2.0 preview for controlled testing
 
-The current development branch adds the general-purpose Base Network workflow, without embedding a site profile. The latest published download above remains v0.1.1. The candidate includes:
+The [v0.2.0 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.0) adds the general-purpose Base Network workflow, without embedding a site profile. v0.1.1 remains the stable download above. The preview includes:
 
 - Eleven native pages, a live network map backed by observed route samples, and the four network modes. Unbound systems remain read-only.
 - An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
@@ -30,7 +30,7 @@ The current development branch adds the general-purpose Base Network workflow, w
 - Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
 - The public DMG and PKG install only the application. Explicit local installation, legacy migration, deactivation, archive and rollback use separately verified candidates; no service starts by installing or opening the public app.
 
-These are development and offline verification results, not a release or claim of real-device acceptance. See [development verification](docs/v0.2-development.md), [18-scenario acceptance status](docs/v0.2-acceptance-status.md), and [candidate release notes](docs/release-v0.2.0-draft.md).
+This is a preview, not a claim of complete real-device acceptance. Only 2 of 18 formal scenarios are fully accepted. Keep a verified rollback path and your existing authorized gateway before migrating. See [development verification](docs/v0.2-development.md), [18-scenario acceptance status](docs/v0.2-acceptance-status.md), and [candidate release notes](docs/release-v0.2.0-draft.md).
 
 ## Get started
 

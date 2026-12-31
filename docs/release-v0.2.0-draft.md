@@ -1,6 +1,6 @@
 # Roamfin v0.2.0 — General-purpose Base Network
 
-**Unreleased development candidate. Do not publish until the formal acceptance gates and release authorization are satisfied.**
+**Controlled preview for production testing. Not a stable release or a completed formal acceptance.**
 
 Roamfin now separates a locally verified Base Network from the Mac and its account, rather than requiring a site-specific app build. The new native workflow covers gateway inspection, staged installation, authorized team profile export, device-bound enrollment and signed rule synchronization.
 
@@ -19,4 +19,4 @@ The candidate uses Apple silicon and macOS 26 or later. Gateway binaries are pro
 
 An administrator should follow the [development and setup notes](v0.2-development.md). Members import a signed team profile, independently confirm the publisher, request device enrollment and import the signed certificate before synchronizing rules.
 
-Automated build and simulation evidence is tracked separately from all 18 formal device scenarios in [acceptance status](v0.2-acceptance-status.md). A locally verified package is not evidence of actual installation, roaming traffic, independent remote recovery or another account's access. The current published version remains v0.1.1.
+Automated build and simulation evidence is tracked separately from all 18 formal device scenarios in [acceptance status](v0.2-acceptance-status.md). A locally verified package is not evidence of actual installation, roaming traffic, independent remote recovery or another account's access. v0.1.1 remains the stable download. The v0.2.0 preview is intended for controlled testing with an existing authorized gateway; do not replace a working route service without a verified migration and rollback plan. Formal real-device acceptance currently covers 2 of 18 scenarios; the remaining 16 are partial or unverified.

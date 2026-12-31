@@ -2,7 +2,7 @@
 <h1 align="center">Roamfin</h1>
 <p align="center"><strong>出门后，Mac 的流量走哪条路？</strong><br>在一个原生 macOS 窗口里查看 Tailscale 出口、内网连接和国内 IPv4 分流。</p>
 <p align="center">
-<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">下载 v0.1.1</a> ·
+<a href="https://github.com/tiezbro/roamfin/releases/tag/v0.1.1">稳定版 v0.1.1</a> ·
 <a href="README.md">English</a> ·
 <a href="docs/screenshots.md">v0.1.1 页面实拍</a> ·
 <a href="docs/site-build.md">旧版专用构建</a> ·
@@ -20,9 +20,9 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
-## v0.2.0 开发候选版（尚未发布）
+## v0.2.0 受控试用预览版
 
-当前开发分支提供通用 Base Network 流程，不再需要将真实站点配置嵌入 App。上方公开下载仍为 v0.1.1。候选版新增：
+[v0.2.0 预览版](https://github.com/tiezbro/roamfin/releases/tag/v0.2.0) 提供通用 Base Network 流程，不再需要将真实站点配置嵌入 App。上方 v0.1.1 仍为稳定版。预览版新增：
 
 - 11 个原生页面、基于实际观测样本的网络拓扑，以及四种网络模式。未绑定的设备保持只读。
 - 管理员可用独立核对的 SSH 主机密钥暂存 Linux/OpenWrt 规则服务，确认精确部署计划后安装，并核查独立回滚结果。需要已有获批的 Tailscale 出口和兼容 OpenClash；不擅自修改其网络策略。
@@ -30,7 +30,7 @@
 - 有时效的团队签名配置和设备绑定 mTLS 证书。成员无需 SSH；仅共享出口的配置不授予内网范围。实际 Tailnet 访问权限仍须独立核对。
 - 公开 DMG 与 PKG 仅安装客户端。路由组件的本机安装、旧版迁移、停用、归档与回退须单独核验和明确授权；安装或打开公开 App 不启动后台。
 
-以上是开发与离线校验证据，不代表真实设备验收或正式发版。详见[开发验证](docs/v0.2-development.md)、[18 项正式验收状态](docs/v0.2-acceptance-status.md)及[候选发布说明](docs/release-v0.2.0-draft.md)。
+本预览版供受控生产试用，18 项正式真机场景仅 2 项完整通过；不代表全面验收。迁移前须保留现有获批网关及已核验的本地回退路径。详见[开发验证](docs/v0.2-development.md)、[18 项正式验收状态](docs/v0.2-acceptance-status.md)及[候选发布说明](docs/release-v0.2.0-draft.md)。
 
 ## 第一次使用
 

@@ -1,13 +1,13 @@
 # Changelog
 
-## v0.2.0 — General-purpose Base Network (unreleased candidate)
+## v0.2.0 — General-purpose Base Network (controlled preview)
 
 - Introduce eleven native pages, verified route-sample topology, and the four network modes.
 - Add signed profile, pinned publisher, rule snapshot, and device certificate contracts with expiration and revocation.
 - Stage clean Linux/OpenWrt rule services with exact host/artifact/plan checks and an independent recovery guard; collect OpenClash, local CIDR or pinned HTTPS data separately.
 - Add team/member and shared-exit authorization, explicit local install, legacy migration, generic upgrades/re-authorization, deactivation and rollback candidates.
 - Make the public PKG app-only, with no fixed-account or privileged service installation. Keep the site-bound package as an explicit private build option.
-- Preserve the v0.1.1 DHCP and route-ownership regression checks. Formal real-device acceptance remains open; no release has been published.
+- Preserve the v0.1.1 DHCP and route-ownership regression checks. Formal real-device acceptance remains open (2/18 complete); distribute as a controlled preview, not a stable release.
 
 ## v0.1.1 — Restore direct access when the Mac gets a new IP address
 

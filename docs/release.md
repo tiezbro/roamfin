@@ -1,23 +1,26 @@
-# v0.1.1 · Restore direct access when the Mac gets a new IP address
+# Roamfin v0.2.0 — General-purpose Base Network (Preview)
 
-## What changed
+**Controlled preview for production testing. Not a stable release or a completed formal acceptance.**
 
-In private builds, domestic sites could stop loading after your Mac received a new local IP address, even while the office connection still worked. Roamfin now restores direct access automatically and keeps your selected Tailscale exit.
+Roamfin now separates a locally verified Base Network from the Mac and its account, rather than requiring a site-specific app build. The new native workflow covers gateway inspection, staged installation, authorized team profile export, device-bound enrollment and signed rule synchronization.
 
-修复专用版智能分流在 Mac 获取新 IP 地址后，办公室出口仍可用、国内网站却无法打开的问题。Roamfin 现在会自动恢复国内直连，保留已选的 Tailscale 出口。
+## Highlights
 
-**For private builds**, rebuild from v0.1.1 and update the installed helper. Replacing the app with the public DMG alone does not update it.
+- Eleven native macOS pages with route-evidence topology and independently observed background-service state.
+- Versioned signed team profiles and device-bound mTLS; members use personal accounts and do not need SSH.
+- A separately supervised gateway rule publisher for supported OpenWrt/Linux devices. Active OpenClash rule observation, explicit CIDR sources and pinned HTTPS sources retain the last verified snapshot until expiry.
+- Explicit clean-install, legacy migration, generic upgrade/re-authorization, deactivation, uninstall and fresh-epoch archive rollback candidates; independent gateway recovery before activation.
+- The public PKG installs only the app on a supported Mac; no site account is required and no route service is installed.
+- Existing DHCP and route ownership behavior is covered by regression tests.
 
-**专用版用户**请用 v0.1.1 源码重新构建并更新本机分流组件。仅替换公开版 App 不会更新该组件。
+## Scope and verification
 
-**Apple silicon · macOS 26+ · Simplified Chinese UI · MIT**
+The candidate uses Apple silicon and macOS 26 or later. Gateway binaries are provided for Linux amd64 and arm64. The app is ad hoc signed and is not notarized. It does not provision Tailscale accounts, change OpenClash policies, or grant Tailscale LAN/exit permissions; those remain administrator responsibilities. It manages IPv4 direct routes only; this is not domain-level or IPv6 policy replication.
 
-The public DMG provides read-only network management. Automatic switching and split routing require a private site build. The app is ad hoc signed and has not been notarized by Apple.
+An administrator should follow the [development and setup notes](v0.2-development.md). Members import a signed team profile, independently confirm the publisher, request device enrollment and import the signed certificate before synchronizing rules.
 
-公开版可查看本机状态并执行诊断。自动切换和智能分流需要本地专用构建。应用使用本地签名，尚未通过 Apple 公证。
+Automated build and simulation evidence is tracked separately from all 18 formal device scenarios in [acceptance status](v0.2-acceptance-status.md). A locally verified package is not evidence of actual installation, roaming traffic, independent remote recovery or another account's access. v0.1.1 remains the stable download. The v0.2.0 preview is intended for controlled testing with an existing authorized gateway; do not replace a working route service without a verified migration and rollback plan. Formal real-device acceptance currently covers 2 of 18 scenarios; the remaining 16 are partial or unverified.
 
-[中文说明](https://github.com/tiezbro/roamfin/blob/v0.1.1/README.zh-CN.md) · [Gallery](https://github.com/tiezbro/roamfin/blob/v0.1.1/docs/screenshots.md) · [Private build guide](https://github.com/tiezbro/roamfin/blob/v0.1.1/docs/site-build.md)
+## Before using the preview
 
-## Verification
-
-Compare the DMG against SHA256SUMS with `shasum -a 256 -c SHA256SUMS`. Build checks cover the native UI, agent policy, helper, installation simulation and package contents. They do not change a live network or certify an individual gateway.
+The existing gateway and approved Tailscale exit should remain in place. The public DMG only installs the application; it does not automatically replace a working site build or activate the new privileged route component. Verify your existing setup and keep a local rollback path before testing migration. The verified isolated HTTPS exit path does not certify native production routing.
