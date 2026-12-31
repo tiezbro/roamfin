@@ -398,7 +398,7 @@ struct TailnetPage:View {
             Line(inset:16)
             Item("系统解析器"){Tail(link.systemDNS.isEmpty ? "未提供":link.systemDNS.joined(separator:" · "))}
         }
-        BoxGroup("子网路由",foot:"已发布的网段与这台 Mac 真正接收的路由分开显示。自动模式下，办公室内优先使用本地网络。"){
+        BoxGroup("子网路由",foot:"已发布的网段与这台 Mac 真正接收的路由分开显示。自动模式下，在 Base Network 内优先使用本地网络。"){
             Item("接受子网路由"){Tail(flag(t.acceptRoutes))}
             if t.routes.isEmpty{Line(inset:16);Item("可见主路由"){Tail("暂无")}}
             ForEach(t.routes){route in

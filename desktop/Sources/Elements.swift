@@ -109,7 +109,7 @@ struct Integration:View{
             Hint("当前为只读版本，可查看本机与 Tailscale 状态。自动切换与路由管理需要使用本机配置重新构建。","lock")
         }else if s.last.version=="legacy" || s.last.version=="missing"{
             BoxGroup {
-                Item(s.last.version=="legacy" ? "正在使用原有服务":"启用网络管理","当前可查看状态。修改网络配置前，请先在办公室启用图形版管理。","square.stack.3d.up.fill",.blue){
+                Item(s.last.version=="legacy" ? "正在使用原有服务":"启用网络管理","当前可查看状态。修改网络配置前，请先在 Base Network 内启用图形版管理。","square.stack.3d.up.fill",.blue){
                     Button("启用管理…"){s.install()}.disabled(s.busy)
                 }
             }
@@ -119,31 +119,17 @@ struct Integration:View{
     }
 }
 
-private struct HeroArt:View {
-    @Environment(\.colorScheme) private var scheme
-    // This bundle ships standalone PNGs, without an asset catalog.
-    private static let daylight=NSImage(contentsOf:Local.resource("Surf.png"))
-    private static let night=NSImage(contentsOf:Local.resource("SurfDark.png"))
-    var body:some View {
-        GeometryReader { geo in
-            let width=min(geo.size.width * 0.72, geo.size.height * 2.52)
-            if let image=scheme == .dark ? Self.night : Self.daylight {
-                Image(nsImage:image).renderingMode(.original).resizable().scaledToFill()
-                    .frame(width:width,height:geo.size.height,alignment:.trailing)
-                    .clipped()
-                    .mask(LinearGradient(stops:[.init(color:.clear,location:0),.init(color:.black,location:0.42)],
-                                         startPoint:.leading,endPoint:.trailing))
-                    .frame(maxWidth:.infinity,alignment:.trailing)
-            }
-        }
-        .background(scheme == .dark ? Color(white:0.145) : Color(red:1,green:0.983,blue:0.962))
-        .allowsHitTesting(false).accessibilityHidden(true)
-    }
-}
-
 struct Overview:View {
     @EnvironmentObject var s:Store
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("baseNetworkName") private var alias=""
     var r:Reading{s.last}
+    var subtitle:String{
+        if r.device=="—" {return "连接网络后将自动识别环境"}
+        if !r.exit.isEmpty{return "出口节点  ·  "+r.exitName}
+        if r.isOffice{return "Base Network  ·  "+(alias.isEmpty ? r.gateway:alias)}
+        return r.internet==r.device ? "通过当地网络上网":"默认网卡  ·  "+r.internet
+    }
     func stat(_ key:String,_ text:String,_ icon:String) -> some View{
         VStack(alignment:.leading,spacing:7){
             HStack(spacing:5){Image(systemName:icon).foregroundStyle(.secondary);Text(key).foregroundStyle(.secondary)}.font(.system(size:12))
@@ -153,11 +139,15 @@ struct Overview:View {
     var body:some View{
         Detail {
             VStack(spacing:0){
-                HStack(spacing:0){
-                    VStack(alignment:.leading,spacing:8){
+                ZStack(alignment:.leading){
+                    GeometryReader{geo in
+                        FinScene().frame(width:min(geo.size.width*0.64,445),height:geo.size.height)
+                            .frame(maxWidth:.infinity,alignment:.trailing)
+                    }
+                    VStack(alignment:.leading,spacing:7){
                         StatusText(r.autoStatus,r.good ? .green:.orange)
                         Text(r.headline).font(.system(size:30,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.75)
-                        Text(!r.exit.isEmpty ? "出口节点  ·  "+r.exitName : r.device=="—" ? "连接网络后将自动识别环境" : r.isOffice ? "通过办公室网关上网" : "通过当地网络上网").font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(subtitle).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                         HStack(spacing:9){
                             Button {s.page = .mode} label:{Label(s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.settings.mode.symbol).fontWeight(.medium).padding(.horizontal,4)}
                                 .buttonStyle(.glass).controlSize(.regular)
@@ -166,9 +156,10 @@ struct Overview:View {
                                 .accessibilityLabel(r.paused ? "恢复自动切换":"暂停自动切换")
                                 .disabled(s.readOnly || !r.running || s.busy)
                         }.padding(.top,7)
-                    }.frame(maxWidth:.infinity,alignment:.leading).padding(.leading,24)
-                    Color.clear.frame(minWidth:224,maxWidth:303)
-                }.frame(height:187).background(HeroArt())
+                    }.frame(maxWidth:285,alignment:.leading).padding(.leading,23)
+                }.frame(height:164)
+                    .background(scheme == .dark ? Color(white:0.145):Color(red:1,green:0.983,blue:0.962))
+                    .clipped()
                 Divider().opacity(0.5)
                 HStack(spacing:0){
                     stat("当前网关",r.gateway,"wifi.router")
@@ -176,36 +167,10 @@ struct Overview:View {
                     stat("Tailscale IP",r.tsIP,"point.3.connected.trianglepath.dotted")
                     Divider().frame(height:33)
                     stat("国内 IPv4 网段",r.total==0 ? "—":r.total.formatted(),"list.bullet.rectangle")
-                }.padding(.vertical,16)
+                }.padding(.vertical,13)
             }.background(Color.pane).clipShape(RoundedRectangle(cornerRadius:23,style:.continuous))
                 .overlay(RoundedRectangle(cornerRadius:23,style:.continuous).stroke(Color.hair,lineWidth:0.7))
-            BoxGroup("连接路径") {
-                Button{s.page = .office}label:{
-                    Item("办公室网关",s.readOnly ? "未绑定" : s.selectedNode?.name ?? s.settings.exitIP,"building.2.fill",.blue){
-                        Arrow(text:s.selectedNode?.path ?? "未找到节点")
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                Line()
-                Button{s.page = .lan}label:{
-                    Item("内网访问",s.readOnly ? "未绑定" : s.settings.officeCIDR,"externaldrive.connected.to.line.below.fill",.teal){
-                        Arrow(text:r.isOffice && r.subnet==r.device ? "局域网直连":r.subnet.hasPrefix("utun") && s.settings.lanEnabled && s.selectedNode?.offers.contains(s.settings.officeCIDR)==true ? "经隧道":"检查路由")
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                Line()
-                Button{s.page = .rules}label:{
-                    Item("国内分流",r.managed>0 ? "\(r.managed) 条路由生效":"当前网卡  ·  \(r.branch)","arrow.left.arrow.right",.indigo){
-                        Arrow(text:r.split ? "本地直连":r.isOffice ? "办公室处理":r.worker ? "未启用":"组件未运行")
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-            BoxGroup("后台服务") {
-                HStack(spacing:18) {
-                    StatusText(r.running ? "自动切换服务运行中":"自动切换服务未运行",r.running ? .green:.orange)
-                    StatusText(r.worker ? "路由服务运行中":"路由服务未运行",r.worker ? .green:.orange)
-                    Spacer()
-                    Button("管理…"){s.page = .settings}
-                }.padding(.horizontal,17).frame(minHeight:54)
-            }
+            TopologyView()
             if s.readOnly || !r.running || !r.worker {Integration()}
         }
     }

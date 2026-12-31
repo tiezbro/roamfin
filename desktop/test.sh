@@ -21,6 +21,10 @@ swiftc -swift-version 5 -D SERVICE_CONTROLLER_TESTS Sources/ServiceController.sw
 "$tmp/service"
 swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
 "$tmp/models" "$dist/agent-v2"
+swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseOriginTests.swift -o "$tmp/origin"
+"$tmp/origin"
+swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,Topology}.swift Tests/TopologyTests.swift -o "$tmp/topology"
+"$tmp/topology"
 python3 -IB Packaging/test_packages.py -v
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict --verbose=2 "$dist/agent-v2"

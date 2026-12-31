@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct DiagnosticsPage:View {
     @EnvironmentObject var s:Store
+    var canEdit:Bool { !s.busy && s.readyToManage }
     let icons=["网关连接":"wifi.router","DNS 解析":"globe","百度":"network","Google":"network","ChatGPT":"bubble.left.and.bubble.right"]
     var body:some View{
         Detail{
@@ -42,6 +43,39 @@ struct DiagnosticsPage:View {
                         Button("详情"){s.page = .logs; s.logType=2}
                     }
                 }
+            }
+            Integration()
+            BoxGroup("后台服务",foot:"更换组件仅限 Base Network，并且不能正在使用出口。移除操作会保留配置和日志。"){
+                Item("用户代理",s.last.generationLabel,"arrow.triangle.2.circlepath",.blue){
+                    StatusText(s.last.running ? "运行中":"未运行",s.last.running ? .green:.orange)
+                    Menu("管理"){
+                        if !s.last.isCurrent {Button("启用图形版管理…"){s.install()}.disabled(s.last.version=="unknown")}
+                        else{Button("恢复原有代理…"){
+                            s.confirm("恢复原有用户代理？","恢复已校验的备份并短暂重启登录服务。原版使用固定的自动模式，不读取图形版设置。",action:"恢复"){s.execute("原有代理已恢复"){try ServiceController.restore()}}
+                        }}
+                        Button("移除用户代理…",role:.destructive){
+                            s.confirm("停止并归档用户代理？","将停止自动切换。配置及日志保留，Tailscale 保持现状。",action:"移除",danger:true){s.execute("用户代理已归档"){try ServiceController.uninstall()}}
+                        }.disabled(!["current","legacy"].contains(s.last.version))
+                    }.disabled(!canEdit).frame(width:85)
+                }
+                Line()
+                Item("登录时启动用户代理","停用会同时停止当前自动切换。","bolt.fill",.orange){
+                    Toggle("启动用户代理",isOn:Binding(get:{s.last.userEnabled},set:{enabled in
+                        s.confirm(enabled ? "启动用户代理？":"停用用户代理？",enabled ? "将按已保存的设置管理本机网络。":"停止当前代理并取消登录时自动运行。",action:enabled ? "启动":"停用"){
+                            s.execute("服务状态已更新"){try ServiceController.setEnabled(enabled)}
+                        }
+                    })).labelsHidden().toggleStyle(.switch).disabled(!canEdit || !["legacy","current"].contains(s.last.version))
+                }
+                Line()
+                Item("国内路由组件","管理 IPv4 直连路由","arrow.left.arrow.right",.indigo){
+                    StatusText(s.last.worker ? "运行中":"未运行",s.last.worker ? .green:.orange)
+                    Menu("管理"){
+                        Button("安装路由组件…"){s.confirm("打开系统安装器？","此组件需要本机管理员认证。已有匹配版本将保留。",action:"打开"){s.openPackage("RouteHelper")}}
+                        Button("移除路由组件…",role:.destructive){s.confirm("打开组件卸载器？","请先移除用户代理。系统安装器中的「安装」按钮会执行卸载程序，备份并移除路由服务。",action:"继续",danger:true){s.openPackage("UninstallRoutes")}}
+                            .disabled(s.last.version != "missing" || !s.last.worker)
+                    }.frame(width:85).disabled(!canEdit)
+                }
+                if !s.readyToManage{Hint("请先连接 Base Network，取消当前出口并等待测试结束。").padding(14)}
             }
         }
     }
@@ -115,18 +149,21 @@ struct LogsPage:View {
 
 struct SettingsPage:View{
     @EnvironmentObject var s:Store
+    @AppStorage("reduceMotion") private var reduceMotion=false
     @AppStorage("style") var style=0
     @AppStorage("showMenu") var showMenu=true
     @AppStorage("pollSeconds") var seconds=20
-    var canEdit:Bool { !s.busy && s.readyToManage }
     var body:some View{
         Detail{
-            Integration()
             BoxGroup("通用"){
                 Item("外观","","circle.lefthalf.filled",.indigo){
                     Picker("外观",selection:$style){
                         Text("跟随系统").tag(0);Text("浅色").tag(1);Text("深色").tag(2)
                     }.labelsHidden().pickerStyle(.segmented).frame(width:215)
+                }
+                Line()
+                Item("减少动态效果","停用鱼鳍与拓扑动画。始终尊重系统的减少动态效果偏好。","figure.walk.motion"){
+                    Toggle("减少动态效果",isOn:$reduceMotion).labelsHidden().toggleStyle(.switch)
                 }
                 Line()
                 Item("在菜单栏显示","","menubar.rectangle",.blue){
@@ -140,38 +177,6 @@ struct SettingsPage:View{
                 Item("界面刷新间隔","","clock",.gray){
                     Picker("刷新",selection:$seconds){ForEach([10,20,60],id:\.self){Text("\($0) 秒").tag($0)}}.labelsHidden().frame(width:112)
                 }
-            }
-            BoxGroup("后台服务",foot:"更换组件仅限办公室网络，并且不能正在使用出口。移除操作会保留配置和日志。"){
-                Item("用户代理",s.last.generationLabel,"arrow.triangle.2.circlepath",.blue){
-                    StatusText(s.last.running ? "运行中":"未运行",s.last.running ? .green:.orange)
-                    Menu("管理"){
-                        if !s.last.isCurrent {Button("启用图形版管理…"){s.install()}.disabled(s.last.version=="unknown")}
-                        else{Button("恢复原有代理…"){
-                            s.confirm("恢复原有用户代理？","恢复已校验的备份并短暂重启登录服务。原版使用固定的自动模式，不读取图形版设置。",action:"恢复"){s.execute("原有代理已恢复"){try ServiceController.restore()}}
-                        }}
-                        Button("移除用户代理…",role:.destructive){
-                            s.confirm("停止并归档用户代理？","将停止自动切换。配置及日志保留，Tailscale 保持现状。",action:"移除",danger:true){s.execute("用户代理已归档"){try ServiceController.uninstall()}}
-                        }.disabled(!["current","legacy"].contains(s.last.version))
-                    }.disabled(!canEdit).frame(width:85)
-                }
-                Line()
-                Item("登录时启动用户代理","停用会同时停止当前自动切换。","bolt.fill",.orange){
-                    Toggle("启动用户代理",isOn:Binding(get:{s.last.userEnabled},set:{enabled in
-                        s.confirm(enabled ? "启动用户代理？":"停用用户代理？",enabled ? "将按已保存的设置管理本机网络。":"停止当前代理并取消登录时自动运行。",action:enabled ? "启动":"停用"){
-                            s.execute("服务状态已更新"){try ServiceController.setEnabled(enabled)}
-                        }
-                    })).labelsHidden().toggleStyle(.switch).disabled(!canEdit || !["legacy","current"].contains(s.last.version))
-                }
-                Line()
-                Item("国内路由组件","管理 IPv4 直连路由","arrow.left.arrow.right",.indigo){
-                    StatusText(s.last.worker ? "运行中":"未运行",s.last.worker ? .green:.orange)
-                    Menu("管理"){
-                        Button("安装路由组件…"){s.confirm("打开系统安装器？","此组件需要本机管理员认证。已有匹配版本将保留。",action:"打开"){s.openPackage("RouteHelper")}}
-                        Button("移除路由组件…",role:.destructive){s.confirm("打开组件卸载器？","请先移除用户代理。系统安装器中的「安装」按钮会执行卸载程序，备份并移除路由服务。",action:"继续",danger:true){s.openPackage("UninstallRoutes")}}
-                            .disabled(s.last.version != "missing" || !s.last.worker)
-                    }.frame(width:85).disabled(!canEdit)
-                }
-                if !s.readOnly && !s.readyToManage{Hint("请先连接办公室 Wi-Fi，取消当前出口并等待测试结束。").padding(14)}
             }
             BoxGroup("关于"){
                 Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1")+"  ·  Apple 芯片","info.circle",.blue){

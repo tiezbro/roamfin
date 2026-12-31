@@ -14,7 +14,7 @@ struct Dashboard:View{
                 .font(.system(size:16,weight:.regular)).frame(width:22,height:22)
                 .foregroundStyle(.primary)
         }
-            .tag(page).padding(.vertical,4.5)
+            .tag(page).padding(.vertical,2.5)
     }
     var sidebar:some View{
         VStack(alignment:.leading,spacing:0){
@@ -24,18 +24,9 @@ struct Dashboard:View{
             }.padding(.leading,13).padding(.bottom,13).padding(.top,6)
             List(selection:$s.page){
                 link(.overview)
-                Section("网络"){
-                    link(.mode)
-                    link(.tailscale)
-                    link(.office)
-                    link(.rules)
-                    link(.lan)
-                }
-                Section("工具"){
-                    link(.tests)
-                    link(.logs)
-                }
-                Section {link(.settings)}
+                Section("网络"){ForEach(Page.network){link($0)}}
+                Section("工具"){ForEach(Page.tools){link($0)}}
+                Section("管理"){ForEach(Page.management){link($0)}}
             }.listStyle(.sidebar)
             VStack(alignment:.leading,spacing:6) {
                 Divider().padding(.bottom,6)
@@ -50,7 +41,7 @@ struct Dashboard:View{
                         .accessibilityLabel(s.last.online ? "Tailscale 已连接":"Tailscale 未连接")
                 }
             }.padding(.horizontal,19).padding(.bottom,18)
-        }.navigationSplitViewColumnWidth(min:201,ideal:222,max:270)
+        }.navigationSplitViewColumnWidth(min:214,ideal:228,max:270)
     }
     @ViewBuilder var detail:some View{
         switch s.page ?? .overview{
@@ -62,6 +53,8 @@ struct Dashboard:View{
         case .lan:LANPage()
         case .tests:DiagnosticsPage()
         case .logs:LogsPage()
+        case .create:BaseSetupPage(joining:false)
+        case .join:BaseSetupPage(joining:true)
         case .settings:SettingsPage()
         }
     }
@@ -128,9 +121,9 @@ struct MenuPanel:View{
                 ForEach(NetMode.allCases){item in
                     Button{show(.mode){s.mode(item)}}label:{
                         HStack{Label(item.title,systemImage:item.symbol);Spacer();if item==s.settings.mode{Image(systemName:"checkmark")}}.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(!s.last.running || s.last.paused)
+                    }.buttonStyle(.plain).disabled(s.readOnly || !s.last.running || s.last.paused)
                 }
-            }else{Button(s.readOnly ? "设置…":"管理用户代理…"){show(.settings)}}
+            }else{Button(s.readOnly ? "设置…":"管理用户代理…"){show(s.readOnly ? .settings:.tests)}}
             Divider()
             HStack{Button("打开 Roamfin"){show(.overview)};Spacer();Button("退出"){NSApp.terminate(nil)}}.buttonStyle(.borderless)
         }.padding(16).frame(width:286).onAppear{s.refresh()}
@@ -156,6 +149,7 @@ struct MenuPanel:View{
         Window("Roamfin",id:"main"){
             Dashboard().environmentObject(store)
                 .onAppear{theme()}
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)){_ in store.scheduleNetworkRefresh()}
                 .onChange(of:style){theme()}
                 .onReceive(timer){time in
                     let interval=UserDefaults.standard.integer(forKey:"pollSeconds")
@@ -168,8 +162,12 @@ struct MenuPanel:View{
                 Button("设置…"){store.page = .settings;openWindow(id:"main");NSApp.activate(ignoringOtherApps:true)}.keyboardShortcut(",")
             }
             CommandMenu("网络"){
-                ForEach(Array(Page.allCases.enumerated()),id:\.offset){i,p in
+                ForEach(Array(Page.allCases.prefix(9).enumerated()),id:\.offset){i,p in
                     Button(p.rawValue){store.page=p;openWindow(id:"main")}.keyboardShortcut(KeyEquivalent(Character(String(i+1))))
+                }
+                Divider()
+                ForEach([Page.create,Page.join]){ p in
+                    Button(p.rawValue){store.page=p;openWindow(id:"main")}
                 }
             }
         }

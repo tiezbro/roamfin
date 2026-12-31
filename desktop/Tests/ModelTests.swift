@@ -97,24 +97,29 @@ struct ModelTests {
     static func checkViewState() throws {
         var row = Reading()
         try expect(row.headline == "正在读取网络" && !row.good, "initial state")
-        row.stamp = Date(timeIntervalSince1970: 1000)
+        row.stamp = Date()
         try expect(row.headline == "等待网络连接", "no interface")
         row.version = "legacy"
         try expect(!row.isCurrent && row.generationLabel == "原有服务", "legacy detection")
         row.version = "current"
-        row.link = "办公室"
+        row.link = "Base Network"
         row.internet = "en0"
         row.device = "en0"
         row.branch = "en0"
         row.running = true
         row.online = true
-        try expect(row.isOffice && row.isCurrent && row.good && row.headline == "办公室直连", "office direct")
+        try expect(row.isOffice && row.isCurrent && row.good && row.headline == "Base Network 直连", "office direct")
         row.link = "外部网络"
         try expect(row.headline == "本地直连", "away, no exit")
         row.exit = "nAgentFixture"
         try expect(row.headline == "正在切换出口", "pending change")
         row.internet = "utun6"
-        try expect(!row.split && row.headline == "正在使用出口节点", "full exit")
+        try expect(!row.split && row.headline == "正在切换出口", "unknown tunnel")
+        let active:[String:Any]=["BackendState":"Running","Self":["ID":"local","Online":true],
+            "ExitNodeStatus":["ID":row.exit,"Online":true],
+            "Peer":["p":["ID":row.exit,"Online":true,"TailscaleIPs":["100.101.102.1"]]]]
+        row.tailnet=Tailnet.parse(try JSONSerialization.data(withJSONObject:active),via:"utun6")
+        try expect(!row.split && row.headline == "正在使用出口节点", "confirmed full exit")
         row.managed = 4200
         try expect(row.split && row.headline == "智能分流", "smart split")
         row.branch = "utun6"
@@ -130,7 +135,7 @@ struct ModelTests {
         row.running = true
         row.online = false
         try expect(!row.good && row.autoStatus == "Tailscale 未连接", "Tailscale down")
-        try expect(Page.allCases.count == 9 && Set(Page.allCases.map(\.id)).count == 9 && Page.allCases.last == .tailscale, "navigation")
+        try expect(Page.allCases.count == 11 && Set(Page.allCases.map(\.id)).count == 11 && [.overview]+Page.network+Page.tools+Page.management == [.overview,.mode,.tailscale,.office,.rules,.lan,.tests,.logs,.create,.join,.settings], "navigation")
         print("PASS  Presentation: navigation, live/paused/offline states, split and ordinary routing")
     }
 
@@ -146,14 +151,14 @@ struct ModelTests {
         }
         var r=Reading()
         r.stamp=Date()
-        r.link="办公室"; r.device="en0"; r.internet="en0"
+        r.link="Base Network"; r.device="en0"; r.internet="en0"
         r.tailnet=try snapshot()
         try expect(r.exitDisplay=="未启用" && r.exitPeer(profile)?.online==true, "candidate is not active")
         try expect(r.displayWarnings==0, "expected office subnet message shown in details")
         r.link="外部网络"
         try expect(r.displayWarnings==1, "preserve warnings away")
         data["Health"]=["Some peers are advertising routes but --accept-routes is false","DNS issue"]
-        r.link="办公室"; r.tailnet=try snapshot()
+        r.link="Base Network"; r.tailnet=try snapshot()
         try expect(r.displayWarnings==1, "preserve unrelated warning")
         data["ExitNodeStatus"]=["ID":"unknown","Online":true]
         r.tailnet=try snapshot();r.exit="other"

@@ -1,15 +1,22 @@
 import SwiftUI
+import Network
 import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
 
 enum Page:String,CaseIterable,Identifiable {
-    case overview="概览", mode="网络模式", office="办公室网络", rules="分流规则", lan="内网访问", tests="网络诊断", logs="运行日志",settings="设置", tailscale="Tailscale"
+    case overview="概览", mode="网络模式", office="Base Network", rules="分流规则", lan="内网访问", tests="网络诊断", logs="运行日志",settings="设置", tailscale="Tailscale"
+    case create="创建 Base Network", join="加入 Base Network"
+    static let network:[Page]=[.mode,.tailscale,.office,.rules,.lan]
+    static let tools:[Page]=[.tests,.logs]
+    static let management:[Page]=[.create,.join,.settings]
     var id:Self{self}
     var icon:String {switch self {
     case .overview:"square.grid.2x2"
     case .mode:"arrow.triangle.branch"
-    case .office:"building.2"
+    case .office:"house"
+    case .create:"plus.circle"
+    case .join:"square.and.arrow.down"
     case .rules:"slider.horizontal.3"
     case .lan:"server.rack"
     case .tests:"waveform.path.ecg"
@@ -108,6 +115,8 @@ enum Sheet:Identifiable {
     @Published var uiLogin=false
     @Published var events=[String]()
     @Published var logType=0
+    private let pathMonitor=NWPathMonitor()
+    private var pathUpdate:Task<Void,Never>?
     var preview=false
     var readOnly:Bool { !preview && !ServiceController.canManage }
     var selectedNode:Node? {readOnly ? nil : last.nodes.first{$0.id==settings.exitID && $0.ip==settings.exitIP}}
@@ -116,8 +125,26 @@ enum Sheet:Identifiable {
         #if RENDER
         preview=true
         #else
+        pathMonitor.pathUpdateHandler={ [weak self] _ in
+            Task { @MainActor [weak self] in self?.scheduleNetworkRefresh() }
+        }
+        pathMonitor.start(queue:DispatchQueue(label:"roamfin.path"))
         if let data=UserDefaults.standard.data(forKey:"bookmarks"),let items=try? JSONDecoder().decode([Resource].self,from:data){lan=items}
         #endif
+    }
+    deinit {pathMonitor.cancel();pathUpdate?.cancel()}
+    func scheduleNetworkRefresh(){
+        guard !preview else{return}
+        pathUpdate?.cancel()
+        pathUpdate=Task { [weak self] in
+            do{
+                try await Task.sleep(for:.milliseconds(600))
+                self?.refresh()
+                // Default route, subnet and split route installation can settle separately.
+                try await Task.sleep(for:.seconds(6))
+                self?.refresh()
+            }catch{}
+        }
     }
     func refresh(){
         guard !loading && !preview else{return}
@@ -157,7 +184,7 @@ enum Sheet:Identifiable {
     }
     var readyToManage:Bool {!readOnly && last.isOffice && last.exit.isEmpty && !last.testing}
     func install(){
-        guard readyToManage else{return fail("请连接办公室网络、取消出口并等候验收结束。")}
+        guard readyToManage else{return fail("请连接 Base Network、取消出口并等候验收结束。")}
         confirm("启用图形版管理？","将备份并替换这台 Mac 上的用户代理，保留现有配置并让它生效。登录服务会短暂重启，管理员路由服务和旁路由保持不变。",action:"备份并启用"){
             self.execute("已启用图形版管理"){try ServiceController.install()}
         }
@@ -172,10 +199,10 @@ enum Sheet:Identifiable {
                 let checked=try await Task.detached{try Local.validated(p)}.value
                 sheet=nil
                 let change=checked.mode != prior.mode ? "切换到「\(checked.mode.title)」？":"应用网络设置？"
-                let extra=checked.mode == .full ? "国内访问也将经过办公室。":""
+                let extra=checked.mode == .full ? "国内访问也将经过远端出口。":""
                 confirm(change,"涉及网络路径的更改可能短暂中断连接。"+extra+"使用子网时，Tailscale 会接收已批准的路由。",action:"保存并应用"){
                     self.execute("设置已保存"){
-                        guard ServiceController.generation()=="current" else {throw Notice("请先在设置中启用图形版管理。")}
+                        guard ServiceController.generation()=="current" else {throw Notice("请先在「网络诊断」中启用图形版管理。")}
                         try Local.save(checked,expected:prior)
                     }
                 }
@@ -186,8 +213,8 @@ enum Sheet:Identifiable {
         if !last.isCurrent {return install()}
         if m==settings.mode && !last.paused{return}
         if last.paused{return pause()}
-        if m == .split && last.isOffice {return fail("办公室网关已经负责分流。智能分流会在外部网络启用。")}
-        if m == .split && !last.worker {return fail("请先在设置中安装路由组件。")}
+        if m == .split && last.isOffice {return fail("本地网关已经负责分流。智能分流会在外部网络启用。")}
+        if m == .split && !last.worker {return fail("请先在「网络诊断」中安装路由组件。")}
         var draft=settings;draft.mode=m;save(draft)
     }
     func pause(){
@@ -204,9 +231,9 @@ enum Sheet:Identifiable {
     }
     func sync(){
         guard !readOnly else{return}
-        guard last.isOffice else{return fail("只在办公室网络下从旁路由同步。")}
+        guard last.isOffice else{return fail("只在 Base Network 下从旁路由同步。")}
         let v=last.version
-        confirm("同步国内地址库？","使用现有的 SSH 身份读取办公室 OpenClash 规则，并在校验通过后更新本机副本。",action:"立即同步"){
+        confirm("同步国内地址库？","使用现有的 SSH 身份读取远端 OpenClash 规则，并在校验通过后更新本机副本。",action:"立即同步"){
             self.execute("同步完成"){
                 guard ["current","legacy"].contains(v),ServiceController.generation()==v else{throw Notice("用户服务版本已发生变化。")}
                 let (rc,_)=try Local.call(Local.path("roamfin").path,["sync"],timeout:18)

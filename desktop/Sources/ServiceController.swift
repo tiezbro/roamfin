@@ -236,7 +236,7 @@ nonisolated struct AgentService {
 
     private func checkIdle() throws {
         for name in ["active", "testing", "managed"] where try inspect(state.appendingPathComponent(name)) {
-            throw Failure("分流、出口切换或验收仍在进行。请在办公室恢复直连后重试。")
+            throw Failure("分流、出口切换或验收仍在进行。请在 Base Network 恢复直连后重试。")
         }
         // The installed routing helper is specific to this office and this Mac.
         let (nr, routes) = try run("/usr/sbin/netstat", ["-rn", "-f", "inet"])
@@ -253,7 +253,7 @@ nonisolated struct AgentService {
         guard nr == 0, let row = defaults.first, defaults.count == 1, row[1] == "192.168.50.2",
             row[3].hasPrefix("en")
         else {
-            throw Failure("仅可在办公室直连时更改登录服务。请先取消出口节点。")
+            throw Failure("仅可在 Base Network 直连时更改登录服务。请先取消出口节点。")
         }
         let (ar, arp) = try run("/usr/sbin/arp", ["-n", "192.168.50.2"])
         let matches = arp.split(separator: "\n").contains { line in
@@ -262,7 +262,7 @@ nonisolated struct AgentService {
             let octets = words[3].split(separator: ":")
             return octets.count == 6 && octets.compactMap { UInt8($0, radix: 16) } == [2, 0, 0, 0, 80, 1]
         }
-        guard ar == 0, matches else { throw Failure("当前网关与办公室设备不匹配。") }
+        guard ar == 0, matches else { throw Failure("当前网关与已绑定设备不匹配。") }
         let (rc, text) = try run("/Applications/Tailscale.app/Contents/MacOS/Tailscale", ["debug", "prefs"])
         guard rc == 0, let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
             let id = obj["ExitNodeID"] as? String, id.isEmpty,

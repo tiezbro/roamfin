@@ -7,7 +7,7 @@ version=$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.pli
 dest="$PWD/build/$version/Roamfin Preview.app/Contents"
 mkdir -p "$dest/Resources" "$dest/MacOS"
 cp Resources/Info.plist "$dest/"
-plutil -replace CFBundleIdentifier -string io.github.tiezbro.roamfin.preview010 "$dest/Info.plist"
+plutil -replace CFBundleIdentifier -string io.github.tiezbro.roamfin.preview020 "$dest/Info.plist"
 plutil -replace CFBundleName -string 'Roamfin Preview' "$dest/Info.plist"
 plutil -replace CFBundleDisplayName -string 'Roamfin Preview' "$dest/Info.plist"
 cp Icon/Icon.icns Icon/Menu.png Resources/Surf.png Resources/SurfDark.png "$dest/Resources/"

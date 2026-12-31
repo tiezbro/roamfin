@@ -34,9 +34,9 @@ import SwiftUI
         var r=Reading()
         r.tailnet=Tailnet.parse(try! JSONSerialization.data(withJSONObject:obj),acceptRoutes:false,acceptDNS:true)
         r.localLink=LocalLink(ssid:"Studio Wi-Fi",interfaceLabel:"Wi-Fi",linkDNS:[profile.officeGateway],systemDNS:["100.100.100.100",profile.officeGateway])
-        r.device="en0"; r.tsIP=r.tailnet.local?.ipv4 ?? "—"; r.stamp=Date(timeIntervalSince1970:36000)
+        r.device="en0"; r.tsIP=r.tailnet.local?.ipv4 ?? "—"; r.stamp=Date()
         r.online=true; r.worker=true; r.running=true; r.version="current"
-        r.link="办公室"; r.internet="en0"; r.branch="en0"; r.subnet="en0"
+        r.link="Base Network"; r.internet="en0"; r.branch="en0"; r.subnet="en0"
         r.here="192.168.50.23"; r.gateway=profile.officeGateway; r.mac=profile.officeMAC
         r.nodes=[Node(id:profile.exitID,name:"Studio Gateway",ip:profile.exitIP,online:true,
                       isExit:true,offers:[profile.officeCIDR],path:"在线 · 空闲")]

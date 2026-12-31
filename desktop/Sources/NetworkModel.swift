@@ -6,16 +6,16 @@ enum NetMode: String, Codable, CaseIterable, Identifiable {
     case auto, direct, split, full
     var id: Self { self }
     var title: String { switch self {
-    case .auto: "自动切换"; case .direct: "本地直连"; case .split: "智能分流"; case .full: "办公室出口"
+    case .auto: "自动切换"; case .direct: "本地直连"; case .split: "智能分流"; case .full: "全量出口"
     }}
     var symbol: String { switch self {
     case .auto: "arrow.triangle.2.circlepath"; case .direct: "wifi"; case .split: "arrow.triangle.branch"; case .full: "building.2.fill"
     }}
     var detail: String { switch self {
-    case .auto: "在办公室使用当前网络，离开后自动启用智能分流。"
+    case .auto: "在 Base Network 使用本地网关，离开后自动启用智能分流。"
     case .direct: "互联网使用当前网络，仍可通过 Tailscale 访问已授权的设备。"
-    case .split: "异地时国内 IPv4 走当地网关，其他公网流量交给办公室。在办公室使用本地网关。"
-    case .full: "将公网流量全部送到办公室，包括国内网站。"
+    case .split: "异地时国内 IPv4 走当地网关，其余公网流量交给远端出口。"
+    case .full: "将公网流量全部送到远端出口，包括国内网站。"
     }}
 }
 
@@ -76,8 +76,8 @@ struct Reading {
     var testTime: Date?
     var testing = false
     var configProblem = false
-    var split: Bool { !exit.isEmpty && managed > 0 && branch == device && internet.hasPrefix("utun") }
-    var isOffice: Bool { link == "办公室" }
+    var split: Bool { !exit.isEmpty && managed > 0 && branch == device && usingExit }
+    var isOffice: Bool { link == "Base Network" }
     // A configured gateway can be online without carrying this Mac's traffic.
     func exitPeer(_ profile:Profile) -> TailDevice? {
         guard tailnet.exitState == .inactive else{return tailnet.exit}
@@ -110,11 +110,11 @@ struct Reading {
         guard stamp != nil else { return "正在读取网络" }
         if device == "—" {return "等待网络连接"}
         if !exit.isEmpty {
-            if !internet.hasPrefix("utun") {return "正在切换出口"}
+            if tailnet.exitState == .unreachable {return "出口节点离线"}
+            if !usingExit {return "正在切换出口"}
             return split ? "智能分流" : "正在使用出口节点"
         }
-        if isOffice && internet==device {return "办公室直连"}
-        if internet==device {return "本地直连"}
+        if internet==device {return isOffice ? "Base Network 直连":"本地直连"}
         return "其他网络路径"
     }
     var autoStatus: String {
@@ -124,9 +124,11 @@ struct Reading {
         if paused { return "自动切换已暂停" }
         if !running { return "用户服务未运行" }
         if !online { return "Tailscale 未连接" }
+        if tailnet.exitState == .unreachable {return "出口不可用"}
+        if !exit.isEmpty && !usingExit {return "正在确认出口"}
         return "已连接"
     }
-    var good: Bool { running && online && !paused && !testing && device != "—" }
+    var good: Bool { stamp.map{Date().timeIntervalSince($0) >= 0 && Date().timeIntervalSince($0) <= 90} == true && running && online && !paused && !testing && device != "—" && (exit.isEmpty || usingExit) }
 }
 
 struct Notice: LocalizedError {
@@ -221,9 +223,9 @@ enum Local {
             }
             let ip=output("/usr/sbin/ipconfig",["getifaddr",r.device])
             r.here=ip.isEmpty ? "—" : ip
-            if !bound {r.link="未绑定办公室"}
+            if !bound {r.link="未绑定 Base Network"}
             else if settings.officeGateway==r.gateway && r.mac.isEmpty {r.link="识别中"}
-            else { r.link = settings.officeGateway==r.gateway && canonical(settings.officeMAC)==r.mac ? "办公室":"外部网络" }
+            else { r.link = settings.officeGateway==r.gateway && canonical(settings.officeMAC)==r.mac ? "Base Network":"外部网络" }
         }
         r.internet=iface("default")
         r.branch=iface("180.101.49.44")

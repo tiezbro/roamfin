@@ -4,7 +4,7 @@ struct ModePage:View {
     @EnvironmentObject var s:Store
     var body:some View{
         Detail{
-            BoxGroup("上网方式",foot:"使用办公室出口时，Tailscale 同时处理 DNS。手动选择的其他出口会保留。"){
+            BoxGroup("上网方式",foot:"使用远端出口时，Tailscale 同时处理 DNS。手动选择的其他出口会保留。"){
                 ForEach(NetMode.allCases){m in
                     if m != .auto { Line() }
                     Button { s.mode(m) }label:{
@@ -43,17 +43,18 @@ struct OfficePage:View {
                 Item("物理网关",s.last.mac.isEmpty ? "正在获取硬件地址":s.last.mac,"wifi.router.fill",.indigo){Tail(s.last.gateway)}
             }
             if !s.readOnly {
-            BoxGroup("办公室识别",foot:"这里只设置这台 Mac 的识别条件。请确保旁路由已经发布对应的子网。"){
-                Item("办公室网关",s.settings.officeMAC,"building.2.fill",.blue){ Tail(s.settings.officeGateway) }
+            BoxGroup("网络识别",foot:"这里只设置这台 Mac 的识别条件。请确保旁路由已经发布对应的子网。"){
+                Item("本地网关",s.settings.officeMAC,"building.2.fill",.blue){ Tail(s.settings.officeGateway) }
                 Line()
-                Item("办公室子网","","circle.grid.3x3.fill",.teal){ Tail(s.settings.officeCIDR) }
+                Item("内网网段","","circle.grid.3x3.fill",.teal){ Tail(s.settings.officeCIDR) }
                 Line()
                 Item("Tailscale 出口",s.settings.exitIP,"point.3.connected.trianglepath.dotted",.indigo){Tail(s.selectedNode?.name ?? "当前不可见")}
                 Line()
                 Item("网关路径",s.selectedNode?.path ?? "等待节点信息","arrow.triangle.branch",.green){
-                    Button("编辑办公室…"){s.sheet = .network}.disabled(!s.last.isCurrent)
+                    Button("编辑识别条件…"){s.sheet = .network}.disabled(!s.last.isCurrent)
                 }
             }
+            BaseConnections()
             }
             Integration()
         }
@@ -63,27 +64,27 @@ struct RulesPage:View {
     @EnvironmentObject var s:Store
     var body:some View {
         Detail{
-            BoxGroup("国内地址库",foot:"复用办公室 OpenClash 的 IPv4 网段，并排除需要代理的地址。直连规则仅作用于 IPv4。"){
+            BoxGroup("国内地址库",foot:"复用远端 OpenClash 的 IPv4 网段，并排除需要代理的地址。直连规则仅作用于 IPv4。"){
                 Item("国内 IPv4 网段","\(s.last.managed) 条由本程序管理的路由","list.bullet.rectangle",.indigo){
                     Button("\(s.last.total.formatted()) 条 · 浏览…"){s.sheet = .ruleList}.disabled(s.last.rules.isEmpty)
                 }
                 Line()
                 Item("地址库同步",s.last.listDate.map{"上次更新  ·  "+$0.formatted(date:.abbreviated,time:.shortened)} ?? "本机没有地址库","arrow.triangle.2.circlepath",.blue){
-                    Button("立即同步"){s.sync()}.disabled(!s.last.isOffice || s.busy || !s.last.exit.isEmpty || !["legacy","current"].contains(s.last.version))
+                    Button("立即同步"){s.sync()}.disabled(s.readOnly || !s.last.isOffice || s.busy || !s.last.exit.isEmpty || !["legacy","current"].contains(s.last.version))
                 }
                 Line()
-                Item("自动同步",s.readOnly ? "未绑定" : s.settings.autoSync ? "返回办公室时及在办公室每 \(s.settings.syncHours) 小时更新":"手动更新","clock.fill",.orange){
+                Item("自动同步",s.readOnly ? "未绑定" : s.settings.autoSync ? "返回 Base Network 时及在本地每 \(s.settings.syncHours) 小时更新":"手动更新","clock.fill",.orange){
                     Button("编辑…"){s.sheet = .rules}.disabled(!s.last.isCurrent)
                 }
             }
-            BoxGroup("始终经办公室访问",foot:"例外从本地直连清单中排除。只在智能分流生效时使用，更新路由可能需要 90 秒。"){
+            BoxGroup("始终经远端出口访问",foot:"例外从本地直连清单中排除。只在智能分流生效时使用，更新路由可能需要 90 秒。"){
                 if s.settings.viaOffice.isEmpty {
                     Item("没有自定义例外","可添加一个 IPv4 地址或网段。","arrow.turn.up.right",.teal){
                         Button("添加例外…"){s.sheet = .rules}.disabled(!s.last.isCurrent)
                     }
                 }else{
                     ForEach(s.settings.viaOffice.prefix(6),id:\.self){prefix in
-                        Item(prefix,"","point.topleft.down.to.point.bottomright.curvepath",.teal){Tail("办公室出口")}
+                        Item(prefix,"","point.topleft.down.to.point.bottomright.curvepath",.teal){Tail("远端出口")}
                         Line()
                     }
                     Item("共 \(s.settings.viaOffice.count) 条"){Button("管理…"){s.sheet = .rules}.disabled(!s.last.isCurrent)}
@@ -99,12 +100,12 @@ struct LANPage:View {
     var body:some View{
         Detail{
             if s.readOnly { Integration() } else {
-            BoxGroup("办公室子网",foot:"Tailscale 的子网接收开关会影响所有已批准的子网。端口测试仅验证 TCP 连接，不验证登录权限。"){
-                Item(s.settings.officeCIDR,s.last.isOffice ? "办公室内优先使用本地网络":"当前网卡  ·  \(s.last.subnet)","externaldrive.connected.to.line.below.fill",.teal){
+            BoxGroup("内网网段",foot:"Tailscale 的子网接收开关会影响所有已批准的子网。端口测试仅验证 TCP 连接，不验证登录权限。"){
+                Item(s.settings.officeCIDR,s.last.isOffice ? "在 Base Network 内优先使用本地网络":"当前网卡  ·  \(s.last.subnet)","externaldrive.connected.to.line.below.fill",.teal){
                     Tail(s.selectedNode?.offers.contains(s.settings.officeCIDR)==true ? "已发布":"未检测到")
                 }
                 Line()
-                Item("异地接收子网路由","不改变办公室网关上的授权范围","point.3.connected.trianglepath.dotted",.blue){
+                Item("异地接收子网路由","不改变本地网关上的授权范围","point.3.connected.trianglepath.dotted",.blue){
                     Toggle("启用子网",isOn:Binding(get:{s.settings.lanEnabled},set:{v in var c=s.settings;c.lanEnabled=v;s.save(c)})).labelsHidden().toggleStyle(.switch).disabled(!s.last.isCurrent || s.busy)
                 }
             }
@@ -153,7 +154,7 @@ struct EditSheet:View{
         if case .entry(let r)=which{_entry=State(initialValue:r)}else{_entry=State(initialValue:Resource(label:"",url:""))}
         _lines=State(initialValue:profile.viaOffice.joined(separator:"\n"))
     }
-    var title:String{switch kind{case .network:"办公室网络";case .rules:"分流规则";case .recovery:"故障回退";case .entry:"服务入口";case .ruleList:"国内 IPv4 地址库"}}
+    var title:String{switch kind{case .network:"Base Network";case .rules:"分流规则";case .recovery:"故障回退";case .entry:"服务入口";case .ruleList:"国内 IPv4 地址库"}}
     var body:some View{
         VStack(spacing:0){
             HStack{Text(title).font(.title2.bold());Spacer();if checking {ProgressView().controlSize(.small)}}.padding(22)
@@ -191,14 +192,14 @@ struct EditSheet:View{
                     if !s.last.nodes.contains(where:{$0.id==config.exitID}){Text("原节点 · \(config.exitIP)").tag(config.exitID)}
                     ForEach(s.last.nodes.filter{$0.isExit || $0.id==config.exitID}){ node in Text("\(node.name) · \(node.ip)").tag(node.id) }
                 }.onChange(of:config.exitID){_,id in if let n=s.last.nodes.first(where:{$0.id==id}){config.exitIP=n.ip}}
-                Text("仅显示本机可见的出口。更换节点前，请确认目标提供所需子网和 DNS。原有管理员组件仍按出厂时的办公室网关识别本地环境。").font(.callout).foregroundStyle(.secondary)
+                Text("仅显示本机可见的出口。更换节点前，请确认目标提供所需子网和 DNS。原有管理员组件仍按出厂时的本地网关识别本地环境。").font(.callout).foregroundStyle(.secondary)
             }
         case .rules:
             Section{
                 Toggle("自动同步",isOn:$config.autoSync)
                 Stepper("同步间隔　\(config.syncHours) 小时",value:$config.syncHours,in:1...168).disabled(!config.autoSync)
             }
-            Section("始终经办公室访问"){
+            Section("始终经远端出口访问"){
                 TextEditor(text:$lines).font(.system(.body,design:.monospaced)).frame(height:96)
                 Text("每行一个公开 IPv4 或 CIDR，例如 1.1.8.1 或 1.1.8.0/24。移除一行即可删除例外。").font(.callout).foregroundStyle(.secondary)
             }

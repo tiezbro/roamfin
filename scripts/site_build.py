@@ -27,6 +27,8 @@ FILES = (
     "desktop/Sources/ServiceController.swift", "desktop/Sources/NetworkPages.swift",
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
+    "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",
+    "desktop/Sources/FinScene.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
 )
 # Match the address exclusions in desktop/Agent/feed.go and route/msroute.c.
 EXCLUDED = tuple(map(IPv4Network, (
