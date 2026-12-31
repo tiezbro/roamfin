@@ -228,10 +228,48 @@ private struct MemberSetup:View {
     }
 }
 
+// This read-only probe reports whether a local account was observed; the
+// result does not authorize a gateway, a rule endpoint, or routing services.
+private struct IdentityPreflight: View {
+    @EnvironmentObject private var s: Store
+    @State private var running = false
+    @State private var summary = ""
+    private struct Result: Decodable, Sendable {
+        let protocolVersion: Int
+        let uid: Int?
+        let identity: String
+        enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", uid, identity }
+    }
+    var body: some View {
+        BoxGroup("本机身份"){
+            Item("Tailscale 与登录用户", "仅检查本机状态，不登录、不访问网关或启用服务。", "person.badge.shield.checkmark"){
+                if running { ProgressView().controlSize(.small) }
+                else if !summary.isEmpty { Tail(summary) }
+                Button("检查本机"){
+                    running = true
+                    Task {
+                        let result = await Task.detached(priority: .utility) {
+                            guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 10),
+                                  rc == 0, let data = text.data(using: .utf8),
+                                  let value = try? JSONDecoder().decode(Result.self, from: data),
+                                  value.protocolVersion == 1 else { return "检查工具不可用" }
+                            guard let uid = value.uid, uid >= 501 else { return "登录用户未核实" }
+                            return value.identity == "observed" ? "身份已观测 · 尚未授权" : "Tailscale 身份未核实"
+                        }.value
+                        summary = result
+                        running = false
+                    }
+                }.disabled(running || s.preview)
+            }
+        }
+    }
+}
+
 struct BaseSetupPage:View {
     let joining:Bool
     var body:some View {
         Detail{
+            IdentityPreflight()
             if joining {MemberSetup()} else {AdminFields(creating:true)}
         }
     }

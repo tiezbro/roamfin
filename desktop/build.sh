@@ -32,6 +32,8 @@ Packaging/build-helper.sh "$res/RouteHelper.pkg"
 Packaging/build-uninstall.sh "$res/UninstallRoutes.pkg"
 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$res/agent-v2" ./Agent
 codesign --force --sign - --identifier io.github.tiezbro.roamfin.agent.v2 "$res/agent-v2"
+go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$res/roamfinctl" ../cmd/roamfinctl
+codesign --force --sign - --identifier io.github.tiezbro.roamfin.ctl "$res/roamfinctl"
 swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -target arm64-apple-macosx26.0 -framework SwiftUI -framework AppKit -framework ServiceManagement Sources/*.swift -o "$dest/MacOS/Roamfin"
 plutil -lint "$dest/Info.plist"
 chmod -R a+rX,go-w "$dest"

@@ -1,0 +1,67 @@
+package identity
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func makeStatus(user int, ip string) map[string]any {
+	return map[string]any{"BackendState": "Running", "AuthURL": "not-retained",
+		"Self":           map[string]any{"ID": "nExampleLocal", "UserID": user, "Online": true, "TailscaleIPs": []string{ip, "fd7a:115c:a1e0::1"}},
+		"CurrentTailnet": map[string]any{"Name": "example.invalid", "MagicDNSSuffix": "example.invalid"}}
+}
+func parse(t *testing.T, m map[string]any) (Observation, error) {
+	t.Helper()
+	raw, e := json.Marshal(m)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return ParseStatus(raw)
+}
+func TestStableObservation(t *testing.T) {
+	a, e := parse(t, makeStatus(1, "100.101.102.10"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := parse(t, makeStatus(1, "100.101.102.11"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if a.TailnetID != b.TailnetID || a.DeviceID != b.DeviceID || a.IPv4 == b.IPv4 {
+		t.Fatal("address change altered binding or not observed")
+	}
+	c, e := parse(t, makeStatus(2, "100.101.102.10"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if c.TailnetID == a.TailnetID {
+		t.Fatal("different account reused identity")
+	}
+	m := makeStatus(1, "100.101.102.10")
+	m["CurrentTailnet"] = map[string]any{"Name": "other.invalid", "MagicDNSSuffix": "other.invalid"}
+	d, e := parse(t, m)
+	if e != nil || d.TailnetID == a.TailnetID {
+		t.Fatal("changed Tailnet reused identity", e)
+	}
+}
+func TestFailClosed(t *testing.T) {
+	for _, ip := range []string{"", "100.100.100.100", "192.168.50.2", "fd7a:115c:a1e0::2", "bad"} {
+		if _, e := parse(t, makeStatus(1, ip)); e == nil {
+			t.Fatal("accepted", ip)
+		}
+	}
+	m := makeStatus(1, "100.101.102.10")
+	m["BackendState"] = "Stopped"
+	if _, e := parse(t, m); e == nil {
+		t.Fatal("accepted stopped identity")
+	}
+	m = makeStatus(0, "100.101.102.10")
+	if _, e := parse(t, m); e == nil {
+		t.Fatal("missing user accepted")
+	}
+	m = makeStatus(1, "100.101.102.10")
+	m["Self"].(map[string]any)["TailscaleIPs"] = []string{"100.101.102.1", "100.101.102.2"}
+	if _, e := parse(t, m); e == nil {
+		t.Fatal("ambiguous address accepted")
+	}
+}

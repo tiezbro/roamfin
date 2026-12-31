@@ -1,0 +1,210 @@
+// Package runtime is the policy boundary for a future user-agent / privileged
+// route-worker protocol. It is pure: it never installs or changes routes.
+package runtime
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"regexp"
+	"sort"
+	"time"
+
+	"github.com/tiezbro/roamfin/internal/contract"
+	"github.com/tiezbro/roamfin/internal/identity"
+)
+
+const Protocol = 1
+const LeaseDuration = 35 * time.Second
+const EvidenceLifetime = 15 * time.Second
+
+// Attestation must be obtained from the root-owned store, never decoded
+// from a user-provided configuration and treated as proof of authorization.
+type Attestation struct {
+	Protocol     int           `json:"protocol"`
+	PolicyEpoch  uint64        `json:"policyEpoch"`
+	UID          uint32        `json:"uid"`
+	BaseID       string        `json:"baseId"`
+	DeviceID     string        `json:"deviceId"`
+	TailnetID    string        `json:"tailnetId"`
+	Role         contract.Role `json:"role"`
+	PublisherKey []byte        `json:"publisherKey"`
+	BaseDigest   string        `json:"baseDigest"`
+}
+
+func BaseDigest(base contract.BaseNetwork) (string, error) {
+	if e := base.Validate(); e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(base)
+	if e != nil {
+		return "", e
+	}
+	d := sha256.Sum256(b)
+	return hex.EncodeToString(d[:]), nil
+}
+
+type LinkEvidence struct {
+	Gateway   string
+	MAC       string
+	Interface string
+	Source    string
+	Prefix    string
+	// Collected by the worker from its own local observations. Never trust a
+	// passed-in interface name or lease as evidence of the actual default route.
+	Generation       uint64
+	ObservedAt       time.Time
+	Stable           bool
+	DefaultTailscale bool
+	ExitID           string
+	ExitIPv4         string
+	ExitOnline       bool
+}
+
+type Location string
+
+const (
+	Waiting  Location = "waiting"
+	AtBase   Location = "base"
+	Away     Location = "away"
+	Conflict Location = "conflict"
+)
+
+var namePattern = regexp.MustCompile(`^en[0-9]{1,3}$`)
+
+func (l LinkEvidence) valid(now time.Time) bool {
+	gw, e := netip.ParseAddr(l.Gateway)
+	source, se := netip.ParseAddr(l.Source)
+	p, pe := netip.ParsePrefix(l.Prefix)
+	mac, me := net.ParseMAC(l.MAC)
+	age := now.Sub(l.ObservedAt)
+	return l.Stable && l.Generation > 0 && age >= 0 && age <= EvidenceLifetime && namePattern.MatchString(l.Interface) &&
+		e == nil && se == nil && pe == nil && gw.Is4() && source.Is4() && p.Addr().Is4() && p == p.Masked() && p.Contains(source) && p.Contains(gw) && gw != source &&
+		me == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00"
+}
+
+// MatchLocation distinguishes unknown observations and overlapping/reused
+// private address spaces from a trustworthy positive network match.
+// MAC/IP pairs establish network location only, not management authority.
+func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Location {
+	if !l.valid(now) || len(base.Samples) == 0 {
+		return Waiting
+	}
+	mac, _ := net.ParseMAC(l.MAC)
+	sameGateway := false
+	for _, s := range base.Samples {
+		if s.Gateway != l.Gateway {
+			continue
+		}
+		sameGateway = true
+		if s.MAC == mac.String() {
+			return AtBase
+		}
+	}
+	if sameGateway {
+		return Conflict
+	}
+	p, _ := netip.ParsePrefix(l.Prefix)
+	for _, s := range base.LAN {
+		other, e := netip.ParsePrefix(s)
+		if e == nil && p.Overlaps(other) {
+			return Conflict
+		}
+	}
+	return Away
+}
+
+// Lease tells the worker which policy generation and observations the agent
+// intends to use. It is not a grant of privileges, a gateway, or a route list.
+type Lease struct {
+	Protocol      int
+	PolicyEpoch   uint64
+	Sequence      uint64
+	Generation    uint64
+	BaseID        string
+	DeviceID      string
+	ExitID        string
+	RulesRevision uint64
+	RulesDigest   string
+	IssuedAt      time.Time
+	ExpiresAt     time.Time
+}
+type Candidate struct {
+	Gateway, Interface, Source string
+	Prefixes                   []string
+	ExpiresAt                  time.Time
+}
+
+// Gate is owned by one worker/controller. Sequence is monotonic for the
+// whole attested epoch, including disconnects. Callers must retain the
+// persisted floor across worker restarts (no sequence reset on a stale lease).
+type Gate struct {
+	Epoch      uint64
+	Sequence   uint64
+	Revision   uint64
+	Digest     string
+	WireDigest string
+}
+
+func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.LocalBinding, observed identity.Observation, link LinkEvidence, lease Lease, signedRules []byte, now time.Time) (Candidate, error) {
+	var out Candidate
+	if a.Protocol != Protocol || a.PolicyEpoch == 0 || g.Epoch != a.PolicyEpoch || a.UID != b.UID || a.BaseID != b.BaseID || a.BaseID != base.ID || a.DeviceID != b.DeviceID || a.TailnetID != b.TailnetID || a.Role != b.Role ||
+		len(a.PublisherKey) != ed25519.PublicKeySize || !ed25519.PublicKey(a.PublisherKey).Equal(ed25519.PublicKey(b.PublisherKey)) {
+		return out, errors.New("unattested binding")
+	}
+	if !observed.Online || b.Validate(a.UID, observed.DeviceID, observed.TailnetID) != nil || !observed.IPv4.IsValid() || observed.IPv4.String() == base.ExitIPv4 {
+		return out, errors.New("local identity changed")
+	}
+	d, e := BaseDigest(base)
+	if e != nil || d != a.BaseDigest {
+		return out, errors.New("policy changed")
+	}
+	if b.Role == contract.SharedExit && len(base.LAN) > 0 {
+		return out, errors.New("shared exit cannot authorize LAN")
+	}
+	if MatchLocation(base, link, now) != Away || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
+		return out, errors.New("current route evidence not eligible")
+	}
+	if lease.Protocol != Protocol || lease.PolicyEpoch != a.PolicyEpoch || lease.Sequence <= g.Sequence || lease.Generation != link.Generation || lease.BaseID != base.ID || lease.DeviceID != b.DeviceID || lease.ExitID != base.ExitID ||
+		lease.IssuedAt.After(now) || !lease.ExpiresAt.After(now) || lease.ExpiresAt.Sub(lease.IssuedAt) > LeaseDuration || lease.IssuedAt.Before(link.ObservedAt.Add(-EvidenceLifetime)) {
+		return out, errors.New("invalid or stale lease")
+	}
+	// An identical, still-valid snapshot may be reused across lease heartbeats.
+	// An older revision or changed bytes with a reused revision may never pass.
+	s, e := contract.VerifyRules(signedRules, ed25519.PublicKey(a.PublisherKey), base.ID, 0, now)
+	wireHash := sha256.Sum256(signedRules)
+	wireDigest := hex.EncodeToString(wireHash[:])
+	if e != nil || s.Revision < g.Revision || (s.Revision == g.Revision && (s.Digest != g.Digest || wireDigest != g.WireDigest)) || s.Revision != lease.RulesRevision || s.Digest != lease.RulesDigest {
+		return out, errors.New("rule snapshot not authorized")
+	}
+	prefixes, e := s.EffectiveDirect()
+	if e != nil {
+		return out, e
+	}
+	// Keep the actual physical subnet and all declared local/private resources
+	// out of the rule set even if the physical subnet uses a public address.
+	physical, _ := netip.ParsePrefix(link.Prefix)
+	for _, raw := range prefixes {
+		p := netip.MustParsePrefix(raw)
+		if p.Overlaps(physical) {
+			return out, errors.New("direct prefix conflicts with local network")
+		}
+	}
+	expiry := lease.ExpiresAt
+	if limit := time.Unix(s.Expires, 0); limit.Before(expiry) {
+		expiry = limit
+	}
+	sort.Strings(prefixes)
+	if limit := link.ObservedAt.Add(EvidenceLifetime); limit.Before(expiry) {
+		expiry = limit
+	}
+	if !expiry.After(now) {
+		return out, errors.New("expired route candidate")
+	}
+	g.Sequence, g.Revision, g.Digest, g.WireDigest = lease.Sequence, s.Revision, s.Digest, wireDigest
+	return Candidate{link.Gateway, link.Interface, link.Source, prefixes, expiry}, nil
+}

@@ -28,6 +28,8 @@ swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,Lo
 python3 -IB Packaging/test_packages.py -v
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict --verbose=2 "$dist/agent-v2"
+codesign --verify --strict --verbose=2 "$dist/roamfinctl"
+test "$("$dist/roamfinctl" version)" = '{"protocol":1}'
 plutil -lint "$app/Contents/Info.plist" "$dist/agent.plist"
 test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = io.github.tiezbro.roamfin
 test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = Roamfin

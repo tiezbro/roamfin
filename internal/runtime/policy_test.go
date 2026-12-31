@@ -1,0 +1,125 @@
+package runtime
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/tiezbro/roamfin/internal/contract"
+	"github.com/tiezbro/roamfin/internal/identity"
+)
+
+type fixture struct {
+	a     Attestation
+	base  contract.BaseNetwork
+	b     contract.LocalBinding
+	o     identity.Observation
+	l     LinkEvidence
+	lease Lease
+	wire  []byte
+	now   time.Time
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	var f fixture
+	f.now = time.Unix(1000000, 0)
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.base = contract.BaseNetwork{Schema: 1, ID: "00000000000000000000000000000001", Name: "Example", Samples: []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}, {Gateway: "192.168.51.2", MAC: "02:00:00:00:51:01"}}, ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", Engine: "cidr-file", LAN: []string{"192.168.50.0/24"}}
+	f.b = contract.LocalBinding{Schema: 1, BaseID: f.base.ID, UID: 503, DeviceID: "nExampleLocal", TailnetID: "tailnet-a", Role: contract.TeamMember, PublisherKey: pub}
+	f.o = identity.Observation{DeviceID: f.b.DeviceID, TailnetID: f.b.TailnetID, Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
+	d, e := BaseDigest(f.base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.a = Attestation{Protocol: Protocol, PolicyEpoch: 2, UID: f.b.UID, BaseID: f.base.ID, DeviceID: f.b.DeviceID, TailnetID: f.b.TailnetID, Role: f.b.Role, PublisherKey: pub, BaseDigest: d}
+	f.l = LinkEvidence{Gateway: "192.168.77.1", MAC: "02:00:00:00:77:01", Interface: "en0", Source: "192.168.77.2", Prefix: "192.168.77.0/24", Generation: 3, ObservedAt: f.now, Stable: true, DefaultTailscale: true, ExitID: f.base.ExitID, ExitIPv4: f.base.ExitIPv4, ExitOnline: true}
+	s := contract.RuleSnapshot{Schema: 1, BaseID: f.base.ID, Revision: 4, Issued: f.now.Unix() - 5, Expires: f.now.Unix() + 60, Source: "cidr-file", Direct: []string{"1.1.1.0/24"}, Exceptions: []string{"1.1.1.1/32"}}
+	s.Digest = s.ContentDigest()
+	f.wire, e = contract.SignRules(s, key, f.now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.lease = Lease{Protocol: Protocol, PolicyEpoch: 2, Sequence: 1, Generation: 3, BaseID: f.base.ID, DeviceID: f.b.DeviceID, ExitID: f.base.ExitID, RulesRevision: s.Revision, RulesDigest: s.Digest, IssuedAt: f.now, ExpiresAt: f.now.Add(30 * time.Second)}
+	return f
+}
+func (f fixture) authorize(g *Gate) (Candidate, error) {
+	return g.Authorize(f.a, f.base, f.b, f.o, f.l, f.lease, f.wire, f.now)
+}
+func TestMultiEntrance(t *testing.T) {
+	f := setup(t)
+	if MatchLocation(f.base, f.l, f.now) != Away {
+		t.Fatal("away")
+	}
+	f.l.Gateway = "192.168.51.2"
+	f.l.Prefix = "192.168.51.0/24"
+	f.l.Source = "192.168.51.8"
+	f.l.MAC = "02:00:00:00:51:01"
+	if MatchLocation(f.base, f.l, f.now) != AtBase {
+		t.Fatal("second entrance")
+	}
+	f.l.MAC = "02:00:00:00:77:01"
+	if MatchLocation(f.base, f.l, f.now) != Conflict {
+		t.Fatal("reused gateway")
+	}
+	f.l.MAC = ""
+	if MatchLocation(f.base, f.l, f.now) != Waiting {
+		t.Fatal("missing MAC")
+	}
+}
+func TestGateReusesValidRulesWithNewLease(t *testing.T) {
+	f := setup(t)
+	g := Gate{Epoch: 2}
+	c, e := f.authorize(&g)
+	if e != nil || len(c.Prefixes) == 0 || c.Source != f.l.Source {
+		t.Fatal(c, e)
+	}
+	if _, e = f.authorize(&g); e == nil {
+		t.Fatal("replay accepted")
+	}
+	f.lease.Sequence++
+	f.l.Source = "192.168.77.3"
+	f.l.Generation++
+	f.lease.Generation = f.l.Generation
+	if _, e = f.authorize(&g); e != nil {
+		t.Fatal("DHCP new generation rejected", e)
+	}
+}
+func TestGateRejectsMissingOrChangedEvidence(t *testing.T) {
+	for name, mutate := range map[string]func(*fixture){
+		"uid":      func(f *fixture) { f.b.UID++ },
+		"identity": func(f *fixture) { f.o.TailnetID = "different" },
+		"unbound":  func(f *fixture) { f.a = Attestation{} },
+		"policy":   func(f *fixture) { f.base.Name = "changed" },
+		"role":     func(f *fixture) { f.b.Role = contract.SharedExit },
+		"gateway reuse": func(f *fixture) {
+			f.l.Gateway = "192.168.50.2"
+			f.l.Source = "192.168.50.8"
+			f.l.Prefix = "192.168.50.0/24"
+		},
+		"wrong exit":        func(f *fixture) { f.l.ExitID = "nOther" },
+		"wrong tunnel":      func(f *fixture) { f.l.DefaultTailscale = false },
+		"stale sample":      func(f *fixture) { f.l.ObservedAt = f.now.Add(-time.Minute) },
+		"stale lease":       func(f *fixture) { f.lease.ExpiresAt = f.now },
+		"generation":        func(f *fixture) { f.l.Generation++ },
+		"revoked signature": func(f *fixture) { f.wire[0] ^= 1 },
+		"wrong digest":      func(f *fixture) { f.lease.RulesDigest = "wrong" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			mutate(&f)
+			g := Gate{Epoch: 2}
+			if _, e := f.authorize(&g); e == nil {
+				t.Fatal("unexpected candidate")
+			}
+			if g.Sequence != 0 {
+				t.Fatal("rejected lease advanced floor")
+			}
+		})
+	}
+}
