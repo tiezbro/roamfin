@@ -52,6 +52,12 @@ id(){ echo 0; }
 stat(){ if [ "$2" = "%u" ]; then if [ "$3" = /dev/console ]; then echo 503; else echo 0; fi; else /usr/bin/stat "$@"; fi; }
 install(){ shift 4; /usr/bin/install "$@"; }
 sleep(){ :; }
+ps(){
+  if [ "$1" = -p ] && [ "$2" = 424242 ];then
+    if [ -f "$TESTDIR/stop-pending" ] || [ ! -f "$TESTDIR/job" ];then return 1;fi
+    printf '0 %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
+  else /bin/ps "$@";fi
+}
 mv(){ if [ "$1" = "$TESTDIR/private/var/db/roamfin" ] && [ -f "$TESTDIR/deny-move" ]; then return 1; fi; /bin/mv "$@"; }
 launchctl(){
   printf '%s\n' "$*" >> "$TESTDIR/jobs"
@@ -65,6 +71,7 @@ launchctl(){
       fi
       if [ -f "$TESTDIR/job" ];then
         printf 'program = %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
+        if [ -f "$TESTDIR/pid-lingers" ];then printf 'pid = 424242\n';fi
       else return 113;fi;;
     bootstrap)
       if grep -q worker-v1 "$3"; then
@@ -162,6 +169,13 @@ launchctl(){
     def test_uninstall_waits_for_delayed_launchd_removal(self):
         self.run_fixture(True)
         (self.fs/"delay-stop").touch()
+        self.run_fixture(True,"uninstall")
+        self.assert_clean()
+
+    def test_uninstall_tolerates_stale_original_pid_until_unregister(self):
+        self.run_fixture(True)
+        (self.fs/"delay-stop").touch()
+        (self.fs/"pid-lingers").touch()
         self.run_fixture(True,"uninstall")
         self.assert_clean()
 
