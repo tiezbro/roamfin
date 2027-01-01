@@ -1,6 +1,6 @@
-# Production recovery candidate (unreleased)
+# Production recovery changes included in v0.2.1
 
-The installed v0.2.0 preview remains unchanged. This candidate adds explicit, separate evidence for network diagnostics, rule-service reachability, and certificate renewal. A rule-service check is read-only: it checks the configured verified Tailnet endpoint's TCP connection, then (when a valid local enrollment exists) the pinned mTLS response and signed snapshot. It neither updates the cached snapshot nor authorizes installation. A TCP success alone is not a successful authenticated rule fetch.
+The original v0.2.0 release remains unchanged. The v0.2.1 preview adds explicit, separate evidence for network diagnostics, rule-service reachability, and certificate renewal. A rule-service check is read-only: it checks the configured verified Tailnet endpoint's TCP connection, then (when a valid local enrollment exists) the pinned mTLS response and signed snapshot. It neither updates the cached snapshot nor authorizes installation. A TCP success alone is not a successful authenticated rule fetch.
 
 The enrollment view reports the expiry of the authenticated local signed credential, warns within 24 hours and distinguishes expired, invalid and not-enrolled material. Use the existing CSR export / administrator grant / verified import workflow to renew; the device private key remains local, an older or repeated signed grant is refused, and an expired grant never authorizes TLS access. Renewal must be explicitly approved by a verified administrator; a locally verified credential is not proof of remote authorization.
 

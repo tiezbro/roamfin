@@ -20,9 +20,9 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
-## v0.2.0 受控试用预览版
+## v0.2.1 受控试用预览版
 
-[v0.2.0 预览版](https://github.com/tiezbro/roamfin/releases/tag/v0.2.0) 提供通用 Base Network 流程，不再需要将真实站点配置嵌入 App。上方 v0.1.1 仍为稳定版。预览版新增：
+[v0.2.1 预览版](https://github.com/tiezbro/roamfin/releases/tag/v0.2.1) 延续 v0.2.0 的通用 Base Network，重点改善网络漫游与手动出口保护、签名规则连续性、成员权限、安装与恢复、原生状态和运行日志。上方 v0.1.1 仍为稳定版。预览版包含：
 
 - 11 个原生页面、基于实际观测样本的网络拓扑，以及四种网络模式。未绑定的设备保持只读。
 - 管理员可用独立核对的 SSH 主机密钥暂存 Linux/OpenWrt 规则服务，确认精确部署计划后安装，并核查独立回滚结果。需要已有获批的 Tailscale 出口和兼容 OpenClash；不擅自修改其网络策略。
@@ -30,7 +30,7 @@
 - 有时效的团队签名配置和设备绑定 mTLS 证书。成员无需 SSH；仅共享出口的配置不授予内网范围。实际 Tailnet 访问权限仍须独立核对。
 - 公开 DMG 与 PKG 仅安装客户端。路由组件的本机安装、旧版迁移、停用、归档与回退须单独核验和明确授权；安装或打开公开 App 不启动后台。
 
-本预览版供受控生产试用，18 项正式真机场景仅 2 项完整通过；不代表全面验收。迁移前须保留现有获批网关及已核验的本地回退路径。详见[开发验证](docs/v0.2-development.md)、[18 项正式验收状态](docs/v0.2-acceptance-status.md)及[候选发布说明](docs/release-v0.2.0-draft.md)。
+本更新仅供受控生产试用，不代表全面真机验收。原 v0.2.0 现场验收报告已完整通过 18 项中的 3 项；后续候选增加真实恢复与原生交互证据，仍不能认定新版本全部验收通过。迁移前须保留现有获批网关及已核验的本地回退路径。详见[v0.2.1 验证与未闭合场景](docs/v0.2.1-acceptance-status.md)、[发布说明](docs/release.md)及[v0.2.0 开发验证](docs/v0.2-development.md)。
 
 ## 第一次使用
 

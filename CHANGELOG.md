@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.1 — Roaming, recovery and authorization fixes (controlled preview)
+
+- Protect manually selected exits during automatic selection failures, suspend/resume and physical-network changes. Recheck current evidence before route changes.
+- Reject ambiguous route observations, unreachable rules, expired credentials and invalid committed gateway receipts; improve signed-rule refresh timing and authorization boundaries.
+- Harden installation, upgrades, rollback, uninstall and ownership handoff; preserve existing approved exits and personal settings during explicit recovery.
+- Repair native log layout, filtering and export; improve truthful connection states, administrator form validation, plan isolation, member permissions and reduced-motion behavior.
+- Retain the app-only public distribution and controlled-preview scope. Automated checks and bounded device observations do not replace outstanding formal field tests.
+
 ## v0.2.0 — General-purpose Base Network (controlled preview)
 
 - Introduce eleven native pages, verified route-sample topology, and the four network modes.

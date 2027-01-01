@@ -260,7 +260,7 @@ struct SettingsPage:View{
                 }
             }
             BoxGroup("关于"){
-                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0")+"  ·  Apple 芯片","info.circle",.blue){
+                Item("Roamfin","版本 "+((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.1")+"  ·  Apple 芯片","info.circle",.blue){
                     Button("选择更新包…"){update()}.disabled(s.preview || (s.readOnly && !s.hasGeneric))
                     Button("使用说明"){NSWorkspace.shared.open(Local.resource("Guide.html"))}.disabled(s.preview)
                 }

@@ -20,9 +20,9 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
-## v0.2.0 preview for controlled testing
+## v0.2.1 preview for controlled testing
 
-The [v0.2.0 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.0) adds the general-purpose Base Network workflow, without embedding a site profile. v0.1.1 remains the stable download above. The preview includes:
+The [v0.2.1 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.1) builds on the general-purpose Base Network introduced in v0.2.0. It improves roaming and manual-exit protection, signed-rule continuity, member permissions, installation and recovery, and native status and log presentation. v0.1.1 remains the stable download above. The preview includes:
 
 - Eleven native pages, a live network map backed by observed route samples, and the four network modes. Unbound systems remain read-only.
 - An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
@@ -30,7 +30,7 @@ The [v0.2.0 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.0) add
 - Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
 - The public DMG and PKG install only the application. Explicit local installation, legacy migration, deactivation, archive and rollback use separately verified candidates; no service starts by installing or opening the public app.
 
-This is a preview, not a claim of complete real-device acceptance. Only 2 of 18 formal scenarios are fully accepted. Keep a verified rollback path and your existing authorized gateway before migrating. See [development verification](docs/v0.2-development.md), [18-scenario acceptance status](docs/v0.2-acceptance-status.md), and [candidate release notes](docs/release-v0.2.0-draft.md).
+This update is a controlled preview, not complete real-device acceptance. The original v0.2.0 field report completed three of 18 formal scenarios; subsequent candidates add real evidence for recovery and native interaction but do not establish full acceptance of this release. Keep a verified rollback path and your authorized gateway before migrating. See [v0.2.1 verification and remaining scenarios](docs/v0.2.1-acceptance-status.md), [release notes](docs/release.md), and [v0.2.0 development verification](docs/v0.2-development.md).
 
 ## Get started
 

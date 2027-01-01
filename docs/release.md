@@ -1,26 +1,23 @@
-# Roamfin v0.2.0 — General-purpose Base Network (Preview)
+# Roamfin v0.2.1 — Roaming, recovery and authorization fixes (Preview)
 
-**Controlled preview for production testing. Not a stable release or a completed formal acceptance.**
+**Controlled preview for production testing. This is not a stable release or a completed formal acceptance.**
 
-Roamfin now separates a locally verified Base Network from the Mac and its account, rather than requiring a site-specific app build. The new native workflow covers gateway inspection, staged installation, authorized team profile export, device-bound enrollment and signed rule synchronization.
+This maintenance update addresses defects found while testing the general-purpose Base Network introduced in v0.2.0.
 
-## Highlights
+## What's improved
 
-- Eleven native macOS pages with route-evidence topology and independently observed background-service state.
-- Versioned signed team profiles and device-bound mTLS; members use personal accounts and do not need SSH.
-- A separately supervised gateway rule publisher for supported OpenWrt/Linux devices. Active OpenClash rule observation, explicit CIDR sources and pinned HTTPS sources retain the last verified snapshot until expiry.
-- Explicit clean-install, legacy migration, generic upgrade/re-authorization, deactivation, uninstall and fresh-epoch archive rollback candidates; independent gateway recovery before activation.
-- The public PKG installs only the app on a supported Mac; no site account is required and no route service is installed.
-- Existing DHCP and route ownership behavior is covered by regression tests.
+- Safer automatic network transitions and recovery after sleep, with stronger protection for manually selected exits.
+- More accurate split-routing decisions, continuous signed-rule refresh, and stricter device authorization, expiry and shared-exit isolation.
+- Safer installation, migration, upgrades and rollback, including checks that the expected background component is actually running.
+- Clearer network status, improved runtime log layout, search and export, and better validation and isolation of administrator forms and gateway plans.
+- Improved member permissions and animation behavior when reduced motion is enabled.
 
 ## Scope and verification
 
-The candidate uses Apple silicon and macOS 26 or later. Gateway binaries are provided for Linux amd64 and arm64. The app is ad hoc signed and is not notarized. It does not provision Tailscale accounts, change OpenClash policies, or grant Tailscale LAN/exit permissions; those remain administrator responsibilities. It manages IPv4 direct routes only; this is not domain-level or IPv6 policy replication.
+The public DMG contains the application for Apple silicon on macOS 26 or later, with gateway binaries for Linux amd64 and arm64. It is ad hoc signed and not notarized. Installing or opening the public app does not activate privileged routing or replace a working installation. Existing Tailscale and OpenClash settings and access controls remain administrator responsibilities. Roamfin manages IPv4 direct routes only, not domain-level or IPv6 policy replication.
 
-An administrator should follow the [development and setup notes](v0.2-development.md). Members import a signed team profile, independently confirm the publisher, request device enrollment and import the signed certificate before synchronizing rules.
+Automated regressions, package verification and bounded native-device tests have improved substantially. The original v0.2.0 formal field report completed three of 18 scenarios; subsequent results do **not** establish complete real-device acceptance of v0.2.1. Independent Mac accounts/devices, cross-Tailnet sharing and revocation, genuine automatic roaming and full sleep/recovery still require field acceptance. See [verification and remaining scenarios](v0.2.1-acceptance-status.md).
 
-Automated build and simulation evidence is tracked separately from all 18 formal device scenarios in [acceptance status](v0.2-acceptance-status.md). A locally verified package is not evidence of actual installation, roaming traffic, independent remote recovery or another account's access. v0.1.1 remains the stable download. The v0.2.0 preview is intended for controlled testing with an existing authorized gateway; do not replace a working route service without a verified migration and rollback plan. Formal real-device acceptance currently covers 2 of 18 scenarios; the remaining 16 are partial or unverified.
+v0.1.1 remains the stable download. For controlled testing, retain your authorized gateway, an independent recovery path and the existing working installation. Do not activate or migrate routing components until you have verified the configuration and rollback procedures.
 
-## Before using the preview
-
-The existing gateway and approved Tailscale exit should remain in place. The public DMG only installs the application; it does not automatically replace a working site build or activate the new privileged route component. Verify your existing setup and keep a local rollback path before testing migration. The verified isolated HTTPS exit path does not certify native production routing.
+Download the public DMG and SHA256SUMS together and check the digest before opening the application.

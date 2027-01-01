@@ -1,12 +1,12 @@
-# Roamfin v0.1.1 architecture
+# Roamfin architecture
 
-## v0.2.0 candidate architecture
+## v0.2.1 preview architecture
 
-The development branch adds a versioned Base Network and a locally observed per-user binding; the root worker admits only verified configuration, an independently signed rules snapshot, current network evidence and short-lived lease. The user agent owns only exits it selected, and may not take over a manual selection. Privileged routes remain ledger-owned. The local display separates actual selected exit, default interface, representative route and signed rule state.
+The general-purpose preview adds a versioned Base Network and a locally observed per-user binding; the root worker admits only verified configuration, an independently signed rules snapshot, current network evidence and short-lived lease. The user agent owns only exits it selected, and may not take over a manual selection. Privileged routes remain ledger-owned. The local display separates actual selected exit, default interface, representative route and signed rule state.
 
 A gateway rule publisher and watcher use a dedicated non-login account. A separate privileged capture process observes OpenClash tables without changing them. An independently pinned publisher signs snapshots, team documents and mTLS enrollments; an ACL limits actual rule-service access. Shared exit publishes no LAN ranges. The native and CLI workflows stage exact SSH-pinned gateway proposals and explicit local install candidates, with recovery before mutation. Existing Tailscale and OpenClash policies are not rewritten. The clean gateway installation currently requires a supported service manager, an existing dedicated account or explicit root-only account creation, an authorized Tailnet IP and an unprivileged listen port.
 
-See [development verification](docs/v0.2-development.md) and [formal acceptance status](docs/v0.2-acceptance-status.md). The following site-build design remains relevant to the v0.1.1 compatibility path.
+See [development verification](docs/v0.2-development.md) and [v0.2.1 verification and remaining scenarios](docs/v0.2.1-acceptance-status.md). The following site-build design remains relevant to the v0.1.1 compatibility path.
 
 ## What the window shows
 
