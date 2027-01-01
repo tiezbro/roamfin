@@ -16,6 +16,11 @@ struct Dashboard:View{
         }
             .tag(page).padding(.vertical,2.5)
     }
+    private func service(_ name:String,_ health:ServiceHealth)->some View {
+        StatusText(name,health == .normal ? .green:health == .failed ? .red:.gray)
+            .fixedSize().help(name+" · "+health.rawValue)
+            .accessibilityLabel(name+"，"+health.rawValue)
+    }
     var sidebar:some View{
         VStack(alignment:.leading,spacing:0){
             HStack(spacing:8){
@@ -66,7 +71,13 @@ struct Dashboard:View{
                 .navigationTitle((s.page ?? .overview).rawValue)
                 .toolbar{
                     ToolbarItemGroup(placement:.primaryAction){
-                        if s.preview{Text("示例数据").font(.callout).foregroundStyle(.secondary)}
+                        if s.page == .overview {
+                            HStack(spacing:13){
+                                service("自动切换服务",s.last.agentHealth)
+                                service("分流服务",s.last.workerHealth)
+                            }
+                        }
+                        if s.preview && s.page != .overview {Text("示例数据").font(.callout).foregroundStyle(.secondary)}
                         if s.loading || s.busy{ProgressView().controlSize(.small)}
                         Button{ s.refresh() }label:{Image(systemName:"arrow.clockwise")}
                             .help("刷新状态 (⌘R)").keyboardShortcut("r").disabled(s.loading || s.busy)
@@ -106,13 +117,12 @@ struct MenuPanel:View{
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:38,height:38)
                 VStack(alignment:.leading,spacing:3){
                     Text(s.last.headline).font(.headline)
-                    StatusText(s.last.autoStatus,s.last.good ? .green:.orange)
+                    StatusText(s.last.locationSummary,s.last.good ? .green:.secondary)
                 }
                 Spacer()
-                Button{show(.mode){s.pause()}}label:{Image(systemName:s.last.paused ? "play.fill":"pause.fill").frame(width:18,height:18)}.buttonStyle(.glass).buttonBorderShape(.circle).disabled(s.hasGeneric || s.readOnly || !s.last.running).help("暂停或恢复管理")
             }
             Divider()
-            Label(s.selectedNode?.path ?? "节点不可见",systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
+            Label(s.last.exitSummary,systemImage:"point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
             Button{show(.tailscale)}label:{
                 HStack{
                     Label("Tailscale",systemImage:Page.tailscale.icon)
@@ -121,13 +131,7 @@ struct MenuPanel:View{
                     Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if s.hasGeneric{Button("通用网络模式…"){show(.mode)}}else if s.last.isCurrent{
-                ForEach(NetMode.allCases){item in
-                    Button{show(.mode){s.mode(item)}}label:{
-                        HStack{Label(item.title,systemImage:item.symbol);Spacer();if item==s.settings.mode{Image(systemName:"checkmark")}}.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(s.readOnly || !s.last.running || s.last.paused)
-                }
-            }else{Button(s.readOnly ? "设置…":"管理用户代理…"){show(s.readOnly ? .settings:.tests)}}
+            Button("网络模式…"){show(.mode)}
             Divider()
             HStack{Button("打开 Roamfin"){show(.overview)};Spacer();Button("退出"){NSApp.terminate(nil)}}.buttonStyle(.borderless)
         }.padding(16).frame(width:286).onAppear{s.refresh()}
@@ -161,7 +165,8 @@ struct MenuPanel:View{
                 .onChange(of:style){theme()}
                 .onReceive(timer){time in
                     let interval=UserDefaults.standard.integer(forKey:"pollSeconds")
-                    if time.timeIntervalSince(store.last.stamp ?? .distantPast)>=Double(interval>0 ? interval:20)-0.5{store.refresh()}
+                    if store.page == .overview || store.page == .mode ||
+                        time.timeIntervalSince(store.last.stamp ?? .distantPast)>=Double(interval>0 ? interval:20)-0.5 {store.refresh()}
                 }
         }.defaultSize(width:991,height:745)
         .windowToolbarStyle(.unified)

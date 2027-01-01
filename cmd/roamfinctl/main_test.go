@@ -7,15 +7,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/tiezbro/roamfin/internal/config"
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/identity"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+	return (modeObservations{
+		worker:   func(time.Time) (rt.WorkerStatus, error) { return rt.WorkerStatus{}, os.ErrNotExist },
+		physical: func() (physicalObservation, error) { return physicalObservation{}, os.ErrNotExist },
+	}).run(args, out, probe, now)
+}
 
 func TestInspect(t *testing.T) {
 	var b bytes.Buffer
@@ -162,7 +172,127 @@ func TestAdminInitializationAndPreferenceRevision(t *testing.T) {
 		t.Fatal("stale preference revision accepted")
 	}
 	b.Reset()
-	if e := run([]string{"inspect"}, &b, probe, now); e != nil || !bytes.Contains(b.Bytes(), []byte(`"profileMode":"split"`)) {
+	if e := run([]string{"inspect"}, &b, probe, now); e != nil || !bytes.Contains(b.Bytes(), []byte(`"profileMode":"auto"`)) {
 		t.Fatal(e)
 	}
+}
+
+func TestModeAndInspectEntryPoints(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("requires ordinary login")
+	}
+	u := localUser{UID: os.Getuid(), Home: t.TempDir()}
+	uid := uint32(u.UID)
+	now := time.Now()
+	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "fixture", Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
+	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
+	pub, key, _ := ed25519.GenerateKey(nil)
+	path := physicalObservation{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}
+	worker := rt.WorkerStatus{Build: "fixture", Epoch: 1, Generation: 3, ModePolicy: true, RoutesCleared: true, State: "profile-or-lease-unavailable", ObservedAt: now}
+	ops := modeObservations{func(time.Time) (rt.WorkerStatus, error) { return worker, nil }, func() (physicalObservation, error) { return path, nil }}
+	var b bytes.Buffer
+	invoke := func(args ...string) error { b.Reset(); return ops.run(args, &b, probe, now) }
+	if e := invoke("init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--gateway", path.Gateway, "--mac", path.MAC, "--lan", "192.168.50.0/24"); e != nil {
+		t.Fatal(e)
+	}
+	store, e := config.UserStore(u.Home, uid, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	get := func() config.Profile {
+		p, e := store.Load(uid, o, now)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return p
+	}
+	p := get()
+	if p.Preferences.Mode != "auto" || !p.Preferences.NetworkPolicy {
+		t.Fatal(p.Preferences)
+	}
+	worker.BindingFingerprint, _ = rt.ProfileFingerprint(p.Base, p.Binding)
+	a := config.AgentStatus{Protocol: 1, Build: worker.Build, BindingFingerprint: worker.BindingFingerprint, ObservedAt: now, State: "wait", Location: "base", PhysicalGateway: path.Gateway, PhysicalMAC: path.MAC, PhysicalInterface: "en0", PhysicalSource: "192.168.50.9", PID: os.Getpid(), Generation: 3, Epoch: 1, Revision: 1}
+	publish := func() {
+		if e := store.PublishAgentStatus(uid, a); e != nil {
+			t.Fatal(e)
+		}
+	}
+	publish()
+	if e := invoke("inspect"); e != nil || !bytes.Contains(b.Bytes(), []byte(`"trustedRouter":"192.168.50.2"`)) {
+		t.Fatal(e, b.String())
+	}
+	if invoke("mode", "--mode", "full", "--fallback=true", "--expected-revision", "1") == nil {
+		t.Fatal("accepted fallback")
+	}
+	direct := func(rev string) error {
+		return invoke("mode", "--mode", "direct", "--gateway", a.PhysicalGateway, "--mac", a.PhysicalMAC, "--expected-revision", rev)
+	}
+	if e := direct("1"); e != nil || get().Preferences.Mode != "auto" {
+		t.Fatal("Base direct", e)
+	}
+	a.Location = "conflict"
+	a.Revision = 2
+	a.PhysicalMAC = "02:00:00:00:50:02"
+	publish()
+	if direct("2") == nil {
+		t.Fatal("physical mismatch")
+	}
+	if e := invoke("inspect"); e != nil || bytes.Contains(b.Bytes(), []byte("trustedRouter")) {
+		t.Fatal("overlapping router exposed")
+	}
+	path.MAC = a.PhysicalMAC
+	if e := direct("2"); e != nil || get().Preferences.DirectNetwork != rt.NetworkKey(path.Gateway, path.MAC) {
+		t.Fatal("external direct", e)
+	}
+	if e := invoke("mode", "--mode", "split", "--resume", "--expected-revision", "3"); e != nil || get().Preferences.ResumeRevision != 4 || get().Preferences.DirectNetwork != "" {
+		t.Fatal("explicit resume", e)
+	}
+	rule := contract.RuleSnapshot{Schema: 1, BaseID: p.Base.ID, Revision: 7, Source: "cidr-file", Issued: now.Unix() - 1, Expires: now.Unix() + 60,
+		Direct: []string{"1.1.1.0/24"}, Exceptions: []string{"1.1.1.64/26"}}
+	rule.Digest = rule.ContentDigest()
+	raw, err := contract.SignRules(rule, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: pub}
+	if _, err = cache.Accept(raw, now); err != nil {
+		t.Fatal(err)
+	}
+	worker.ActiveDigest, worker.ActiveRevision, worker.RoutesCleared = rule.Digest, rule.Revision, false
+	a.Revision, a.State, a.Owned = 4, "split lease published", true
+	publish()
+	for _, tc := range []struct {
+		state    string
+		coverage *rt.RouteCoverage
+		want     bool
+	}{
+		{"route-active", nil, false},
+		{"route-active", &rt.RouteCoverage{Managed: 1, Covered: 2}, true},
+		{"route-active", &rt.RouteCoverage{Covered: 1}, false},
+		{"route-active", &rt.RouteCoverage{Covered: 1, Conflicts: 1}, false},
+		{"route-partial", &rt.RouteCoverage{Managed: 1, Covered: 1, Conflicts: 1}, false},
+	} {
+		worker.State, worker.Coverage = tc.state, tc.coverage
+		if err := invoke("inspect", "--include-rules"); err != nil {
+			t.Fatal(err)
+		}
+		var got inspector
+		if err := json.Unmarshal(b.Bytes(), &got); err != nil || got.RulesApplied != tc.want || len(got.DirectPrefixes) != 2 ||
+			got.DirectPrefixes[0] != "1.1.1.0/26" || got.DirectPrefixes[1] != "1.1.1.128/25" {
+			t.Fatal(tc, err, b.String())
+		}
+		if !tc.want && got.RuntimeState == "route-active" {
+			t.Fatal("unconfirmed coverage marked active", b.String())
+		}
+		if tc.coverage != nil && tc.coverage.Conflicts > 0 && (got.RuntimeState != "route-partial" || got.Coverage == nil || *got.Coverage != *tc.coverage) {
+			t.Fatal(b.String())
+		}
+	}
+	worker.State = "route-active"
+	worker.Coverage = &rt.RouteCoverage{Covered: 2}
+	worker.ActiveDigest = "other"
+	if err := invoke("inspect"); err != nil || bytes.Contains(b.Bytes(), []byte("rulesApplied")) || bytes.Contains(b.Bytes(), []byte("directPrefixes")) {
+		t.Fatal(err, b.String())
+	}
+
 }

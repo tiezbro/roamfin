@@ -1,6 +1,9 @@
 # Roamfin architecture
 
-## v0.2.1 preview architecture
+## v0.2.2 preview architecture
+
+New generic profiles use automatic management. A local override is keyed to a stable external gateway pair and expires only on a confirmed change. Full exit persists until explicitly changed. Exit failures and expired signed rules never request local fallback. Independent manual changes require explicit consent to resume. Worker cleanup, active signed digest, actual selection and route evidence are checked independently. Topology timings are display-only.
+
 
 The general-purpose preview adds a versioned Base Network and a locally observed per-user binding; the root worker admits only verified configuration, an independently signed rules snapshot, current network evidence and short-lived lease. The user agent owns only exits it selected, and may not take over a manual selection. Privileged routes remain ledger-owned. The local display separates actual selected exit, default interface, representative route and signed rule state.
 
@@ -19,7 +22,7 @@ The public app is an unbound build. Its management controls cannot be enabled by
 1. The user agent observes the physical gateway and its MAC address. It waits for a stable link and respects an explicitly selected third-party exit.
 2. At the office, automatic mode releases the office exit and lets the existing local network handle traffic. Away from the office it checks the configured peer and requests the Tailscale exit and optional subnet access.
 3. For split routing, a matching Tailscale default route and a short-lived request allow the privileged worker to apply validated IPv4 prefixes through the physical interface. The worker checks the local IPv4 address, interface and gateway on each poll. When any of them changes, it rechecks the direct routes without waiting for the periodic refresh. The C helper uses its ledger to establish ownership and checks the source address on each live route before keeping it. It replaces stale entries and verifies the resulting addresses without changing the selected exit.
-4. The user agent checks connectivity while it owns the exit. If recovery is enabled and repeated checks fail, it can release the exit. The local internet connection can then carry new traffic.
+4. The user agent checks connectivity while it owns the exit. The current build retries failures without releasing an exit.
 5. While at the office, the agent can refresh direct prefixes and exclusions from the configured OpenClash installation. A failed refresh leaves the previous valid list intact.
 
 Changing destinations, DNS overrides and overlapping subnets can affect results. A direct IPv4 prefix does not encode domain policy. Always verify the actual route and application response separately.
@@ -29,7 +32,7 @@ Changing destinations, DNS overrides and overlapping subnets can affect results.
 | Directory | Responsibility |
 | --- | --- |
 | [desktop/Sources](desktop/Sources) | Eleven SwiftUI pages, local readings, probes and service lifecycle |
-| [desktop/Agent](desktop/Agent) | Configurable user agent, split policy, fallback and feed validation |
+| [desktop/Agent](desktop/Agent) | Configurable user agent, split policy, retries and feed validation |
 | [mac](mac) | Site-bound worker, compatibility agent and launchd templates |
 | [route](route) | macOS routing socket, input checks and ownership ledger |
 | [desktop/Packaging](desktop/Packaging) | Local component installers and isolated installation tests |

@@ -30,6 +30,9 @@ type AgentInput struct {
 	AllowFallback       bool
 	PreserveExitAllowed bool
 	StablePhysical      bool
+	PublicOverlap       bool
+	DualStack           bool
+	Cleared             bool
 }
 
 func DecideAgent(i AgentInput) AgentAction {
@@ -47,7 +50,7 @@ func DecideAgent(i AgentInput) AgentAction {
 	if i.ManualHold || i.Owned && i.Selected == "" || i.Selected != "" && !i.Owned || i.Selected != "" && i.Selected != i.Target {
 		return RespectManual
 	}
-	if i.Location == Waiting || i.Location == Conflict {
+	if i.Location != AtBase && i.Location != Away && !(i.Location == Conflict && i.PublicOverlap && i.StablePhysical) {
 		return WaitAgent
 	}
 	if i.Mode == "direct" || i.Mode == "auto" && i.Location == AtBase || i.Mode == "split" && i.Location == AtBase {
@@ -62,9 +65,6 @@ func DecideAgent(i AgentInput) AgentAction {
 	}
 	if !i.ExitOffered || !i.ExitOnline || wantSplit && !i.RulesFresh {
 		if i.Owned && i.Selected == i.Target {
-			if i.AllowFallback {
-				return ReleaseExit
-			}
 			return DegradedFull
 		}
 		return WaitAgent
@@ -72,8 +72,8 @@ func DecideAgent(i AgentInput) AgentAction {
 	if i.Selected == "" {
 		return SelectExit
 	}
-	if !i.TunnelConfirmed {
-		return WaitAgent
+	if !i.TunnelConfirmed || !wantSplit && (!i.DualStack || !i.Cleared) {
+		return DegradedFull
 	}
 	if wantSplit {
 		return RenewSplit

@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"github.com/tiezbro/roamfin/internal/testhttp"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +14,7 @@ import (
 
 func TestHTTPSFetcher(t *testing.T) {
 	targetHits := 0
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s, pipe := testhttp.Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/redirect":
 			http.Redirect(w, r, "/target", 302)
@@ -27,6 +27,7 @@ func TestHTTPSFetcher(t *testing.T) {
 			_, _ = w.Write([]byte("1.1.1.0/24\n"))
 		}
 	}))
+	s.StartTLS()
 	defer s.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(s.Certificate())
@@ -37,6 +38,7 @@ func TestHTTPSFetcher(t *testing.T) {
 		if e != nil {
 			return nil, e
 		}
+		f.transport.DialContext = pipe
 		defer f.Close()
 		return f.Fetch(context.Background())
 	}

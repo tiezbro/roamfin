@@ -20,11 +20,13 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
-## v0.2.1 preview for controlled testing
+## v0.2.2 preview for controlled testing
 
-The [v0.2.1 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.1) builds on the general-purpose Base Network introduced in v0.2.0. It improves roaming and manual-exit protection, signed-rule continuity, member permissions, installation and recovery, and native status and log presentation. v0.1.1 remains the stable download above. The preview includes:
+The [v0.2.2 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.2) retains eleven native pages. v0.1.1 remains the stable download and the screenshots below show that older site build. The [previous preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.1) remains separate.
 
-- Eleven native pages, a live network map backed by observed route samples, and the four network modes. Unbound systems remain read-only.
+- New bound, authorized profiles default to local access at Base and signed IPv4 split routing away. Choose **Local direct** for the current external gateway pair, **Smart split** to restore automatic behavior, or **Full exit** until you explicitly change it. Full exit requires confirmation of both IP families and cleanup of owned exceptions.
+- Failures trigger retries without automatic local fallback. Existing preferences remain in place, including legacy persistent direct access. The old fallback flag is ignored. Clear an independent Tailscale selection and explicitly resume management before Roamfin selects an exit.
+- The overview separates service status from the actual path. When active it measures Baidu and Google HTTPS timings and authorized router RTTs. Missing or conflicting evidence leaves the latency unknown; incomplete split-route coverage and conflicting full-exit paths are reported as degraded, not as active modes. Unbound systems remain read-only.
 - An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
 - Independent signed rule collection, including active OpenClash evidence, trusted local CIDR files and pinned HTTPS sources; last valid snapshots expire rather than being silently renewed on failure.
 - Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
@@ -46,7 +48,7 @@ This update is a controlled preview, not complete real-device acceptance. The or
 
 On a configured site build, **Automatic** recognizes the office by its physical gateway and hardware address. Away from the office, the Mac can use the approved exit, send selected mainland China IPv4 ranges directly through the local network and reach permitted office subnets. The other modes let you choose local access, split routing or the full office exit.
 
-IP prefixes cannot reproduce every domain or application rule. Traffic sent back to the gateway is subject to its existing policies. IPv6 is outside the direct IPv4 list. If automatic recovery releases the exit, new connections can use the local network. Check [how routing works](ARCHITECTURE.md) before enabling it.
+IP prefixes cannot reproduce every domain or application rule. Traffic sent back to the gateway is subject to its existing policies. IPv6 is outside the direct IPv4 list. The older v0.1.1 recovery setting shown above does not apply to v0.2.2. Check [how routing works](ARCHITECTURE.md) before enabling it.
 
 ## Build and contribute
 

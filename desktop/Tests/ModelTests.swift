@@ -77,7 +77,7 @@ struct ModelTests {
             let (status, _) = try Local.call(executable, ["validate"], stdin: Data(text.utf8))
             try expect(status != 0, "agent accepted malformed JSON")
         }
-        print("PASS  Swift ↔ Go: exact defaults, four modes, normalization and invalid input checks")
+        print("PASS  Swift ↔ Go: exact defaults, four compatible wire values, normalization and invalid input checks")
     }
 
     static func checkPublicBuild() throws {

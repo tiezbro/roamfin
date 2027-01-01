@@ -1,65 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Native presentation for the generic v1 profile. It never bypasses the
-// legacy service protection; the attested v1 worker has its own status.
-struct GenericModeControls: View {
-    @EnvironmentObject private var s: Store
-    @State private var busy = false
-    @State private var message = ""
-    private func change(_ mode: String, fallback: Bool) {
-        guard s.hasGeneric, let revision = s.genericProfile?.profileRevision, !busy, !s.preview else { return }
-        let actions = ["mode","--mode",mode,"--expected-revision",String(revision),"--fallback="+String(fallback)]
-        busy = true
-        Task {
-            let ok = await Task.detached(priority: .utility) {
-                guard let (rc,_) = try? Local.call(Local.resource("roamfinctl").path,actions,timeout:15) else { return false }
-                return rc == 0
-            }.value
-            message = ok ? "偏好已保存；只有获准运行的后台才能应用。" : "未保存，配置或身份可能已变化。"
-            busy = false
-            s.refresh()
-        }
-    }
-    var body: some View {
-        if let value = s.genericProfile, value.saved {
-            BoxGroup("通用 Base Network 模式", foot:"设置保存至本机通用配置。路由启用仍需要已授权的 v1 后台；旧版站点服务不受这些偏好影响。"){
-                Item(value.profileName ?? "Base Network", value.runtimeState == "not-activated" ? "尚未激活后台" : "需以实际运行状态为准","network"){
-                    Button("刷新"){s.refresh()}.disabled(busy || s.loading || s.preview)
-                }
-                Line()
-                ForEach(NetMode.allCases){mode in
-                    Button{
-                        let currentFallback = value.profileFallback ?? false
-                        s.confirm("保存「"+mode.title+"」？","获准运行的通用后台可能改变网络路径。当前配置不自动安装或启动后台。",action:"保存"){change(mode.rawValue,fallback:currentFallback)}
-                    } label: {
-                        Item(mode.title,mode.detail,mode.symbol){
-                            Image(systemName:value.profileMode==mode.rawValue ? "checkmark.circle.fill":"circle")
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(busy)
-                    Line()
-                }
-                Button{
-                    s.confirm("保留当前已选出口？","仅使用当前已选、已授权的同一出口。即使网络位置未确认或网段重叠，也只应用签名的公开 IPv4 直连前缀；不管理冲突内网、不切换或释放出口、不允许故障回退。须先经管理员安装授权并停用其他控制器。",action:"保存"){change("preserve-exit",fallback:false)}
-                } label:{
-                    Item("保留出口 · 仅公网分流",value.allowPreservedExit == true ? "管理员已授权该受限模式":"需生成并安装专门授权的后台候选","lock.shield"){
-                        Image(systemName:value.profileMode=="preserve-exit" ? "checkmark.circle.fill":"circle")
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(busy || value.allowPreservedExit != true)
-                Line()
-                Item("允许故障回退到本地","启用后出口故障可能使流量直接经当地网络发出。","arrow.uturn.backward"){
-                    Toggle("允许回退",isOn:Binding(get:{value.profileFallback ?? false},set:{newValue in
-                        s.confirm("调整故障回退？","改变通用后台的本地回退策略。",action:"保存"){change(value.profileMode ?? "direct",fallback:newValue)}
-                    })).labelsHidden().toggleStyle(.switch).disabled(busy || value.profileMode=="preserve-exit")
-                }
-                if !message.isEmpty{Hint(message).padding(12)}
-            }
-        } else if busy {
-            ProgressView().controlSize(.small).padding(6)
-        }
-    }
-}
-
 struct GenericRulesSync: View {
     @EnvironmentObject private var s: Store
     @State private var busy = false
@@ -290,7 +231,7 @@ struct GenericInstallControls: View {
                     Menu("生成候选…"){
                         Button("干净安装"){prepare()}
                         Button("干净安装 · 授权保留出口"){
-                            s.confirm("授权受限公网分流候选？","仅适用于已经单独安全停用其他路线控制器的 Mac。系统管理员安装后，仍需要选择保留出口模式。不会自动接管既有退出节点所有权。",action:"生成"){prepare(preserveExit:true)}
+                            s.confirm("授权受限公网分流候选？","仅适用于已经单独安全停用其他路线控制器的 Mac。仅供兼容已有保留出口策略，不能据此取得出口所有权。不会自动接管既有退出节点所有权。",action:"生成"){prepare(preserveExit:true)}
                         }
                         Button("通用升级 / 重新授权"){
                             s.confirm("生成通用升级候选？","核对已安装组件与旧策略代数，备份后替换。须先停用旧用户代理；不会改变账号、发布者或 Base Network 身份。失败时恢复原组件。",action:"生成"){prepare(upgrade:true)}

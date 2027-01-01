@@ -180,6 +180,31 @@ static int prune(const struct table *old, const struct table *wanted) {
     }
     return 0;
 }
+/* Coverage is independent of ownership. A pre-existing prefix may be
+ * usable without being ours. Check the final dump, including more-specific
+ * routes which can override even a correctly installed managed prefix.
+ * Both tables are sorted and wanted prefixes are disjoint. */
+static int report_coverage(const struct table *wanted, const struct table *plan) {
+    size_t covered = 0, j = 0;
+    for (size_t i = 0; i < wanted->n; ++i) {
+        const struct entry *w = &wanted->rows[i];
+        while (j < current.n && compare(&current.rows[j], w) < 0) ++j;
+        if (j == current.n || compare(&current.rows[j], w)) continue;
+        bool good = true;
+        for (; j < current.n; ++j) {
+            const struct entry *r = &current.rows[j];
+            if ((r->key.dst & mask(w->key.bits)) != w->key.dst) break;
+            if (r->gw != w->gw || r->index != w->index || !physical_ip || r->ifa != physical_ip ||
+                (r->flags & (RTF_UP | RTF_GATEWAY | FORBIDDEN)) != (RTF_UP | RTF_GATEWAY) ||
+                !!(r->flags & RTF_HOST) != (r->key.bits == 32) ||
+                (j && !compare(r, &current.rows[j - 1]))) good = false;
+        }
+        if (good) ++covered;
+    }
+    printf("managed=%zu covered=%zu conflicts=%zu\n", plan->n, covered, wanted->n - covered);
+    return covered == wanted->n ? 0 : 3;
+}
+
 /* The ledger is written before a batch, so an interrupted apply or clear can
  * always be retried. Never take ownership on the basis of flags alone. */
 static int sync_routes(const struct table *wanted, const struct table *old) {
@@ -197,11 +222,7 @@ static int sync_routes(const struct table *wanted, const struct table *old) {
         }
         push(&plan, e);
     }
-    size_t skipped = wanted->n - plan.n;
-    if (plan.n == kept && kept == old->n) {
-        printf("kept=%u skipped=%zu\n", kept, skipped);
-        return 0;
-    }
+    if (plan.n == kept && kept == old->n) return report_coverage(wanted, &plan);
     save_state(&plan);
     int failed = 0;
     for (size_t i = 0; i < plan.n; i++) {
@@ -226,8 +247,7 @@ static int sync_routes(const struct table *wanted, const struct table *old) {
         if (!prune(&plan, NULL)) save_state(&empty);
         return 1;
     }
-    printf("managed=%zu kept=%u skipped=%zu\n", plan.n, kept, skipped);
-    return 0;
+    return report_coverage(wanted, &plan);
 }
 
 #ifndef MS_TEST
@@ -396,9 +416,10 @@ static void resolve_gateway(void) {
 int main(int argc, char **argv) {
     static struct table old, wanted;
     bool clear = argc == 2 && !strcmp(argv[1], "clear");
-    bool check = argc == 4 && !strcmp(argv[1], "check");
+    bool offline = argc == 5 && !strcmp(argv[4], "--offline");
+    bool check = (argc == 4 || offline) && !strcmp(argv[1], "check");
     bool apply = argc == 4 && !strcmp(argv[1], "apply");
-    if (!clear && !apply && !check) errx(2, "usage: msroute clear | {check|apply} cidrFile gatewayIPv4");
+    if (!clear && !apply && !check) errx(2, "usage: msroute clear | apply cidrFile gatewayIPv4 | check cidrFile gatewayIPv4 [--offline]");
     if (!check && (geteuid() != 0 || getuid() != 0)) errx(1, "requires root");
     umask(077);
     if (!clear) {
@@ -406,7 +427,7 @@ int main(int argc, char **argv) {
             (gateway >> 24) >= 224 || (gateway >> 16) == 0xa9fe || (gateway & mask(15)) == 0xc6120000 ||
             (gateway & mask(10)) == 0x64400000)
             errx(2, "invalid gateway");
-        resolve_gateway();
+        if (!offline) resolve_gateway();
         int file = open(argv[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
         struct stat st;
         if (file < 0 || fstat(file, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > (2 << 20))
@@ -417,7 +438,7 @@ int main(int argc, char **argv) {
         fclose(in);
         if (!wanted.n) errx(1, "empty CIDR file");
         printf("validated=%zu gateway_available=%s interface_index=%u\n", wanted.n,
-               physical_ip ? "yes" : "no", physical_index);
+               offline ? "not-checked" : physical_ip ? "yes" : "no", physical_index);
         if (check) return 0;
         if (!physical_ip) errx(1, "gateway is not an active en* default");
     }

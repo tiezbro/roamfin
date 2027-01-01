@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.2 — Network modes and overview (controlled preview)
+
+- Default new authorized profiles to automatic local access at Base and signed IPv4 split routing away. Scope manual local access to the observed gateway pair and keep full exit across network changes.
+- Retry failed operations without automatic local fallback. Respect independent Tailscale selections and releases across unrelated preference changes.
+- Show only confirmed modes, with separate service indicators, five contextual explanations and a single overview topology. Measure bounded HTTPS timings and authorized router RTTs only while visible.
+- Report partial signed-route coverage and conflicting full-exit paths as degraded; verify the router’s longest matching route before measuring latency. Preserve independent routes and distinguish delayed exit confirmation from a manual switch.
+- Keep the public distribution app-only. The historical field acceptance gaps remain open.
+
 ## v0.2.1 — Roaming, recovery and authorization fixes (controlled preview)
 
 - Protect manually selected exits during automatic selection failures, suspend/resume and physical-network changes. Recheck current evidence before route changes.

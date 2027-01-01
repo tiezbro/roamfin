@@ -30,14 +30,14 @@ type backend interface {
 	set(settings, bool, bool) error
 }
 type agent struct {
-	dir                                            string
-	sys                                            backend
-	cfg                                            settings
-	last                                           link
-	lastAction                                     string
-	paused                                         bool
-	checkNext, retry, refresh, manual, nextInspect time.Time
-	failures                                       int
+	dir                                     string
+	sys                                     backend
+	cfg                                     settings
+	last                                    link
+	lastAction                              string
+	paused                                  bool
+	checkNext, refresh, manual, nextInspect time.Time
+	failures                                int
 }
 
 func (a *agent) path(file string) string { return filepath.Join(a.dir, file) }
@@ -172,27 +172,26 @@ func (a *agent) step(now time.Time) {
 	original := defaults()
 	workerConflict := split && l.Gateway == original.OfficeGateway && (c.OfficeGateway != original.OfficeGateway || c.OfficeMAC != original.OfficeMAC) && a.sys.network(original).Mode != "away"
 	if workerConflict {
-		wantExit = false
-		split = false
+		a.clear()
+		a.say("网络识别条件冲突，保留当前出口")
+		return
 	}
 	owned := a.owns()
 	v, err := a.sys.snapshot(c)
 	if err != nil || !v.Running {
 		a.clear()
-		if owned != "" && a.sys.still(owned) {
-			a.failures++
-			if !wantExit || paused || (c.Fallback && a.failures >= c.Failures) {
-				if a.change(false, c.LANEnabled && !office, owned) {
-					a.retry = now.Add(time.Duration(c.RetrySeconds) * time.Second)
-					a.say("出口状态异常，已恢复当地网络")
-					return
-				}
-			}
-		}
 		a.say("等待 Tailscale 上线")
 		return
 	}
-	accept := !workerConflict && v.Offers && c.LANEnabled && (!office || wantExit)
+	if v.Mismatch || v.ExitID != "" && v.ExitID != owned {
+		if owned != "" && v.ExitID != "" && v.ExitID != owned {
+			os.Remove(a.path("managed"))
+		}
+		a.clear()
+		a.say("出口身份不匹配或由用户手动选择，保留当前出口")
+		return
+	}
+	accept := v.Offers && c.LANEnabled && (!office || wantExit)
 	if v.ExitID != "" && v.ExitID != c.ExitID {
 		a.clear()
 		if owned != "" && v.ExitID == owned && a.change(false, accept, owned) {
@@ -211,14 +210,6 @@ func (a *agent) step(now time.Time) {
 		} else {
 			a.say("已暂停自动切换")
 		}
-		return
-	}
-	if v.Mismatch {
-		a.clear()
-		if owned != "" && v.ExitID == owned && a.sys.still(owned) {
-			a.change(false, false, owned)
-		}
-		a.say("出口节点 ID 与地址未匹配，请检查 Tailscale 节点")
 		return
 	}
 	lanWarning := !office && c.LANEnabled && !v.Offers
@@ -240,9 +231,7 @@ func (a *agent) step(now time.Time) {
 				log.Println("已同步国内 IPv4 前缀", count)
 			}
 		}
-		if workerConflict {
-			a.say("当前网络仍被路由服务识别为原办公室，保留本地直连")
-		} else if lanWarning {
+		if lanWarning {
 			a.say("本地直连，未发现指定的办公室子网")
 		} else if office {
 			a.say("办公室直连，保留 Tailscale 私网")
@@ -260,7 +249,7 @@ func (a *agent) step(now time.Time) {
 		os.Remove(a.path("managed"))
 		a.manual = now.Add(10 * time.Minute)
 	}
-	if v.ExitID == "" && (now.Before(a.manual) || now.Before(a.retry)) {
+	if v.ExitID == "" && now.Before(a.manual) {
 		a.say("保留当地出口，等待重试")
 		return
 	}
@@ -287,13 +276,6 @@ func (a *agent) step(now time.Time) {
 		if a.change(true, accept, "") {
 			a.checkNext = time.Time{}
 			a.say("已选择办公室出口，正在核对连通性")
-		}
-		return
-	}
-	if owned == c.ExitID && a.failures >= c.Failures && c.Fallback {
-		if a.change(false, accept, owned) {
-			a.retry = now.Add(time.Duration(c.RetrySeconds) * time.Second)
-			a.say("办公室出口失联，已退回当地网络")
 		}
 		return
 	}

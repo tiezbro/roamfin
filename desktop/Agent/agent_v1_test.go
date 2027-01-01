@@ -26,6 +26,11 @@ func TestAgentRequiresConsecutivePhysicalSamples(t *testing.T) {
 	if next.stableAfter(first, next.started.Add(time.Minute)) {
 		t.Fatal("slept during observation")
 	}
+	next.epoch++
+	if next.stableAfter(first, next.started) {
+		t.Fatal("new worker epoch reused previous sample")
+	}
+	next.epoch--
 	next.generation++
 	if next.stableAfter(first, next.started) {
 		t.Fatal("new worker generation reused previous sample")

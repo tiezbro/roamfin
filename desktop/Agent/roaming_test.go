@@ -41,7 +41,7 @@ func roaming(t *testing.T) *roamingFixture {
 		t.Fatal(err)
 	}
 	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "fixture", IPv4: netip.MustParseAddr("100.101.102.10"), Online: true}
-	f := &roamingFixture{a: v1Agent{u: u, store: store}, now: time.Now().UTC(), session: identity.Session{Observation: o, TargetOffered: true, TargetOnline: true, DNSReady: true}}
+	f := &roamingFixture{a: v1Agent{u: u, store: store}, now: time.Now().UTC(), session: identity.Session{Observation: o, TargetConfirmed: true, TargetDualStack: true, TargetOffered: true, TargetOnline: true, DNSReady: true}}
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -63,15 +63,16 @@ func roaming(t *testing.T) *roamingFixture {
 		t.Fatal(err)
 	}
 	fp, _ := rt.ProfileFingerprint(b, p.Binding)
-	f.worker = rt.WorkerStatus{Protocol: 1, Epoch: 1, Generation: 1, BindingFingerprint: fp, State: "observing"}
+	f.worker = rt.WorkerStatus{Protocol: 1, ModePolicy: true, Build: agentBuild, Epoch: 1, Generation: 1, BindingFingerprint: fp, State: "observing", RoutesCleared: true}
 	f.path = identity.PhysicalPath{Gateway: "192.168.77.1", Source: "192.168.77.2", Prefix: "192.168.77.0/24", MAC: "02:00:00:00:77:01", Interface: "en0"}
 	f.ops = agentOps{
-		now:      func() time.Time { return f.now },
-		local:    func() (identity.User, identity.Observation, error) { return u, o, nil },
-		worker:   func(now time.Time) (rt.WorkerStatus, error) { f.worker.ObservedAt = now; return f.worker, nil },
-		session:  func(identity.User, string, string) (identity.Session, error) { return f.session, nil },
-		physical: func() (identity.PhysicalPath, error) { return f.path, nil },
-		tunnel:   func(string) bool { return f.session.SelectedID == b.ExitID },
+		now:       func() time.Time { return f.now },
+		local:     func() (identity.User, identity.Observation, error) { return u, o, nil },
+		worker:    func(now time.Time) (rt.WorkerStatus, error) { f.worker.ObservedAt = now; return f.worker, nil },
+		session:   func(identity.User, string, string) (identity.Session, error) { return f.session, nil },
+		physical:  func() (identity.PhysicalPath, error) { return f.path, nil },
+		dualStack: func(string) bool { return true },
+		tunnel:    func(string) bool { return f.session.SelectedID == b.ExitID },
 		syncRules: func(context.Context, identity.User, identity.Observation, time.Time) (ruleservice.SyncResult, error) {
 			f.syncs++
 			return ruleservice.SyncResult{Revision: 1, Expires: r.Expires}, nil
@@ -125,28 +126,35 @@ func TestRoamingReturn(t *testing.T) {
 	}
 }
 
-func TestRoamingFailedReselection(t *testing.T) {
+func TestRoamingNoFallback(t *testing.T) {
 	f := roaming(t)
-	if _, err := f.a.store.SetPreferences(uint32(f.a.u.UID), f.session.Observation, "auto", true, 1, f.now); err != nil {
-		t.Fatal(err)
-	}
 	f.poll()
 	f.poll()
-	// An explicit fallback releases the first selection. Its confirmation
-	// window must not carry over into the failed retry.
+	f.poll()
 	f.session.TargetOnline = false
-	f.poll()
+	for range 15 {
+		f.poll()
+	}
+	if len(f.changes) != 1 || f.session.SelectedID == "" || f.a.lastAction != "degraded-full" {
+		t.Fatal(f.changes, f.a.lastAction)
+	}
 	f.session.TargetOnline = true
+	f.poll()
+	if len(f.changes) != 1 || f.a.lastAction != "degraded-full" {
+		t.Fatal("expired rules released exit")
+	}
+}
+
+func TestFailedSelectionDoesNotClaimManualTarget(t *testing.T) {
+	f := roaming(t)
 	f.fail = true
 	f.poll()
-	if len(f.changes) != 3 || !f.changes[0] || f.changes[1] || !f.changes[2] {
-		t.Fatal(f.changes)
-	}
+	f.poll()
 	f.session.SelectedID = "nExampleGateway"
 	f.poll()
 	own, err := f.a.store.ReadOwnership(uint32(f.a.u.UID))
 	if err != nil || own.Phase != "manual-hold" {
-		t.Fatal("claimed manual exit after failure", own.Phase, err)
+		t.Fatal(own, err)
 	}
 }
 
@@ -179,7 +187,7 @@ func TestRoamingDecisionRaces(t *testing.T) {
 			f.ops.syncRules = func(_ context.Context, u identity.User, o identity.Observation, now time.Time) (ruleservice.SyncResult, error) {
 				switch tc {
 				case "preferences":
-					if _, err := f.a.store.SetPreferences(uint32(u.UID), o, "direct", false, 1, now); err != nil {
+					if _, err := f.a.store.SetPreferences(uint32(u.UID), o, "full", false, 1, now); err != nil {
 						t.Fatal(err)
 					}
 				case "physical":
@@ -268,7 +276,7 @@ func TestRoamingReleaseFailureThenExternalSelection(t *testing.T) {
 	f.poll()
 	f.poll()
 	uid := uint32(f.a.u.UID)
-	if own, err := f.a.store.ReadOwnership(uid); err != nil || own.Phase != "owned" || len(f.changes) != 2 || f.changes[1] {
+	if own, err := f.a.store.ReadOwnership(uid); err != nil || own.Phase != "releasing" || len(f.changes) != 2 || f.changes[1] {
 		t.Fatal("failed release lost ownership", own.Phase, f.changes, err)
 	}
 	f.fail = false
@@ -314,5 +322,292 @@ func TestRoamingPreservedExitDuringWake(t *testing.T) {
 	}
 	if _, err := f.a.store.ReadOwnership(uid); !os.IsNotExist(err) || len(f.changes) != 0 {
 		t.Fatal("preserved mode claimed an exit")
+	}
+}
+
+func (f *roamingFixture) choose(t *testing.T, mode string, resume bool) {
+	t.Helper()
+	uid := uint32(f.a.u.UID)
+	p, err := f.a.store.Load(uid, f.session.Observation, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := ""
+	if mode == "direct" {
+		network = rt.NetworkKey(f.path.Gateway, f.path.MAC)
+	}
+	if _, err = f.a.store.ChooseMode(uid, f.session.Observation, mode, network, resume, p.Preferences.Revision, f.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOverrideSurvivesDHCPAndWakeUntilDifferentGateway(t *testing.T) {
+	f := roaming(t)
+	f.poll()
+	f.poll()
+	f.poll()
+	f.choose(t, "direct", false)
+	f.poll()
+	f.poll()
+	if len(f.changes) != 2 || f.changes[1] {
+		t.Fatal("did not release", f.changes)
+	}
+	f.a = v1Agent{u: f.a.u, store: f.a.store}
+	f.now = f.now.Add(17 * time.Second)
+	f.path.Source = "192.168.77.3"
+	f.poll()
+	f.poll()
+	uid := uint32(f.a.u.UID)
+	check := func(mode string) {
+		p, e := f.a.store.Load(uid, f.session.Observation, f.now)
+		if e != nil || p.Preferences.Mode != mode {
+			t.Fatal(mode, p.Preferences, e)
+		}
+	}
+	check("direct")
+	f.path.MAC = ""
+	f.poll()
+	check("direct")
+	f.path.MAC = "02:00:00:00:77:02"
+	f.poll()
+	check("direct")
+	f.poll()
+	check("auto")
+	f.path.MAC = "02:00:00:00:77:01"
+	f.poll()
+	f.poll()
+	check("auto")
+	if len(f.changes) != 2 {
+		t.Fatal("changed exit on expired rules", f.changes)
+	}
+}
+
+func TestPersistentFullAndExplicitExit(t *testing.T) {
+	f := roaming(t)
+	f.choose(t, "full", true)
+	f.poll()
+	f.poll()
+	f.poll()
+	if f.a.lastAction != "full-exit" {
+		t.Fatal(f.a.lastAction)
+	}
+	f.worker.RoutesCleared = false
+	f.poll()
+	if f.a.lastAction != "degraded-full" {
+		t.Fatal(f.a.lastAction)
+	}
+	f.worker.RoutesCleared = true
+	f.ops.dualStack = func(string) bool { return false }
+	f.poll()
+	if f.a.lastAction != "degraded-full" {
+		t.Fatal(f.a.lastAction)
+	}
+	f.ops.dualStack = func(string) bool { return true }
+	f.choose(t, "split", true)
+	f.poll()
+	if f.a.lastAction != "split lease published" || len(f.changes) != 1 {
+		t.Fatal("unnecessary teardown", f.changes)
+	}
+	f.choose(t, "full", true)
+	f.a = v1Agent{u: f.a.u, store: f.a.store}
+	f.now = f.now.Add(time.Hour)
+	f.path = identity.PhysicalPath{Gateway: "192.168.50.1", MAC: "02:00:00:00:50:01", Prefix: "192.168.50.0/24", Source: "192.168.50.8", Interface: "en0"}
+	f.poll()
+	f.poll()
+	if f.a.lastAction != "full-exit" || len(f.changes) != 1 {
+		t.Fatal(f.a.lastAction, f.changes)
+	}
+	f.choose(t, "split", true)
+	f.poll()
+	if len(f.changes) != 2 || f.changes[1] {
+		t.Fatal("home split should release")
+	}
+}
+func TestManualReleaseNeedsExplicitResume(t *testing.T) {
+	for _, preselected := range []bool{false, true} {
+		f := roaming(t)
+		if preselected {
+			f.session.SelectedID = "nExampleGateway"
+		}
+		f.poll()
+		f.poll()
+		f.poll()
+		f.session.SelectedID = ""
+		f.poll()
+		n := len(f.changes)
+		f.choose(t, "full", false)
+		f.poll()
+		f.poll()
+		if len(f.changes) != n || f.a.lastAction != "respect-manual" {
+			t.Fatal("lost manual hold")
+		}
+		f.choose(t, "full", true)
+		f.poll()
+		if len(f.changes) != n+1 {
+			t.Fatal("did not resume")
+		}
+	}
+}
+func TestFailedSelectionRetriesWithoutFallback(t *testing.T) {
+	f := roaming(t)
+	f.choose(t, "full", true)
+	f.fail = true
+	for range 9 {
+		f.poll()
+	}
+	if len(f.changes) != 3 || f.a.lastAction != "exit retry backoff" {
+		t.Fatal(f.changes, f.a.lastAction)
+	}
+	f.fail = false
+	f.now = f.now.Add(90 * time.Second)
+	f.poll()
+	f.poll()
+	f.poll()
+	if len(f.changes) != 4 || f.a.lastAction != "full-exit" {
+		t.Fatal(f.changes, f.a.lastAction)
+	}
+}
+func TestExitChangeRequiresObservedResult(t *testing.T) {
+	f := roaming(t)
+	f.choose(t, "full", true)
+	f.poll()
+	f.poll()
+	f.session.TargetConfirmed = false
+	f.poll()
+	uid := uint32(f.a.u.UID)
+	if o, e := f.a.store.ReadOwnership(uid); e != nil || o.Phase != "pending" {
+		t.Fatal(o, e)
+	}
+	f.session.TargetConfirmed = true
+	f.poll()
+	f.poll()
+	f.choose(t, "direct", true)
+	f.poll()
+	f.session.SelectedID = "nExampleGateway"
+	f.poll()
+	if o, e := f.a.store.ReadOwnership(uid); e != nil || o.Phase != "releasing" {
+		t.Fatal(o, e)
+	}
+	f.session.SelectedID = ""
+	f.poll()
+	if _, e := f.a.store.ReadOwnership(uid); !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+}
+
+func TestBaseOverlapAndReturn(t *testing.T) {
+	f := roaming(t)
+	f.choose(t, "auto", false)
+	f.path = identity.PhysicalPath{Gateway: "192.168.50.1", MAC: "02:00:00:00:50:01", Prefix: "192.168.50.0/24", Source: "192.168.50.2", Interface: "en0"}
+	f.poll()
+	f.poll()
+	if f.a.location != rt.AtBase || len(f.changes) != 0 {
+		t.Fatal(f.a.location, f.changes)
+	}
+	f.path.MAC = "02:00:00:00:50:02"
+	f.poll()
+	if f.a.location != rt.Waiting || len(f.changes) != 0 {
+		t.Fatal("changed on first sample")
+	}
+	f.poll()
+	f.poll()
+	raw, err := os.ReadFile(filepath.Join(f.a.store.Dir, "lease-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := rt.DecodeLease(raw)
+	if err != nil || !lease.PublicOverlap || lease.PreserveExit || f.a.location != rt.Conflict {
+		t.Fatal(lease, err)
+	}
+	f.path.MAC = "02:00:00:00:50:01"
+	f.poll()
+	f.poll()
+	f.poll()
+	if len(f.changes) != 2 || !f.changes[0] || f.changes[1] || f.session.SelectedID != "" || f.a.location != rt.AtBase {
+		t.Fatal(f.changes, f.a.location)
+	}
+}
+
+func TestDelayedSelectionRecovery(t *testing.T) {
+	for _, mode := range []string{"full", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			f := roaming(t)
+			f.choose(t, mode, true)
+			f.poll()
+			f.poll()
+			f.session.TargetConfirmed, f.session.TargetOnline = false, false
+			for range 6 {
+				f.poll()
+			}
+			if f.a.owned || f.a.lastAction != "waiting for selected exit" || len(f.changes) != 1 {
+				t.Fatal(f.a.owned, f.a.lastAction, f.changes)
+			}
+			f.session.TargetConfirmed, f.session.TargetOnline = true, true
+			f.poll()
+			f.poll()
+			expected := map[string]string{"auto": "split lease published", "full": "full-exit"}
+			if !f.a.owned || f.a.lastAction != expected[mode] || len(f.changes) != 1 {
+				t.Fatal(f.a.owned, f.a.lastAction, f.changes)
+			}
+		})
+	}
+}
+
+func TestPendingDoesNotClaimUnprovenOrManualSelection(t *testing.T) {
+	for _, action := range []string{"released", "other", "restart", "restart-released", "late-first-observation", "command-error"} {
+		t.Run(action, func(t *testing.T) {
+			f := roaming(t)
+			f.choose(t, "full", true)
+			f.fail = action == "command-error"
+			f.poll()
+			f.poll()
+			f.session.TargetConfirmed = false
+			if action != "late-first-observation" && !f.fail {
+				f.poll()
+			}
+			switch action {
+			case "released":
+				f.session.SelectedID = ""
+				f.poll()
+			case "other":
+				f.session.SelectedID = "nOther"
+				f.poll()
+			case "restart", "restart-released":
+				f.a = v1Agent{u: f.a.u, store: f.a.store}
+				if action == "restart-released" {
+					f.session.SelectedID = ""
+					f.poll()
+					f.poll()
+				}
+			case "late-first-observation":
+				f.now = f.now.Add(time.Minute)
+			}
+			f.session.SelectedID, f.session.TargetConfirmed = "nExampleGateway", true
+			f.poll()
+			f.poll()
+			if f.a.owned || f.a.lastAction != "respect-manual" || len(f.changes) != 1 {
+				t.Fatal(f.a.owned, f.a.lastAction, f.changes)
+			}
+		})
+	}
+}
+
+func TestPartialCoverageKeepsAuthorizedLeaseAndExit(t *testing.T) {
+	f := roaming(t)
+	f.poll()
+	f.poll()
+	f.poll()
+	f.worker.State = "route-partial"
+	f.worker.RoutesCleared = false
+	f.worker.Coverage = &rt.RouteCoverage{Covered: 1, Conflicts: 1}
+	f.poll()
+	if !f.a.owned || f.a.lastAction != "split lease published" || len(f.changes) != 1 || f.a.sequence != 2 {
+		t.Fatal(f.a.owned, f.a.lastAction, f.changes, f.a.sequence)
+	}
+	f.worker.State = "route-active"
+	f.worker.Coverage = &rt.RouteCoverage{Covered: 2}
+	f.poll()
+	if f.a.sequence != 3 || len(f.changes) != 1 {
+		t.Fatal(f.a.sequence, f.changes)
 	}
 }

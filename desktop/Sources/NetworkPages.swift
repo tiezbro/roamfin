@@ -1,35 +1,58 @@
 import SwiftUI
 
 struct ModePage:View {
-    @EnvironmentObject var s:Store
-    var body:some View{
-        Detail{
-            GenericModeControls()
-            if s.genericProfile?.profileStatus != "profile-saved" {
-            BoxGroup("上网方式",foot:"使用远端出口时，Tailscale 同时处理 DNS。手动选择的其他出口会保留。"){
-                ForEach(NetMode.allCases){m in
-                    if m != .auto { Line() }
-                    Button { s.mode(m) }label:{
-                        Item(m.title,m.detail,m.symbol,m == .auto ? .blue : m == .direct ? .teal : m == .split ? .indigo:.orange){
-                            Image(systemName:s.settings.mode == m ? "checkmark.circle.fill":"circle")
-                                .font(.system(size:21)).foregroundStyle(s.settings.mode == m ? Color.accentColor:Color.secondary.opacity(0.35))
-                        }.padding(.vertical,5).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(s.readOnly || s.busy || s.last.paused || !s.last.running || s.last.version=="unknown")
-                        .accessibilityAddTraits(s.settings.mode == m ? .isSelected:[])
+    @EnvironmentObject private var s:Store
+    @State private var hover:NetMode?
+    @FocusState private var focus:NetMode?
+    private var model:ModePresentation {ModePresentation(reading:s.last,hover:hover)}
+    private func choose(_ mode:NetMode) {
+        hover=nil
+        s.chooseMode(mode)
+    }
+    private func card(_ mode:NetMode)->some View {
+        let selected=model.actual==mode
+        return Button {choose(mode)} label:{
+            VStack(spacing:9){
+                Image(systemName:mode.symbol).font(.system(size:25,weight:.medium)).frame(height:30)
+                Text(mode.title).font(.system(size:15,weight:.semibold))
+                Text(selected ? "已生效":mode == .split ? "恢复自动":mode == .full ? "持续使用":s.last.isOffice ? "恢复自动":"仅此网络")
+                    .font(.callout).foregroundStyle(selected ? Color.accentColor:.secondary)
+            }.frame(maxWidth:.infinity,minHeight:123)
+             .background(selected ? Color.accentColor.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:16))
+             .background(Color.pane,in:RoundedRectangle(cornerRadius:16))
+             .overlay(RoundedRectangle(cornerRadius:16).stroke(selected || focus==mode ? Color.accentColor:hover==mode ? .secondary:.hair,lineWidth:selected || focus==mode ? 1.6:0.8))
+             .overlay(alignment:.topTrailing){
+                 if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor).padding(12)}
+             }.contentShape(Rectangle())
+        }.buttonStyle(.plain).focusable().focused($focus,equals:mode)
+         .onKeyPress(keys:[.return,.space],phases:.down){_ in choose(mode);return .handled}
+         .onHover{inside in if inside {hover=mode} else if hover==mode {hover=nil}}
+         .accessibilityIdentifier("mode."+mode.rawValue).accessibilityAddTraits(selected ? .isSelected:[])
+         .disabled(s.busy)
+    }
+    var body:some View {
+        Detail {
+            VStack(spacing:14) {
+                HStack {
+                    StatusText(s.last.locationSummary,s.last.good ? .green:.secondary)
+                    Spacer()
+                    Text(model.policy).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                }.padding(.horizontal,3)
+                HStack(spacing:12){ForEach(ModePresentation.cards){card($0)}}
+                Hint(model.guidance).frame(maxWidth:.infinity,alignment:.leading)
+            }
+            BoxGroup(model.heading) {
+                ForEach(model.rows,id:\.title){row in
+                    if row.title != "国内公网" {Line()}
+                    HStack(spacing:12) {
+                        Glyph(row.symbol)
+                        Text(row.title).fontWeight(.medium).frame(width:65,alignment:.leading)
+                        Text(row.detail).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Spacer(minLength:0)
+                    }.padding(.horizontal,16).padding(.vertical,8).frame(minHeight:55)
                 }
             }
-            BoxGroup("自动切换"){
-                Item(s.last.paused ? "已暂停":"网络切换",s.last.stateLine,"bolt.horizontal.circle.fill",.green){
-                    Button(s.last.paused ? "恢复管理":"暂停管理"){s.pause()}.disabled(s.readOnly || !s.last.running || s.busy)
-                }
-                Line()
-                Item("出口故障回退",s.settings.fallback ? "连续 \(s.settings.failures) 次检查失败后回到当地网络，\(s.settings.retrySeconds) 秒后重试。":"保持已选择的出口，网络中断时需要手动切换。","arrow.uturn.backward",.orange){
-                    Button("编辑…"){s.sheet = .recovery}.disabled(!s.last.isCurrent)
-                }
-            }
-            Integration()
-            }
-        }
+        }.onDisappear{hover=nil}
     }
 }
 struct OfficePage:View {
@@ -175,7 +198,7 @@ struct EditSheet:View{
         if case .entry(let r)=which{_entry=State(initialValue:r)}else{_entry=State(initialValue:Resource(label:"",url:""))}
         _lines=State(initialValue:profile.viaOffice.joined(separator:"\n"))
     }
-    var title:String{switch kind{case .network:"Base Network";case .rules:"分流规则";case .recovery:"故障回退";case .entry:"服务入口";case .ruleList:"国内 IPv4 地址库"}}
+    var title:String{switch kind{case .network:"Base Network";case .rules:"分流规则";case .entry:"服务入口";case .ruleList:"国内 IPv4 地址库"}}
     var body:some View{
         VStack(spacing:0){
             HStack{Text(title).font(.title2.bold());Spacer();if checking {ProgressView().controlSize(.small)}}.padding(22)
@@ -199,7 +222,7 @@ struct EditSheet:View{
             }.padding(18)
         }.frame(width:510)
     }
-    var height:CGFloat{switch kind{case .entry:178;case .recovery:250;case .network:385;default:358}}
+    var height:CGFloat{switch kind{case .entry:178;case .network:385;default:358}}
     @ViewBuilder var fields:some View{
         switch kind {
         case .network:
@@ -224,11 +247,6 @@ struct EditSheet:View{
                 TextEditor(text:$lines).font(.system(.body,design:.monospaced)).frame(height:96)
                 Text("每行一个公开 IPv4 或 CIDR，例如 1.1.8.1 或 1.1.8.0/24。移除一行即可删除例外。").font(.callout).foregroundStyle(.secondary)
             }
-        case .recovery:
-            Toggle("出口失联后使用当地网络",isOn:$config.fallback)
-            Stepper("连续失败　\(config.failures) 次",value:$config.failures,in:1...10).disabled(!config.fallback)
-            Stepper("重试间隔　\(config.retrySeconds) 秒",value:$config.retrySeconds,in:15...3600,step:15).disabled(!config.fallback)
-            Text("回退期间公网连接将通过当地网络发出。关闭回退后，出口不可用时可能无法上网。").font(.callout).foregroundStyle(.secondary)
         case .entry:
             TextField("名称",text:$entry.label)
             TextField("地址",text:$entry.url)

@@ -48,7 +48,7 @@ func decide(mode, exit string, offers, accept, healthy, owned bool) string {
 		}
 		return "respect"
 	}
-	if exit == "other" {
+	if exit == "other" || exit == "office" && !owned {
 		return "respect"
 	}
 	if mode == "office" {

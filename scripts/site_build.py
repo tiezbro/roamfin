@@ -39,6 +39,7 @@ FILES = (
     "desktop/Sources/RoamfinApp.swift", "desktop/Sources/Store.swift",
     "desktop/Sources/Elements.swift", "desktop/Sources/LocalLink.swift",
     "desktop/Sources/ServiceController.swift", "desktop/Sources/NetworkPages.swift",
+    "desktop/Sources/ModePresentation.swift", "desktop/Sources/TopologyProbe.swift",
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
     "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",

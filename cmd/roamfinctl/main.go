@@ -66,8 +66,37 @@ type inspector struct {
 	AgentObserved      int64    `json:"agentObservedAt,omitempty"`
 	ObservedGateway    string   `json:"profileObservedGateway,omitempty"`
 	ObservedMAC        string   `json:"profileObservedMac,omitempty"`
+	ObservedInterface  string   `json:"observedInterface,omitempty"`
+	ObservedSource     string   `json:"observedSource,omitempty"`
+	Generation         uint64   `json:"networkGeneration,omitempty"`
+	RoutesCleared      bool     `json:"routesCleared,omitempty"`
+	RulesApplied       bool     `json:"rulesApplied,omitempty"`
+	Owned              bool     `json:"ownedExit,omitempty"`
+	Scoped             bool     `json:"networkPolicy,omitempty"`
+	Router             string   `json:"trustedRouter,omitempty"`
+	RouterLAN          string   `json:"routerLan,omitempty"`
 	RouterAlias        string   `json:"routerAlias,omitempty"`
 	ExitAlias          string   `json:"exitAlias,omitempty"`
+
+	Coverage       *rt.RouteCoverage `json:"routeCoverage,omitempty"`
+	DirectPrefixes []string          `json:"directPrefixes,omitempty"`
+}
+
+func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string) {
+	v.RuntimeState = worker.State
+	if worker.State != "route-active" && worker.State != "route-partial" {
+		return
+	}
+	if worker.RoutesCleared || digest == "" || worker.ActiveDigest != digest || worker.ActiveRevision != v.RuleRevision ||
+		worker.Coverage == nil || !worker.Coverage.Valid(v.RuleCount) {
+		v.RuntimeState = "route-unconfirmed"
+		return
+	}
+	v.Coverage = worker.Coverage
+	if worker.Coverage.Conflicts > 0 {
+		v.RuntimeState = "route-partial"
+	}
+	v.RulesApplied = v.RuntimeState == "route-active"
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -110,7 +139,12 @@ type verification struct {
 	DocumentDigest string                   `json:"documentDigest"`
 }
 
-func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
+type modeObservations struct {
+	worker   func(time.Time) (rt.WorkerStatus, error)
+	physical func() (physicalObservation, error)
+}
+
+func (observations modeObservations) run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	if len(args) == 0 {
 		return errors.New("usage: roamfinctl inspect | plan | verify | join | sync-rules | version")
 	}
@@ -121,7 +155,8 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		}
 		return json.NewEncoder(out).Encode(map[string]int{"protocol": cliProtocol})
 	case "inspect":
-		if len(args) != 1 {
+		includeRules := len(args) == 2 && args[1] == "--include-rules"
+		if len(args) != 1 && !includeRules {
 			return errors.New("unexpected inspect arguments")
 		}
 		u, o, e := probe()
@@ -147,7 +182,8 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 							v.ExitAlias = p.Binding.SSHExit
 						}
 						v.ProfileRevision = p.Preferences.Revision
-						v.ProfileFallback = p.Preferences.AllowFallback
+						v.Scoped = p.Preferences.NetworkPolicy
+						var digest string
 						v.ExitID = p.Base.ExitID
 						v.ExitIP = p.Base.ExitIPv4
 						v.LAN = p.Base.LAN
@@ -157,7 +193,11 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						if rule, e := cache.Current(now); e == nil {
 							if effective, e := rule.EffectiveDirect(); e == nil && len(effective) > 0 {
 								v.RuleRevision = rule.Revision
+								digest = rule.Digest
 								v.RuleCount = len(effective)
+								if includeRules {
+									v.DirectPrefixes = effective
+								}
 								v.RuleExpires = rule.Expires
 								if first, e := netip.ParsePrefix(effective[0]); e == nil {
 									v.RuleSample = first.Addr().String()
@@ -166,15 +206,25 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 						}
 						v.RuntimeState = "not-activated"
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
-							if worker, e := rt.ReadSystemStatus(now); e == nil && worker.BindingFingerprint == fp {
-								v.RuntimeState = worker.State
+							if worker, e := observations.worker(now); e == nil && worker.BindingFingerprint == fp {
+								v.inspectCoverage(worker, digest)
+								v.RoutesCleared = worker.RoutesCleared
+								if worker.ModePolicy {
+									v.Generation = worker.Generation
+								}
 								v.AllowPreservedExit = worker.AllowPreservedExit
 								v.WorkerObserved = worker.ObservedAt.Unix()
 								if agent, e := store.AgentStatus(uint32(u.UID), fp, now); e == nil && agent.Build == worker.Build {
 									v.AgentState = agent.State
+									v.ObservedInterface = agent.PhysicalInterface
+									v.ObservedSource = agent.PhysicalSource
+									v.Owned = agent.Owned
 									v.AgentObserved = agent.ObservedAt.Unix()
 									v.AgentBuild = agent.Build
-									if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
+									if agent.Revision != v.ProfileRevision || agent.Generation != 0 && (agent.Epoch != worker.Epoch || agent.Generation != worker.Generation) {
+										v.AgentState = "awaiting current observation"
+									} else if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
+										v.Router, v.RouterLAN = trustedRouter(p, agent)
 										v.Location = agent.Location
 										v.ObservedGateway = agent.PhysicalGateway
 										v.ObservedMAC = agent.PhysicalMAC
@@ -263,7 +313,7 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 	case "prepare-migration":
 		return prepareInstall(args[1:], out, probe, now, "migrate-site")
 	case "init-admin", "mode", "trust-sample":
-		return profileCommand(args[0], args[1:], out, probe, now)
+		return observations.profileCommand(args[0], args[1:], out, probe, now)
 	case "new-id":
 		if len(args) != 1 {
 			return errors.New("unexpected new-id arguments")
@@ -418,8 +468,37 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 	}
 }
 func main() {
-	if e := run(os.Args[1:], os.Stdout, localStatus, time.Now()); e != nil {
+	if e := (modeObservations{rt.ReadSystemStatus, observePhysical}).run(os.Args[1:], os.Stdout, localStatus, time.Now()); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
+}
+
+// Only registered physical routers can be measured. Never synthesize
+// a host from a LAN prefix or substitute a Tailscale exit address.
+func trustedRouter(p config.Profile, a config.AgentStatus) (string, string) {
+	if p.Binding.Role == contract.SharedExit || (a.Location != "base" && a.Location != "away") {
+		return "", ""
+	}
+	router, lan := "", ""
+	for _, sample := range p.Base.Samples {
+		if a.Location == "base" && (sample.Gateway != a.PhysicalGateway || sample.MAC != a.PhysicalMAC) {
+			continue
+		}
+		ip, err := netip.ParseAddr(sample.Gateway)
+		if err != nil || !ip.Is4() || !ip.IsPrivate() {
+			continue
+		}
+		for _, cidr := range p.Base.LAN {
+			prefix, e := netip.ParsePrefix(cidr)
+			if e != nil || !prefix.Contains(ip) || ip == prefix.Addr() || !prefix.Contains(ip.Next()) {
+				continue
+			}
+			if router != "" && (router != sample.Gateway || lan != cidr) {
+				return "", ""
+			}
+			router, lan = sample.Gateway, cidr
+		}
+	}
+	return router, lan
 }

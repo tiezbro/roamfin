@@ -128,7 +128,7 @@ int main(void) {
     fake.rows[0].flags &= ~RTF_PROTO1;
     assert(!sync_routes(&empty, &journal) && fake.n == 1 && !journal.n);
     fake.rows[0].ifa--;
-    assert(!sync_routes(&requested, &journal) && fake.n == 2 && journal.n == 1);
+    assert(sync_routes(&requested, &journal) == 3 && fake.n == 2 && journal.n == 1);
     assert(fake.rows[0].ifa != physical_ip);
     assert(!sync_routes(&empty, &journal) && fake.n == 1 && !journal.n);
     fprintf(stderr, "[expected test injection] second add will report ENETUNREACH\n");
@@ -150,8 +150,30 @@ int main(void) {
     foreign.ifa = physical_ip - 1;
     push(&fake, foreign);
     assert(!sync_routes(&empty, &journal) && fake.n == 1);
-    assert(!sync_routes(&requested, &journal) && fake.n == 2 && journal.n == 1);
+    assert(sync_routes(&requested, &journal) == 3 && fake.n == 2 && journal.n == 1);
     assert(fake.rows[0].ifa == foreign.ifa && !lookup(&journal, foreign.key));
+    /* Both the fast path and the post-add path must account for skipped routes. */
+    assert(sync_routes(&requested, &journal) == 3 && journal.n == 1);
+    unsigned before = removed;
+    fake.rows[0].ifa = physical_ip;
+    fake.rows[0].flags = RTF_UP | RTF_STATIC | RTF_GATEWAY;
+    assert(!sync_routes(&requested, &journal) && journal.n == 1);
+    assert(!lookup(&journal, foreign.key));
+    for (int i = 0; i < 4; ++i) {
+        struct entry good = fake.rows[0];
+        if (i == 0) fake.rows[0].gw++;
+        if (i == 1) fake.rows[0].index++;
+        if (i == 2) fake.rows[0].flags |= RTF_REJECT;
+        if (i == 3) fake.rows[0].flags |= RTF_BLACKHOLE;
+        assert(sync_routes(&requested, &journal) == 3 && journal.n == 1 && removed == before);
+        fake.rows[0] = good;
+    }
+    struct entry shadow = route(a.key.dst + 1, 32, g);
+    shadow.ifa = physical_ip;
+    push(&fake, shadow);
+    assert(sync_routes(&requested, &journal) == 3 && journal.n == 1 && removed == before);
+    assert(!sync_routes(&empty, &journal) && fake.n == 2 && !journal.n);
+    assert(lookup(&fake, shadow.key) && lookup(&fake, foreign.key));
     /* Simulate the deployment-scale dataset without a PF_ROUTE write. */
     assert(!sync_routes(&empty, &journal));
     fake.n = requested.n = 0;

@@ -35,10 +35,34 @@ import SwiftUI
     }
 
 
-@MainActor func populateGenericPreview(_ store:Store,administrator:Bool=true){
+@MainActor func populateGenericPreview(_ store:Store,administrator:Bool=true,mode:NetMode = .direct){
     populatePreview(store)
     let now=Int64(Date().timeIntervalSince1970)
-    let data:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileName":"Example Studio","profileMode":"auto","profileRole":administrator ? "administrator":"shared-exit","profileRevision":1,"profileFallback":false,"runtimeState":"route-active","agentState":"split lease published","agentBuild":"fixture","profileExitId":Profile().exitID,"profileExitIPv4":Profile().exitIP,"profileLan":administrator ? [Profile().officeCIDR]:[],"profileLocation":administrator ? "base":"away","profileObservedGateway":store.last.gateway,"profileObservedMac":store.last.mac,"workerObservedAt":now,"agentObservedAt":now,"ruleRevision":7,"ruleCount":4302,"ruleExpires":now+3600,"ruleSample":"1.1.1.0","enrollmentStatus":"locally-verified"]
+    store.last.defaultGateway=store.last.gateway
+    var data:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileName":"Example Studio","profileMode":"auto","profileRole":administrator ? "administrator":"shared-exit","profileRevision":1,"profileFallback":false,"runtimeState":"route-active","agentState":"split lease published","agentBuild":"fixture","profileExitId":Profile().exitID,"profileExitIPv4":Profile().exitIP,"profileLan":administrator ? [Profile().officeCIDR]:[],"profileLocation":administrator ? "base":"away","profileObservedGateway":store.last.gateway,"profileObservedMac":store.last.mac,"workerObservedAt":now,"agentObservedAt":now,"ruleRevision":7,"ruleCount":4302,"ruleExpires":now+3600,"ruleSample":"1.1.1.0","enrollmentStatus":"locally-verified"]
+    data.merge(["networkGeneration":1,"observedInterface":"en0","observedSource":store.last.here,
+        "routesCleared":true,"networkPolicy":true,"runtimeState":"profile-or-lease-unavailable","agentState":"wait"]){_,v in v}
+    if administrator {data["trustedRouter"]=store.last.gateway;data["routerLan"]=Profile().officeCIDR}
+    if mode == .split || mode == .full {
+        let profile=Profile()
+        let peer:[String:Any]=["ID":profile.exitID,"HostName":"Studio Gateway","Online":true,
+            "ExitNodeOption":true,"TailscaleIPs":[profile.exitIP],"PrimaryRoutes":[profile.officeCIDR],
+            "AllowedIPs":["0.0.0.0/0","::/0"]]
+        let status:[String:Any]=["BackendState":"Running","Self":["ID":"local-demo","Online":true],
+            "ExitNodeStatus":["ID":profile.exitID,"Online":true],"Peer":["gateway":peer]]
+        store.last.tailnet=Tailnet.parse(try! JSONSerialization.data(withJSONObject:status),
+            routes:"192.168.50/24 link#8 UCS utun7",acceptRoutes:true,acceptDNS:true,via:"utun7")
+        store.last.here="192.168.77.2";store.last.gateway="192.168.77.1";store.last.mac="02:00:00:00:77:01"
+        store.last.internet="utun7";store.last.internet6="utun7";store.last.public6="utun7";store.last.subnet="utun7"
+        store.last.branch=mode == .split ? "en0":"utun7";store.last.branchGateway=mode == .split ? store.last.gateway:""
+        if mode == .split {data["routeCoverage"]=["managed":4302,"covered":4302,"conflicts":0]}
+        store.last.defaultGateway="";store.last.exit=profile.exitID
+        data.merge(["profileLocation":"away","observedSource":store.last.here,"profileObservedGateway":store.last.gateway,
+            "profileObservedMac":store.last.mac,"ownedExit":true,"routesCleared":mode == .full,
+            "profileMode":mode == .split ? "auto":"full","rulesApplied":mode == .split,
+            "runtimeState":mode == .split ? "route-active":"mode-does-not-authorize-split",
+            "agentState":mode == .split ? "split lease published":"full-exit"]){_,new in new}
+    }
     store.last.genericProfile=try! JSONDecoder().decode(GenericProfileStatus.self,from:JSONSerialization.data(withJSONObject:data))
     store.last.total=4302
     store.last.managed=0

@@ -87,3 +87,38 @@ func TestWorkerV1RechecksNetwork(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteCoverageReport(t *testing.T) {
+	for _, tc := range []struct {
+		report string
+		code   int
+		ok     bool
+	}{
+		{"managed=1 covered=2 conflicts=0", 0, true},
+		{"managed=0 covered=2 conflicts=0", 0, true},
+		{"managed=2 covered=1 conflicts=1", 3, true},
+		{"managed=0 covered=0 conflicts=2", 3, true},
+		{"managed=1 covered=1 conflicts=1", 0, false},
+		{"managed=1 covered=2 conflicts=0", 3, false},
+		{"managed=1 covered=1 conflicts=0", 0, false},
+		{"managed=1 covered=2 conflicts=0", 1, false},
+		{"managed=1 kept=0 skipped=1", 0, false},
+	} {
+		coverage, err := parseCoverage("validated=2 gateway_available=yes interface_index=6\n"+tc.report, tc.code, 2)
+		if (err == nil) != tc.ok {
+			t.Error(tc, err)
+		}
+		if tc.ok {
+			var status rt.WorkerStatus
+			sink := v1Sink{coverage: coverage}
+			sink.reportRoutes(&status, rt.Gate{Digest: "verified", Revision: 7})
+			want := "route-active"
+			if tc.code == 3 {
+				want = "route-partial"
+			}
+			if status.State != want || status.Coverage == nil || *status.Coverage != coverage || status.ActiveDigest != "verified" || status.ActiveRevision != 7 || status.RoutesCleared {
+				t.Error(tc, status)
+			}
+		}
+	}
+}

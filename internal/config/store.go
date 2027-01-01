@@ -195,9 +195,18 @@ func (s Store) AcceptTeam(raw []byte, pinned ed25519.PublicKey, expectedBase str
 }
 
 // SetPreferences changes ordinary-user preferences only, never an attested
-// identity or signed policy. Incrementing the revision is also the explicit
-// user signal to reconsider manual takeover.
+// identity or signed policy. A revision alone never clears a manual hold.
 func (s Store) SetPreferences(uid uint32, o identity.Observation, mode string, fallback bool, expectedRevision uint64, now time.Time) (Profile, error) {
+	if fallback {
+		return Profile{}, errors.New("automatic fallback is no longer supported")
+	}
+	return s.ChooseMode(uid, o, mode, "", false, expectedRevision, now)
+}
+
+// ChooseMode is the single compare-and-swap for both explicit choices and
+// expiration of an external-network override. Only explicit resume advances
+// the consent marker. A background expiration must never advance it.
+func (s Store) ChooseMode(uid uint32, o identity.Observation, mode, network string, resume bool, expectedRevision uint64, now time.Time) (Profile, error) {
 	fi, e := s.dir(uid)
 	if e != nil {
 		return Profile{}, e
@@ -218,7 +227,17 @@ func (s Store) SetPreferences(uid uint32, o identity.Observation, mode string, f
 	if p.Preferences.Revision != expectedRevision || expectedRevision == ^uint64(0) {
 		return Profile{}, errors.New("preferences changed")
 	}
-	p.Preferences = Preferences{Mode: mode, AllowFallback: fallback, Revision: expectedRevision + 1}
+	if mode == "split" {
+		mode = "auto"
+	}
+	if resume && mode == "preserve-exit" {
+		return Profile{}, errors.New("preservation cannot grant exit management")
+	}
+	next := Preferences{Mode: mode, Revision: expectedRevision + 1, NetworkPolicy: true, DirectNetwork: network, ResumeRevision: p.Preferences.ResumeRevision}
+	if resume {
+		next.ResumeRevision = next.Revision
+	}
+	p.Preferences = next
 	if e = p.Validate(uid, o, now); e != nil {
 		return Profile{}, e
 	}
@@ -233,6 +252,7 @@ type Ownership struct {
 	ExitID             string `json:"exitId"`
 	PreferenceRevision uint64 `json:"preferenceRevision"`
 	Phase              string `json:"phase"`
+	SelectionObserved  bool   `json:"selectionObserved,omitempty"`
 }
 
 func (s Store) ReadOwnership(uid uint32) (Ownership, error) {
@@ -254,7 +274,7 @@ func (s Store) ReadOwnership(uid uint32) (Ownership, error) {
 	return o, nil
 }
 func validOwnership(o Ownership) bool {
-	return len(o.BindingFingerprint) == 64 && o.ExitID != "" && (o.Phase == "pending" || o.Phase == "owned" || o.Phase == "manual-hold")
+	return len(o.BindingFingerprint) == 64 && o.ExitID != "" && (!o.SelectionObserved || o.Phase == "pending") && (o.Phase == "releasing" || o.Phase == "pending" || o.Phase == "owned" || o.Phase == "manual-hold")
 }
 func (s Store) WriteOwnership(uid uint32, o Ownership) error {
 	if !validOwnership(o) {
@@ -392,6 +412,12 @@ type AgentStatus struct {
 	Location           string    `json:"location,omitempty"`
 	PhysicalGateway    string    `json:"physicalGateway,omitempty"`
 	PhysicalMAC        string    `json:"physicalMac,omitempty"`
+	PhysicalInterface  string    `json:"physicalInterface,omitempty"`
+	PhysicalSource     string    `json:"physicalSource,omitempty"`
+	Generation         uint64    `json:"generation,omitempty"`
+	Epoch              uint64    `json:"epoch,omitempty"`
+	Revision           uint64    `json:"revision,omitempty"`
+	Owned              bool      `json:"owned,omitempty"`
 	PID                int       `json:"pid"`
 	ObservedAt         time.Time `json:"observedAt"`
 }

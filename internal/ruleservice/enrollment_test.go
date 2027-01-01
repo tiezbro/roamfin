@@ -8,9 +8,9 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"github.com/tiezbro/roamfin/internal/testhttp"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,7 +118,7 @@ func TestEnrollmentLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	acl := FileACL{Dir: dir}
-	s := httptest.NewUnstartedServer(p.Handler(acl, func() time.Time { return now }))
+	s, pipe := testhttp.Server(p.Handler(acl, func() time.Time { return now }))
 	s.TLS = tlsConfig
 	s.StartTLS()
 	defer s.Close()
@@ -130,7 +130,7 @@ func TestEnrollmentLifecycle(t *testing.T) {
 		if addr != "100.101.102.1:443" {
 			t.Fatal("unexpected endpoint", addr)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, s.Listener.Addr().String())
+		return pipe(ctx, network, addr)
 	}
 	defer c.http.CloseIdleConnections()
 	cache := contract.Cache{Dir: member, BaseID: demoBase, Publisher: publisher}

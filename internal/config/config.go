@@ -20,6 +20,11 @@ type Preferences struct {
 	Mode          string `json:"mode"`
 	AllowFallback bool   `json:"allowFallback"`
 	Revision      uint64 `json:"revision"`
+	// Absent in canonical pre-0.2.2 profiles. An unscoped legacy direct
+	// preference stays pinned until the user explicitly chooses a mode.
+	NetworkPolicy  bool   `json:"networkPolicy,omitempty"`
+	DirectNetwork  string `json:"directNetwork,omitempty"`
+	ResumeRevision uint64 `json:"resumeRevision,omitempty"`
 }
 type Profile struct {
 	Schema       int                      `json:"schema"`
@@ -54,6 +59,12 @@ func (p Profile) localSamples(signed []contract.NetworkSample) []contract.Networ
 func (p Profile) validateStructure(uid uint32, observed identity.Observation, now time.Time, historic bool) error {
 	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitID == observed.DeviceID || p.Base.ExitIPv4 == observed.IPv4.String() {
 		return errors.New("profile or local identity invalid")
+	}
+	pref := p.Preferences
+	key, err := hex.DecodeString(pref.DirectNetwork)
+	if err != nil || pref.ResumeRevision > pref.Revision || pref.DirectNetwork != "" && (len(key) != sha256.Size || hex.EncodeToString(key) != pref.DirectNetwork) ||
+		(pref.NetworkPolicy && pref.Mode == "direct") != (pref.DirectNetwork != "") {
+		return errors.New("invalid mode scope")
 	}
 	switch p.Preferences.Mode {
 	case "auto", "direct", "split", "full":
@@ -116,7 +127,7 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 		return result, errors.New("role changed; rebind explicitly")
 	}
 	local := []contract.NetworkSample{}
-	preferences := Preferences{Mode: "direct", AllowFallback: false, Revision: 1}
+	preferences := Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}
 	if prior != nil {
 		oldAt := now
 		if prior.TeamExpires <= now.Unix() {

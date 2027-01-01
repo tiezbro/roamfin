@@ -7,11 +7,13 @@ import (
 )
 
 type Session struct {
-	Observation   Observation
-	SelectedID    string
-	TargetOffered bool
-	TargetOnline  bool
-	DNSReady      bool
+	Observation     Observation
+	SelectedID      string
+	TargetConfirmed bool
+	TargetDualStack bool
+	TargetOffered   bool
+	TargetOnline    bool
+	DNSReady        bool
 }
 
 func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Session, error) {
@@ -31,9 +33,9 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 	var status struct {
 		ExitNodeStatus *struct{ ID string }
 		Peer           map[string]struct {
-			ID                     string
-			Online, ExitNodeOption bool
-			TailscaleIPs           []string
+			ID                               string
+			Online, ExitNodeOption, ExitNode bool
+			TailscaleIPs, AllowedIPs         []string
 		}
 	}
 	if json.Unmarshal(statusRaw, &status) != nil {
@@ -59,15 +61,24 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 			out.SelectedID = "unknown-selection"
 		}
 	}
-	if status.ExitNodeStatus != nil && status.ExitNodeStatus.ID != "" {
+	if status.ExitNodeStatus != nil {
+		if status.ExitNodeStatus.ID == "" {
+			return Session{}, errors.New("incomplete exit status")
+		}
 		if out.SelectedID == "" {
-			out.SelectedID = "unknown-selection"
+			return Session{}, errors.New("exit release still settling")
 		} else if out.SelectedID != status.ExitNodeStatus.ID {
 			return Session{}, errors.New("selection changing")
 		}
 	}
+	if exit, err := ParseSelectedExit(statusRaw); err == nil && exit.ID == targetID && exit.IPv4 == targetIP && out.SelectedID == targetID {
+		out.TargetConfirmed = true
+	}
 	found := false
 	for _, p := range status.Peer {
+		if p.ExitNode && (out.SelectedID == "" || p.ID != out.SelectedID) {
+			return Session{}, errors.New("peer selection still settling")
+		}
 		matchesIP := slices.Contains(p.TailscaleIPs, targetIP)
 		if p.ID != targetID && !matchesIP {
 			continue
@@ -77,6 +88,7 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 		}
 		found = true
 		out.TargetOffered = p.ExitNodeOption
+		out.TargetDualStack = slices.Contains(p.AllowedIPs, "0.0.0.0/0") && slices.Contains(p.AllowedIPs, "::/0")
 		out.TargetOnline = p.Online
 	}
 	return out, nil

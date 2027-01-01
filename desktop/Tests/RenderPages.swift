@@ -8,21 +8,34 @@ import SwiftUI
         let app=NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let arguments=CommandLine.arguments
-        guard arguments.count==2 else{throw Notice("output directory required")}
+        let modes=arguments.last=="--modes"
+        guard arguments.count==(modes ? 3:2) else{throw Notice("output directory required")}
         let output=URL(fileURLWithPath:arguments[1],isDirectory:true)
         try FileManager.default.createDirectory(at:output,withIntermediateDirectories:false)
         let pages:[Page]=[.overview]+Page.network+Page.tools+Page.management
-        let runs=pages.map{($0,745.0)}+[(Page.create,1750.0),(Page.tests,1150.0),(Page.rules,1100.0)]
+        let runs:[(Page,CGFloat)]=modes ? [(.overview,646),(.mode,646),(.overview,745),(.mode,745),(.overview,646),(.mode,646)]:pages.map{($0,745.0)}+[(Page.create,1750.0),(Page.tests,1150.0),(Page.rules,1100.0)]
         for (index,entry) in runs.enumerated(){
             let (page,height)=entry
+            let width:CGFloat=height==646 ? 875:991
             let store=Store()
-            populateGenericPreview(store)
+            let actual:NetMode = !modes || index<2 ? .direct:index<4 ? .split:.full
+            populateGenericPreview(store,mode:actual)
+            if modes {precondition(store.last.actualMode==actual)}
             store.page=page
-            let view=NSHostingView(rootView:Dashboard().environmentObject(store).frame(width:991,height:height))
-            let window=NSWindow(contentRect:NSRect(x:0,y:0,width:991,height:height),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+            let dark=modes && index>=2
+            let suite="io.github.roamfin.fixture."+UUID().uuidString
+            let settings=UserDefaults(suiteName:suite)!
+            settings.set(modes && index>=4,forKey:"reduceMotion")
+            defer {settings.removePersistentDomain(forName:suite)}
+            let view=NSHostingView(rootView:Dashboard().environmentObject(store)
+                .environment(\.colorScheme,dark ? .dark:.light)
+                .defaultAppStorage(settings)
+                .background(dark ? Color(white:0.12):Color(white:0.95))
+                .frame(width:width,height:height))
+            let window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable],backing:.buffered,defer:false)
             window.isReleasedWhenClosed=false
             window.contentView=view
-            view.frame=NSRect(x:0,y:0,width:991,height:height)
+            view.frame=NSRect(x:0,y:0,width:width,height:height)
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until:Date().addingTimeInterval(0.2))
             view.layoutSubtreeIfNeeded()

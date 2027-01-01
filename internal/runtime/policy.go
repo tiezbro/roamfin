@@ -83,6 +83,13 @@ type LinkEvidence struct {
 	ExitOnline       bool
 }
 
+// NetworkKey excludes DHCP source addresses and observation generations.
+// Only call after two fresh, matching physical observations.
+func NetworkKey(gateway, mac string) string {
+	h := sha256.Sum256([]byte(gateway + "|" + mac))
+	return hex.EncodeToString(h[:])
+}
+
 type Location string
 
 const (
@@ -172,6 +179,7 @@ type Lease struct {
 	IssuedAt      time.Time
 	ExpiresAt     time.Time
 	PreserveExit  bool `json:",omitempty"`
+	PublicOverlap bool `json:",omitempty"`
 }
 type Candidate struct {
 	Gateway, Interface, Source string
@@ -212,7 +220,16 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 	if b.Role == contract.SharedExit && (len(base.LAN) > 0 || len(base.Samples) > 0) {
 		return out, errors.New("shared exit cannot authorize LAN or trusted entrances")
 	}
-	eligibleLocation := MatchProfileLocation(base, b.Role, link, now) == Away
+	location := MatchProfileLocation(base, b.Role, link, now)
+	eligibleLocation := location == Away
+	// Conflict means a stable, different gateway pair with a reused IP
+	// or overlapping LAN. It grants no LAN access. Old leases remain denied.
+	if lease.PublicOverlap {
+		if lease.PreserveExit || location != Conflict {
+			return out, errors.New("overlap evidence changed")
+		}
+		eligibleLocation = true
+	}
 	if lease.PreserveExit {
 		// A root-approved separate mode deliberately does not infer location
 		// from overlapping private LANs. It still requires a stable observed

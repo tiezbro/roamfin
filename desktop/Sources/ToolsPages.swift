@@ -37,7 +37,7 @@ struct DiagnosticsPage:View {
             BoxGroup("路由与验收"){
                 Item("国内目标",s.hasGeneric ? (s.genericProfile?.ruleSample ?? "无有效签名样本") : "180.101.49.44","arrow.up.forward",.green){Tail(s.last.branch)}
                 Line()
-                Item("公网默认路由",s.last.exitName.isEmpty ? "未使用出口节点":s.last.exitName,"network",.indigo){Tail(s.last.internet)}
+                Item("公网默认路由",s.last.exitSummary,"network",.indigo){Tail(s.last.internet)}
                 Line()
                 if s.hasGeneric{Item("通用后台验收","实际产品验收须独立执行"){Tail("未进行正式真机验收")}}else{
                 Item("旧版安装时验收",s.last.testTime.map{$0.formatted(date:.abbreviated,time:.shortened)} ?? "暂无记录","checklist",.gray){
@@ -51,9 +51,11 @@ struct DiagnosticsPage:View {
             Integration()
             if s.hasGeneric{
             BoxGroup("通用后台实际状态",foot:"只展示新后台独立的身份和时效核验。旧版管理控件不参与通用配置。"){
-                Item("特权路由后台",s.genericProfile?.runtimeState ?? "尚未激活"){Tail(s.genericProfile?.workerFresh()==true ? "已观察":"未确认")}
+                Item("实际网络模式",s.last.locationSummary){Tail(s.last.headline)}
                 Line()
-                Item("用户代理",s.genericProfile?.agentState ?? "尚未激活"){Tail(s.genericProfile?.agentFresh()==true ? "已观察":"未确认")}
+                Item("分流服务",s.genericProfile?.coverageDetail ?? "尚未激活"){Tail(s.last.workerHealth.rawValue)}
+                Line()
+                Item("自动切换服务",s.genericProfile?.agentState ?? "尚未激活"){Tail(s.last.agentHealth.rawValue)}
             }
             }else{
             BoxGroup("旧版后台服务",foot:"更换组件仅限 Base Network，并且不能正在使用出口。移除操作会保留配置和日志。"){

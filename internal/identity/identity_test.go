@@ -118,3 +118,33 @@ func TestSessionRejectsConflictingSelectionAndAmbiguousTarget(t *testing.T) {
 		check(`{"WantRunning":true,"CorpDNS":true}`)
 	}
 }
+
+func TestSessionNeedsIndependentSelectionAndDualStackEvidence(t *testing.T) {
+	const id, ip = "nExampleGateway", "100.101.102.1"
+	m := makeStatus(1, "100.101.102.10")
+	peer := map[string]any{"ID": id, "Online": true, "ExitNodeOption": true, "TailscaleIPs": []string{ip}, "AllowedIPs": []string{"0.0.0.0/0"}}
+	m["Peer"] = map[string]any{"one": peer}
+	read := func(exit string) (Session, error) {
+		raw, _ := json.Marshal(m)
+		prefs, _ := json.Marshal(map[string]any{"WantRunning": true, "ExitNodeID": exit})
+		return ParseSession(raw, prefs, id, ip)
+	}
+	if s, e := read(id); e != nil || s.TargetConfirmed || s.TargetDualStack {
+		t.Fatal(s, e)
+	}
+	peer["ExitNode"] = true
+	if _, e := read(""); e == nil {
+		t.Fatal("peer still marked selected during release")
+	}
+	m["ExitNodeStatus"] = map[string]any{"ID": id, "Online": true}
+	if _, e := read(""); e == nil {
+		t.Fatal("unconfirmed release")
+	}
+	if s, e := read(id); e != nil || !s.TargetConfirmed || s.TargetDualStack {
+		t.Fatal(s, e)
+	}
+	peer["AllowedIPs"] = []string{"::/0", "0.0.0.0/0"}
+	if s, e := read(id); e != nil || !s.TargetConfirmed || !s.TargetDualStack {
+		t.Fatal(s, e)
+	}
+}

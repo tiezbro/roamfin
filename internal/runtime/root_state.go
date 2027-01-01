@@ -54,6 +54,18 @@ func statusDir(current, legacy string, uid uint32) (string, error) {
 	return path, nil
 }
 
+// Covered counts entire requested prefixes, including verified foreign
+// routes. Managed is an ownership count, not a measure of coverage.
+type RouteCoverage struct {
+	Managed   int `json:"managed"`
+	Covered   int `json:"covered"`
+	Conflicts int `json:"conflicts"`
+}
+
+func (r RouteCoverage) Valid(total int) bool {
+	return total > 0 && r.Managed >= 0 && r.Managed <= total && r.Covered >= 0 && r.Covered <= total && r.Conflicts == total-r.Covered
+}
+
 type WorkerStatus struct {
 	Protocol           int       `json:"protocol"`
 	Epoch              uint64    `json:"epoch"`
@@ -65,6 +77,12 @@ type WorkerStatus struct {
 	ObservedAt         time.Time `json:"observedAt"`
 	AllowPreservedExit bool      `json:"allowPreservedExit,omitempty"`
 	BootSession        string    `json:"bootSession,omitempty"`
+	ModePolicy         bool      `json:"modePolicy,omitempty"`
+	RoutesCleared      bool      `json:"routesCleared,omitempty"`
+	ActiveDigest       string    `json:"activeDigest,omitempty"`
+	ActiveRevision     uint64    `json:"activeRevision,omitempty"`
+
+	Coverage *RouteCoverage `json:"routeCoverage,omitempty"`
 }
 
 func rootDir(dir string, uid uint32) error {

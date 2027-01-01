@@ -124,14 +124,7 @@ struct Integration:View{
 struct Overview:View {
     @EnvironmentObject var s:Store
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("baseNetworkName") private var alias=""
     var r:Reading{s.last}
-    var subtitle:String{
-        if r.device=="—" {return "连接网络后将自动识别环境"}
-        if !r.exit.isEmpty{return "出口节点  ·  "+r.exitName}
-        if r.isOffice{return "Base Network  ·  "+(s.hasGeneric ? (s.genericProfile?.profileName ?? r.gateway) : alias.isEmpty ? r.gateway:alias)}
-        return r.internet==r.device ? "通过当地网络上网":"默认网卡  ·  "+r.internet
-    }
     func stat(_ key:String,_ text:String,_ icon:String) -> some View{
         VStack(alignment:.leading,spacing:7){
             HStack(spacing:5){Image(systemName:icon).foregroundStyle(.secondary);Text(key).foregroundStyle(.secondary)}.font(.system(size:12))
@@ -147,19 +140,16 @@ struct Overview:View {
                             .frame(maxWidth:.infinity,alignment:.trailing)
                     }
                     VStack(alignment:.leading,spacing:7){
-                        StatusText(r.autoStatus,r.good ? .green:.orange)
-                        Text(r.headline).font(.system(size:30,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.75)
-                        Text(subtitle).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
-                        HStack(spacing:9){
-                            Button {s.page = .mode} label:{Label(s.hasGeneric ? (s.genericProfile?.profileMode=="preserve-exit" ? "保留出口 · 公网分流" : s.displayMode.title) : s.readOnly ? "网络模式" : s.last.paused ? "已暂停" : s.settings.mode.title,systemImage:s.displayMode.symbol).fontWeight(.medium).padding(.horizontal,4)}
-                                .buttonStyle(.glass).controlSize(.regular)
-                            Button{ s.pause() }label:{ Image(systemName:r.paused ? "play.fill":"pause.fill").frame(width:16,height:16) }
-                                .buttonStyle(.glass).buttonBorderShape(.circle).help(r.paused ? "恢复自动切换":"暂停自动切换")
-                                .accessibilityLabel(r.paused ? "恢复自动切换":"暂停自动切换")
-                                .disabled(s.hasGeneric || s.readOnly || !r.running || s.busy)
-                        }.padding(.top,7)
+                        StatusText(r.locationSummary,r.good ? .green:r.runtime == .degraded ? .red:.secondary)
+                        Button {s.page = .mode} label:{
+                            HStack(spacing:8){
+                                Text(r.headline).font(.system(size:29,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.72)
+                                Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("查看网络模式").accessibilityIdentifier("overview.mode")
+                        Text(r.exitSummary).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                     }.frame(maxWidth:285,alignment:.leading).padding(.leading,23)
-                }.frame(height:164)
+                }.frame(height:146)
                     .background(scheme == .dark ? Color(white:0.145):Color(red:1,green:0.983,blue:0.962))
                     .clipped()
                 Divider().opacity(0.5)
@@ -173,7 +163,7 @@ struct Overview:View {
             }.background(Color.pane).clipShape(RoundedRectangle(cornerRadius:23,style:.continuous))
                 .overlay(RoundedRectangle(cornerRadius:23,style:.continuous).stroke(Color.hair,lineWidth:0.7))
             TopologyView()
-            if s.readOnly || !r.running || !r.worker {Integration()}
+
         }
     }
 }

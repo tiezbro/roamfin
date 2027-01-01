@@ -27,7 +27,8 @@ type Controller struct {
 	lastApply time.Time
 }
 
-const ReconcilePeriod = 90 * time.Second
+// Recheck foreign coverage within the worker status freshness window.
+const ReconcilePeriod = 15 * time.Second
 
 func (c *Controller) reject(reason error) error {
 	c.lastLease = ""

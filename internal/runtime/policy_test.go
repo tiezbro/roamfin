@@ -212,3 +212,30 @@ func TestPhysicalEvidenceRejectsUnusableHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicOverlapRequiresIndependentEvidence(t *testing.T) {
+	f := setup(t)
+	f.l.Gateway = "192.168.50.2"
+	f.l.Source = "192.168.50.5"
+	f.l.Prefix = "192.168.50.0/24"
+	f.lease.PublicOverlap = true
+	for _, change := range []func(*fixture){
+		func(x *fixture) { x.l.Stable = false }, func(x *fixture) { x.l.MAC = "" }, func(x *fixture) { x.l.MAC = x.base.Samples[0].MAC },
+		func(x *fixture) { x.l.DefaultTailscale = false }, func(x *fixture) { x.l.ExitID = "other" }, func(x *fixture) { x.lease.PreserveExit = true },
+	} {
+		x := f
+		change(&x)
+		if _, e := x.authorize(&Gate{Epoch: 2}); e == nil {
+			t.Fatal("unsafe overlap")
+		}
+	}
+	c, e := f.authorize(&Gate{Epoch: 2})
+	if e != nil || len(c.Prefixes) == 0 {
+		t.Fatal(c, e)
+	}
+	for _, raw := range c.Prefixes {
+		if netip.MustParsePrefix(raw).Overlaps(netip.MustParsePrefix(f.l.Prefix)) {
+			t.Fatal(raw)
+		}
+	}
+}

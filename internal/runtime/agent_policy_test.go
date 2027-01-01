@@ -13,12 +13,24 @@ func TestAgentModesAndManual(t *testing.T) {
 	if DecideAgent(i) != RenewSplit {
 		t.Fatal("split lease")
 	}
+	i.Location = ""
+	if DecideAgent(i) != WaitAgent {
+		t.Fatal("missing location authorized renewal")
+	}
 	i.Location = AtBase
 	if DecideAgent(i) != ReleaseExit {
 		t.Fatal("return home")
 	}
 	i.Location = Away
 	i.Mode = "full"
+	if DecideAgent(i) != DegradedFull {
+		t.Fatal("unverified full")
+	}
+	i.DualStack = true
+	if DecideAgent(i) != DegradedFull {
+		t.Fatal("uncleared routes")
+	}
+	i.Cleared = true
 	if DecideAgent(i) != UseFull {
 		t.Fatal("full")
 	}
@@ -42,8 +54,8 @@ func TestAgentModesAndManual(t *testing.T) {
 		t.Fatal("silently leaked direct fallback")
 	}
 	i.AllowFallback = true
-	if DecideAgent(i) != ReleaseExit {
-		t.Fatal("explicit fallback")
+	if DecideAgent(i) != DegradedFull {
+		t.Fatal("obsolete fallback flag released the exit")
 	}
 	i.IdentityReady = false
 	if DecideAgent(i) != WaitAgent {

@@ -37,7 +37,7 @@ func TestJoinVerification(t *testing.T) {
 	}
 	o := identityFixture()
 	got, e := Join(raw, pub, demoID, 503, o, nil, now)
-	if e != nil || got.Preferences.Mode != "direct" || got.Binding.Role != p.Role || got.Binding.SSHRouter != "" {
+	if e != nil || got.Preferences.Mode != "auto" || got.Binding.Role != p.Role || got.Binding.SSHRouter != "" {
 		t.Fatal(got, e)
 	}
 	if _, e = Join(raw, pub, demoID, 503, o, &got, now); e == nil {
@@ -277,5 +277,50 @@ func TestJoinCannotTargetLocalNodeWithDifferentAddress(t *testing.T) {
 	}
 	if _, err = Join(raw, pub, p.BaseID, 503, o, nil, now); err == nil {
 		t.Fatal("accepted the local node as its own exit")
+	}
+}
+
+func TestLegacyModeWireAndExplicitMigration(t *testing.T) {
+	const raw = `{"mode":"direct","allowFallback":true,"revision":5}`
+	var pref Preferences
+	if err := json.Unmarshal([]byte(raw), &pref); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(pref)
+	if err != nil || string(b) != raw || pref.NetworkPolicy || pref.DirectNetwork != "" {
+		t.Fatal(string(b), err)
+	}
+	uid := uint32(os.Getuid())
+	if uid < 501 {
+		t.Skip("ordinary user only")
+	}
+	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := UserStore(home, uid, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	o := identityFixture()
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	base := contract.BaseNetwork{Schema: 1, ID: demoID, Name: "Example", Engine: "cidr-file", ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", LAN: []string{}}
+	p := Profile{Schema: 1, Base: base, Binding: contract.LocalBinding{Schema: 1, BaseID: demoID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, PublisherKey: pub}, Preferences: pref}
+	if err = st.CreateAdmin(p, uid, o, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.ChooseMode(uid, o, "direct", "", false, 5, now); err == nil {
+		t.Fatal("accepted new unscoped direct")
+	}
+	if _, err = st.SetPreferences(uid, o, "full", true, 5, now); err == nil {
+		t.Fatal("enabled obsolete fallback")
+	}
+	if got, e := st.Load(uid, o, now); e != nil || got.Preferences != pref {
+		t.Fatal("implicit migration", got.Preferences, e)
+	}
+	got, e := st.ChooseMode(uid, o, "split", "", false, 5, now)
+	if e != nil || got.Preferences != (Preferences{Mode: "auto", NetworkPolicy: true, Revision: 6}) {
+		t.Fatal(got.Preferences, e)
 	}
 }

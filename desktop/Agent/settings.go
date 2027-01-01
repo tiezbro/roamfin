@@ -40,7 +40,7 @@ type settings struct {
 }
 
 func defaults() settings {
-	return settings{Mode: "auto", OfficeGateway: "192.168.50.2", OfficeMAC: "02:00:00:00:50:01", OfficeCIDR: "192.168.50.0/24", ExitIP: "100.101.102.1", ExitID: defaultID, AutoSync: true, SyncHours: 6, Fallback: true, Failures: 3, RetrySeconds: 90, LANEnabled: true, ViaOffice: []string{}}
+	return settings{Mode: "auto", OfficeGateway: "192.168.50.2", OfficeMAC: "02:00:00:00:50:01", OfficeCIDR: "192.168.50.0/24", ExitIP: "100.101.102.1", ExitID: defaultID, AutoSync: true, SyncHours: 6, Fallback: false, Failures: 3, RetrySeconds: 90, LANEnabled: true, ViaOffice: []string{}}
 }
 
 var idPattern = regexp.MustCompile(`^n[A-Za-z0-9_-]{3,63}$`)

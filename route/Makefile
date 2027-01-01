@@ -11,9 +11,9 @@ test_transport: test_transport.c msroute.c
 test: test_route test_transport msroute
 	./test_transport
 	./test_route
-	./msroute check fixture.txt 192.168.50.2
+	./msroute check fixture.txt 192.168.50.2 $(MSROUTE_CHECK_FLAGS)
 	@if test -s ../data/cn4.txt; then \
-	  ./msroute check ../data/cn4.txt 192.168.50.2 | grep -F "validated=$$(awk 'NF && $$1 !~ /^#/ {n++} END {print n+0}' ../data/cn4.txt) "; \
+	  ./msroute check ../data/cn4.txt 192.168.50.2 $(MSROUTE_CHECK_FLAGS) | grep -F "validated=$$(awk 'NF && $$1 !~ /^#/ {n++} END {print n+0}' ../data/cn4.txt) "; \
 	fi
 clean:
 	@for file in msroute test_route test_transport; do test ! -f "$$file" || unlink "$$file"; done

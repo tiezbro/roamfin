@@ -155,7 +155,7 @@ func TestHotReload(t *testing.T) {
 	c.Failures = 2
 	write()
 	tick(5)
-	check(false, false, false)
+	check(true, true, false)
 	f.alive = true
 	tick(18)
 	check(true, true, false)
@@ -182,6 +182,11 @@ func TestHotReload(t *testing.T) {
 	tick(3)
 	if n != f.changes {
 		t.Fatal("changed other exit")
+	}
+	f.view.ExitID = c.ExitID
+	tick(2)
+	if f.changes != n || a.owns() != "" {
+		t.Fatal("reclaimed a previously relinquished manual exit")
 	}
 }
 func TestWrongNetworkAndManualHandoff(t *testing.T) {
@@ -241,5 +246,30 @@ func TestPinnedEndpointAndOriginalOffice(t *testing.T) {
 	v := parseState(s, st, Prefs{WantRunning: true, CorpDNS: true})
 	if v.Ready || !v.Mismatch {
 		t.Fatal("accepted substituted peer")
+	}
+}
+
+func TestLegacyProtectManualAndMismatchedExit(t *testing.T) {
+	for _, mismatch := range []bool{true, false} {
+		c := defaults()
+		c.AutoSync = false
+		dir := t.TempDir()
+		data, _ := json.Marshal(c)
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f := &fake{link: link{"office", "en0", c.OfficeGateway}, view: view{Running: true, ExitID: c.ExitID, Mismatch: mismatch}}
+		a := agent{dir: dir, sys: f}
+		if mismatch {
+			if err := atomic(a.path("managed"), c.ExitID+"\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 3 {
+			a.step(time.Now())
+		}
+		if f.changes != 0 {
+			t.Fatal("unexpected exit change", mismatch)
+		}
 	}
 }

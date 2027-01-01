@@ -19,15 +19,15 @@ swiftc -swift-version 5 -warnings-as-errors Sources/LocalLink.swift Tests/LocalL
 swiftc -swift-version 5 -warnings-as-errors -target arm64-apple-macosx26.0 -typecheck Sources/*.swift
 swiftc -swift-version 5 -D SERVICE_CONTROLLER_TESTS Sources/ServiceController.swift Tests/ServiceControllerTests.swift -o "$tmp/service"
 "$tmp/service"
-swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
+swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
 "$tmp/models" "$dist/agent-v2"
 swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseOriginTests.swift -o "$tmp/origin"
 "$tmp/origin"
 swiftc -swift-version 5 -warnings-as-errors Sources/GatewayDeploymentState.swift Tests/GatewayDeploymentTests.swift -o "$tmp/gateway"
 "$tmp/gateway"
-swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,Topology}.swift Tests/TopologyTests.swift -o "$tmp/topology"
+swiftc -swift-version 5 -warnings-as-errors -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink,Topology,TopologyProbe}.swift Tests/TopologyTests.swift -o "$tmp/topology"
 "$tmp/topology"
-swiftc -swift-version 5 -warnings-as-errors -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,FinPlayback}.swift Tests/PresentationTests.swift -o "$tmp/presentation"
+swiftc -swift-version 5 -warnings-as-errors -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink,FinPlayback}.swift Tests/PresentationTests.swift -o "$tmp/presentation"
 "$tmp/presentation"
 python3 -IB Packaging/test_packages.py -v
 python3 -IB Packaging/test_generic.py -v

@@ -38,6 +38,9 @@ func run(timeout int, name string, args ...string) (string, error) {
 	if e != nil {
 		if name == admin+"/msroute" {
 			if ex, ok := e.(*exec.ExitError); ok {
+				if ex.ExitCode() == 3 {
+					return strings.TrimSpace(string(out)), fmt.Errorf("msroute: %w", e)
+				}
 				log.Printf("msroute: %.300s", ex.Stderr)
 			}
 		}
@@ -184,12 +187,6 @@ func exitTLS() bool {
 	return <-ch || <-ch
 }
 
-// A failed status request must not cause us to clear a manually selected exit.
-func managedStillSelected() bool {
-	r, err := run(4, ts, "debug", "prefs")
-	var p Prefs
-	return err == nil && json.Unmarshal([]byte(r), &p) == nil && p.WantRunning && p.ExitNodeID == gatewayID
-}
 func peerOK() bool {
 	_, err := run(6, ts, "ping", "--peerapi", "--c=1", "--timeout=4s", peerIP)
 	return err == nil
@@ -220,10 +217,10 @@ func defaultTS() bool {
 }
 
 type agent struct {
-	last                                             link
-	lastAction                                       string
-	checkNext, retry, refresh, manual, timeToInspect time.Time
-	failures                                         int
+	last                                      link
+	lastAction                                string
+	checkNext, refresh, manual, timeToInspect time.Time
+	failures                                  int
 }
 
 const active = state + "/active"
@@ -260,15 +257,6 @@ func (a *agent) step() {
 	v, e := snapshot()
 	if e != nil || !v.Running {
 		os.Remove(active)
-		if exists(owned) && managedStillSelected() {
-			a.failures++
-			if (a.failures >= 3 || l.Mode == "office") && set("--exit-node=") == nil {
-				os.Remove(owned)
-				a.retry = now.Add(90 * time.Second)
-				a.say("自动出口状态异常，已恢复当地网络")
-				return
-			}
-		}
 		a.say("等待 Tailscale 上线")
 		return
 	}
@@ -287,6 +275,10 @@ func (a *agent) step() {
 		return
 	}
 	managed := exists(owned)
+	if managed && v.Exit == "other" {
+		os.Remove(owned)
+		managed = false
+	}
 	if mode == "away" && v.Exit == "" && managed {
 		os.Remove(owned)
 		os.Remove(active)
@@ -294,7 +286,7 @@ func (a *agent) step() {
 	}
 	healthy := v.Ready
 	if mode == "away" && v.Exit != "other" {
-		if v.Exit == "" && (now.Before(a.manual) || now.Before(a.retry)) {
+		if v.Exit == "" && now.Before(a.manual) {
 			a.say("保留当地出口，等待重试")
 			return
 		}
@@ -353,15 +345,7 @@ func (a *agent) step() {
 			a.say("已选择办公室出口，正在核对连通性")
 		}
 	case "split", "protect":
-		if action == "protect" && managed && a.failures >= 3 && managedStillSelected() {
-			e = set("--exit-node=")
-			if e == nil {
-				os.Remove(active)
-				os.Remove(owned)
-				a.retry = now.Add(90 * time.Second)
-				a.say("办公室出口失联，已退回当地网络")
-			}
-		} else if defaultTS() {
+		if defaultTS() {
 			if err := atomic(active, l.Gateway+"\n"); err != nil {
 				a.say("路由请求失败")
 				return

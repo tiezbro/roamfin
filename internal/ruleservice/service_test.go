@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/tiezbro/roamfin/internal/testhttp"
 	"math/big"
 	"net"
 	"net/http"
@@ -103,7 +104,7 @@ func TestAuthenticatedSyncAndRevocation(t *testing.T) {
 	if e = acl.Set(clientPin, Grant{BaseID: demoBase, Expires: now.Add(time.Minute)}); e != nil {
 		t.Fatal(e)
 	}
-	s := httptest.NewUnstartedServer(p.Handler(acl, func() time.Time { return now }))
+	s, pipe := testhttp.Server(p.Handler(acl, func() time.Time { return now }))
 	s.TLS = &tls.Config{Certificates: []tls.Certificate{server}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: a.roots, MinVersion: tls.VersionTLS12}
 	s.StartTLS()
 	defer s.Close()
@@ -111,13 +112,13 @@ func TestAuthenticatedSyncAndRevocation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// Only the test redirects the TCP connection to a loopback listener;
+	// Only the test redirects the TCP connection to an in-memory pipe;
 	// the actual TLS connection still validates the expected Tailnet IP.
 	c.http.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != "100.101.102.1:443" {
 			t.Fatalf("unexpected destination %q", addr)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, s.Listener.Addr().String())
+		return pipe(ctx, network, addr)
 	}
 	defer c.http.CloseIdleConnections()
 	dir := t.TempDir()

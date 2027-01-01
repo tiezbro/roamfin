@@ -36,16 +36,19 @@ private extension RouteMap.Point {
 }
 
 private struct LinkArt:View {
-    let edges:[RouteMap.Edge]
+    let map:RouteMap
+    let selection:RouteMap.Point
+    let failures:Set<RouteMap.Point>
+    let visible:Bool
     @Environment(\.accessibilityReduceMotion) private var systemReduce
-    @Environment(\.scenePhase) private var phase
     @AppStorage("reduceMotion") private var still=false
     var body:some View {
-        let staticOnly=FinPlayback.reduced(system:systemReduce,app:still) || phase != .active || edges.allSatisfy{$0.kind == .unknown}
-        TimelineView(.animation(minimumInterval:1.0/18,paused:staticOnly)){ tick in
+        let pathNodes=map.path(to:selection)
+        let staticOnly=still || systemReduce || !visible || map.links.allSatisfy{$0.kind == .unknown || failures.contains($0.to)}
+        TimelineView(.animation(minimumInterval:1.0/15,paused:staticOnly)){ tick in
             Canvas { c,size in
-                let step=tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:2.25)
-                for edge in edges {
+                let time=tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:2.4)/2.4
+                for edge in map.links {
                     let a=edge.from.location(size),b=edge.to.location(size)
                     var path=Path()
                     path.move(to:a)
@@ -55,12 +58,21 @@ private struct LinkArt:View {
                     }else{
                         path.addCurve(to:b,control1:CGPoint(x:x,y:a.y),control2:CGPoint(x:x,y:b.y))
                     }
-                    let active=edge.kind != .unknown
-                    let color:Color=edge.kind == .tunnel ? .orange : edge.kind == .local ? .mint:.secondary
-                    c.stroke(path,with:.color(color.opacity(active ? 0.7:0.4)),
-                             style:StrokeStyle(lineWidth:1.6,dash:active ? []:[4,5]))
-                    if active && !staticOnly{
-                        c.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:2.6,lineCap:.round,dash:[5,31],dashPhase:-step*16))
+                    let failed=failures.contains(edge.to)
+                    let known=edge.kind != .unknown
+                    let selected=pathNodes.contains(edge.from) && pathNodes.contains(edge.to)
+                    let color:Color=failed ? .red:edge.kind == .tunnel ? .orange:edge.kind == .local ? .mint:.gray
+                    let alpha=failed || selected ? 1.0:0.36
+                    c.stroke(path,with:.linearGradient(Gradient(colors:[color.opacity(alpha*0.6),color.opacity(alpha)]),startPoint:a,endPoint:b),
+                             style:StrokeStyle(lineWidth:selected ? 3:1.8,lineCap:.round,dash:known || failed ? []:[4,5]))
+                    if known && !failed && !staticOnly {
+                        for phase in [time,(time+0.5).truncatingRemainder(dividingBy:1)] {
+                            let tail=path.trimmedPath(from:max(0,phase-0.13),to:phase)
+                            c.stroke(tail,with:.color(color.opacity(alpha)),style:StrokeStyle(lineWidth:4,lineCap:.round))
+                            if let tip=tail.currentPoint {
+                                c.fill(Path(ellipseIn:CGRect(x:tip.x-2.5,y:tip.y-2.5,width:5,height:5)),with:.color(.white.opacity(alpha)))
+                            }
+                        }
                     }
                 }
             }
@@ -68,121 +80,171 @@ private struct LinkArt:View {
     }
 }
 
+// Scene phase alone can stay active when a window is fully covered.
+private struct OverviewVisibility:NSViewRepresentable {
+    @Binding var visible:Bool
+    final class Observer:NSView {
+        var report:((Bool)->Void)?
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(self,selector:#selector(update),name:NSWindow.didChangeOcclusionStateNotification,object:window)
+            }
+            update()
+        }
+        @objc private func update(){
+            DispatchQueue.main.async { [weak self] in
+                guard let self else{return}
+                report?(window?.occlusionState.contains(.visible)==true)
+            }
+        }
+    }
+    func makeNSView(context:Context)->Observer {
+        let view=Observer()
+        view.report={visible=$0}
+        return view
+    }
+    func updateNSView(_ nsView:Observer,context:Context){}
+}
+
 struct TopologyView:View {
     typealias Point=RouteMap.Point
     @EnvironmentObject var s:Store
+    @Environment(\.scenePhase) private var phase
     @State private var selected:Point = .base
-    @AppStorage("baseNetworkName") var alias=""
+    @State private var samples=[PathSample]()
+    @State private var visible=false
     private var r:Reading{s.last}
-    private var map:RouteMap {RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound)}
-    private struct Info {
-        let title, state, detail:String
-        let tone:Color
-        init(_ label:String,_ value:String,_ body:String,_ evidence:RouteMap.PathKind){
-            title=label;state=value;detail=body
-            tone=evidence == .unknown ? .secondary:.green
+    private var active:Bool {visible && phase == .active && s.page == .overview && !s.preview}
+    private var plan:ProbePlan? {active ? ProbePlan(r,epoch:s.networkEpoch):nil}
+    private func title(_ point:Point)->String {
+        switch point {
+        case .mac:"这台 Mac"
+        case .link:"当前网络"
+        case .china:"国内公网"
+        case .base:"Base Network"
+        case .internet:"国外公网"
+        case .lan:"内网访问"
         }
     }
-    private func info(_ item:Point)->Info {
-        switch item {
-        case .mac:
-            return Info("这台 Mac",r.here,"当前网卡  ·  "+r.device+"    Tailscale IP  ·  "+r.tsIP,map.physical)
-        case .link:
-            return Info(r.isOffice ? "本地网络":"当前网络",r.device,
-                        "物理网关  ·  "+r.gateway+"    网络识别  ·  "+r.link,map.physical)
-        case .china:
-            let label=map.domestic == .local ? "本地直连":map.domestic == .tunnel ? "经出口":"未确认"
-            if s.hasGeneric {
-                let sample=s.genericProfile?.ruleSample ?? "未有有效签名样本"
-                return Info("国内 IPv4",label,"签名样本 "+sample+" 经 "+r.branch+"；有效直连网段 "+r.total.formatted()+"，后台 "+(s.genericProfile?.runtimeState ?? "未激活")+"。",map.domestic)
-            }
-            return Info("国内 IPv4",label,"样本 180.101.49.44 经 "+r.branch+"。OpenClash 地址库 "+r.total.formatted()+" 条，托管路由 "+r.managed.formatted()+" 条。",map.domestic)
-        case .base:
-            let name=s.hasGeneric ? (s.genericProfile?.profileName ?? "Base Network") : !s.evidenceBound ? "未绑定" : alias.isEmpty ? (s.selectedNode?.name ?? s.evidenceProfile.exitIP):alias
-            let peer=s.selectedNode
-            let value=map.base == .local ? "局域网直连" : map.base == .tunnel ? peer?.path ?? "经隧道":peer?.online == true ? "在线 · 备用":peer == nil ? "未检测到":"节点离线"
-            let note=map.base == .local ? "本地网关匹配。":map.base == .tunnel ? "Tailscale 路由已确认。":"未确认经该节点转发。"
-            return Info("Base Network",value,name+"  ·  "+note+"OpenClash 运行状态需单独核实。",map.base)
-        case .internet:
-            let label=map.egress == .local ? "本地网关":map.egress == .tunnel ? "Exit Node":r.exitDisplay
-            return Info("公网出口",label,"默认网卡  ·  "+r.internet+"    Exit Node  ·  "+r.exitDisplay+(r.exit.isEmpty ? "":"  ·  "+r.exitName),map.egress)
-        case .lan:
-            let label=map.subnet == .local ? "局域网直连":map.subnet == .tunnel ? "子网已接收":"未确认"
-            let prefix=s.hasGeneric ? ((s.genericProfile?.profileLan ?? []).first ?? "未授权内网") : (!s.evidenceBound ? "未绑定":s.evidenceProfile.officeCIDR)
-            return Info("内网访问",label,prefix+"  ·  "+r.subnet+"    代表网段的路径证据；服务连通性需另行测试。",map.subnet)
+    private func status(_ point:Point,_ map:RouteMap)->String {
+        if point == .mac {return r.here}
+        if point == .link {return r.device}
+        if point == .lan && r.lanConflict {return "地址冲突"}
+        switch map.links.first(where:{$0.to==point})?.kind {
+        case .local:return "本地链路"
+        case .tunnel:return "经隧道"
+        default:return "未确认"
         }
     }
-    private func node(_ item:Point,_ width:CGFloat)->some View{
-        let value=info(item)
-        let active=selected==item
+    private func targetName(_ point:Point)->String {
+        switch point {
+        case .mac:return r.tsIP
+        case .link:return r.gateway
+        case .china:return "Baidu"
+        case .base,.lan:return r.genericProfile?.trustedRouter ?? "路由器待确认"
+        case .internet:return "Google"
+        }
+    }
+    private func node(_ item:Point,_ width:CGFloat,_ map:RouteMap,_ sample:PathSample?)->some View{
+        let selectedHere=selected==item
+        let failed=sample != nil && sample?.milliseconds == nil
+        let label=status(item,map)
+        let latency=sample?.label ?? "—"
         return Button{selected=item} label:{
             VStack(spacing:3) {
-                Image(systemName:item.icon).font(.system(size:18)).frame(height:23)
-                Text(value.title).font(.system(size:12.5,weight:.medium))
-                Text(value.state).font(.system(size:11.5)).foregroundStyle(.secondary)
+                Image(systemName:item.icon).font(.system(size:17)).frame(height:21)
+                Text(title(item)).font(.system(size:12.5,weight:.medium))
+                Text(item == .mac || item == .link ? label:latency)
+                    .font(.system(size:11.5)).monospacedDigit().foregroundStyle(failed ? Color.red:.secondary)
             }.lineLimit(1).minimumScaleFactor(0.8)
-                .frame(width:min(120,width*0.205),height:72)
+                .frame(width:min(118,width*0.205),height:72)
                 .background(Color.pane,in:RoundedRectangle(cornerRadius:14))
-                .shadow(color:.black.opacity(0.035),radius:4,y:2)
-                .overlay(RoundedRectangle(cornerRadius:14).fill(active ? Color.orange.opacity(0.07) : .clear))
-                .overlay(RoundedRectangle(cornerRadius:14).stroke(active ? Color.orange : .hair,lineWidth:active ? 1.3:0.7))
-                .overlay(alignment:.topTrailing){ Circle().fill(value.tone).frame(width:6,height:6).padding(10) }
-        }.buttonStyle(.plain).help(value.detail)
-            .accessibilityLabel(value.title+"，"+value.state)
-            .accessibilityAddTraits(active ? .isSelected:[])
+                .shadow(color:.black.opacity(0.04),radius:4,y:2)
+                .overlay(RoundedRectangle(cornerRadius:14).fill(selectedHere ? Color.accentColor.opacity(0.07) : .clear))
+                .overlay(RoundedRectangle(cornerRadius:14).stroke(failed ? Color.red:selectedHere ? .accentColor:.hair,lineWidth:selectedHere ? 1.3:0.7))
+        }.buttonStyle(.plain).help(targetName(item)+" · "+label+" · "+latency)
+            .accessibilityLabel(title(item)+"，"+label+"，"+latency)
+            .accessibilityAddTraits(selectedHere ? .isSelected:[])
     }
     private func legend(_ name:String,_ color:Color)->some View {
-        HStack(spacing:5){
-            Capsule().fill(color).frame(width:14,height:2)
-            Text(name)
+        HStack(spacing:5){Capsule().fill(color).frame(width:14,height:2);Text(name)}
+    }
+    private func detail(_ map:RouteMap,_ sample:PathSample?)->some View {
+        let failed=sample != nil && sample?.milliseconds == nil
+        let nodes=map.path(to:selected)
+        let path=nodes.first == .mac ? nodes.map(title).joined(separator:" → "):"路径待确认"
+        return HStack(spacing:12){
+            Image(systemName:selected.icon).font(.title2).frame(width:40,height:40)
+                .background(.quaternary,in:RoundedRectangle(cornerRadius:12))
+            VStack(alignment:.leading,spacing:5){
+                HStack{
+                    Text(title(selected)).fontWeight(.semibold)
+                    Text(targetName(selected)).foregroundStyle(.secondary)
+                    Text(failed ? "探测失败":status(selected,map)).foregroundStyle(failed ? Color.red:.secondary)
+                }
+                Text(path).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            Spacer(minLength:0)
+            VStack(alignment:.trailing,spacing:5){
+                Text(sample?.label ?? "—").monospacedDigit().fontWeight(.medium)
+                Button(selected.page.rawValue+" ›"){s.page=selected.page}.buttonStyle(.link).font(.callout)
+            }
+        }.padding(.horizontal,16).padding(.vertical,12)
+    }
+    private func content(_ now:Date)->some View {
+        var byPoint=[Point:PathSample]()
+        if let plan {
+            for point in Point.allCases {
+                byPoint[point]=samples.first{$0.target==plan.target(point) && $0.fresh(plan,at:now)}
+            }
+        }
+        let map=RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound,now:now,samples:byPoint)
+        let failures=Set(byPoint.filter{$0.value.milliseconds==nil}.keys)
+        return BoxGroup("网络拓扑"){
+            GeometryReader { geo in
+                LinkArt(map:map,selection:selected,failures:failures,visible:active)
+                ForEach(Point.allCases,id:\.self){pt in
+                    node(pt,geo.size.width,map,byPoint[pt]).position(pt.location(geo.size))
+                }
+            }.frame(height:184).background(Color.secondary.opacity(0.026))
+            HStack(spacing:14){
+                legend("本地",.mint)
+                legend("隧道",.orange)
+                legend("失败",.red)
+                legend("未确认",.gray)
+                Spacer()
+                Text("动画仅表示路径方向")
+            }.foregroundStyle(.secondary).font(.system(size:11.5)).padding(.horizontal,17).padding(.vertical,8)
+            Divider().opacity(0.65)
+            detail(map,byPoint[selected])
         }
     }
-    var body:some View{
-        let value=info(selected)
-        VStack(alignment:.leading,spacing:10){
-            HStack {
-                Text("网络拓扑").font(.system(size:15,weight:.semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if s.preview { Text("隔离预览 · 模拟数据").font(.callout).foregroundStyle(.secondary) }else if let date=r.stamp {
-                    Text("更新于 "+date.formatted(date:.omitted,time:.standard)).monospacedDigit().font(.callout).foregroundStyle(.secondary)
-                }
-            }.padding(.horizontal,3)
-            BoxGroup {
-                GeometryReader { geo in
-                    LinkArt(edges:map.links)
-                    ForEach(Point.allCases,id:\.self){pt in
-                        node(pt,geo.size.width).position(pt.location(geo.size))
+    var body:some View {
+        TimelineView(.animation(minimumInterval:1,paused:!active)){tick in content(tick.date)}
+            .background(OverviewVisibility(visible:$visible))
+            .onDisappear{visible=false;samples=[]}
+            .task(id:plan){
+                samples=[]
+                #if !RENDER
+                guard let key=plan,ProcessInfo.processInfo.environment["CI"]==nil else{return}
+                let commands=ProbeCommands()
+                let probe=PathProbe(run:{commands.run($0,$1,$2)},onMismatch:{ observed in
+                    Task { @MainActor in
+                        if observed==plan {s.last.publicPathConflict=true}
                     }
-                }.frame(height:196).background(Color.secondary.opacity(0.026))
-                HStack(spacing:14){
-                    legend("本地链路",.mint)
-                    legend("Tailscale 隧道",.orange)
-                    legend("未确认",.gray)
-                    Spacer()
-                    Text("点节点查看路径")
-                }.foregroundStyle(.secondary).font(.system(size:11.5)).padding(.horizontal,17).padding(.vertical,8)
-                Divider().opacity(0.65)
-                HStack(spacing:14){
-                    VStack(alignment:.leading,spacing:4){
-                        Text(value.title+"  ·  "+value.state).fontWeight(.medium)
-                        Text(value.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                })
+                await withTaskCancellationHandler {
+                    while !Task.isCancelled && key==plan {
+                        let start=Date()
+                        let values=await ProbeScheduler.shared.collect(key,using:probe)
+                        guard !Task.isCancelled,key==plan else{return}
+                        samples=values
+                        do {try await Task.sleep(for:.seconds(max(1,17-Date().timeIntervalSince(start))))} catch{return}
                     }
-                    Spacer()
-                    Button{ s.page=selected.page }label:{Label(selected.page.rawValue,systemImage:"chevron.forward").labelStyle(.titleAndIcon)}
-                        .controlSize(.small).fixedSize()
-                }.padding(.horizontal,16).padding(.vertical,12)
-            }.clipShape(RoundedRectangle(cornerRadius:16))
-            HStack(spacing:16){
-                if s.hasGeneric{
-                    StatusText(s.genericProfile?.agentFresh()==true ? "通用用户代理已观察到":"通用用户代理未确认",s.genericProfile?.agentFresh()==true ? .green:.orange)
-                    StatusText(s.genericProfile?.workerFresh()==true ? "通用路由后台已观察到":"通用路由后台未确认",s.genericProfile?.workerFresh()==true ? .green:.orange)
-                }else{
-                    StatusText(r.running ? "自动切换服务运行中":"自动切换服务未运行",r.running ? .green:.orange)
-                    StatusText(r.worker ? "路由服务运行中":"路由服务未运行",r.worker ? .green:.orange)
-                }
-                Spacer()
-                Button("管理服务…"){s.page = .tests}.controlSize(.small)
-            }.padding(.horizontal,4)
-        }
+                } onCancel: {commands.cancel()}
+                #endif
+            }
     }
 }

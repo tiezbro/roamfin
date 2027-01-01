@@ -117,8 +117,8 @@ struct DashboardAlert:Identifiable {
     var confirmation:Confirmation?
 }
 enum Sheet:Identifiable {
-    case network, rules, recovery, entry(Resource), ruleList
-    var id:String {switch self{case .network:"net";case .rules:"rules";case .recovery:"recovery";case .entry(let item):item.id.uuidString;case .ruleList:"rulelist"}}
+    case network, rules, entry(Resource), ruleList
+    var id:String {switch self{case .network:"net";case .rules:"rules";case .entry(let item):item.id.uuidString;case .ruleList:"rulelist"}}
 }
 
 @MainActor final class Store:ObservableObject {
@@ -162,11 +162,9 @@ enum Sheet:Identifiable {
         return p
     }
     var evidenceBound:Bool {hasGeneric || !readOnly}
-    var displayMode:NetMode {hasGeneric ? (genericProfile?.profileMode=="preserve-exit" ? .split : NetMode(rawValue:genericProfile?.profileMode ?? "direct") ?? .direct) : settings.mode}
     var selectedNode:Node? {evidenceBound ? last.nodes.first{$0.id==evidenceProfile.exitID && $0.ip==evidenceProfile.exitIP}:nil}
     var diagnosticKeys:[String] {hasGeneric && !evidenceProfile.exitIP.isEmpty ? ["网关连接","DNS 解析","百度","Google","ChatGPT"] : Probe.keys}
     var genericRuntimeReady:Bool {hasGeneric && last.good}
-    var suspended:Bool {last.paused || !last.running}
     init(){
         #if RENDER
         preview=true
@@ -179,8 +177,14 @@ enum Sheet:Identifiable {
         #endif
     }
     deinit {pathMonitor.cancel();pathUpdate?.cancel()}
+    @Published private(set) var networkEpoch=0
+    func invalidateNetwork(){
+        networkEpoch &+= 1
+        last.stamp=nil
+    }
     func scheduleNetworkRefresh(){
         guard !preview else{return}
+        invalidateNetwork()
         pathUpdate?.cancel()
         pathUpdate=Task { [weak self] in
             do{
@@ -195,6 +199,7 @@ enum Sheet:Identifiable {
     func refresh(){
         guard !preview else{return}
         guard !loading else{refreshPending=true;return}
+        let epoch=networkEpoch
         loading=true
         uiLogin=SMAppService.mainApp.status == .enabled
         Task {
@@ -214,7 +219,8 @@ enum Sheet:Identifiable {
                 ])
                 return (cfg,r,logs)
             }.value
-            last=reading;settings=profile;logRows=logs;loading=false
+            if epoch==networkEpoch {last=reading;settings=profile;logRows=logs}
+            loading=false
             if refreshPending {refreshPending=false;refresh()}
         }
     }
@@ -261,25 +267,26 @@ enum Sheet:Identifiable {
             }catch{fail(error.localizedDescription)}
         }
     }
-    func mode(_ m:NetMode){
-        if !last.isCurrent {return install()}
-        if m==settings.mode && !last.paused{return}
-        if last.paused{return pause()}
-        if m == .split && last.isOffice {return fail("本地网关已经负责分流。智能分流会在外部网络启用。")}
-        if m == .split && !last.worker {return fail("请先在「网络诊断」中安装路由组件。")}
-        var draft=settings;draft.mode=m;save(draft)
-    }
-    func pause(){
-        guard !readOnly && !hasGeneric else{return}
-        let was=last.paused
-        confirm(was ? "恢复网络管理？":"暂停网络管理？",was ? "将按已保存的模式重新检查网络。":"会清理应用管理的国内路由，并释放应用自动选择的出口。Tailscale 私网保留。",action:was ? "恢复":"暂停"){
-            self.execute(was ? "已请求恢复":"已请求暂停"){
-                guard ["legacy","current"].contains(ServiceController.generation()) else{throw Notice("未检测到受支持的服务。")}
-                let file=Local.path("pause")
-                if was{if Local.exists(file){try Local.fm.removeItem(at:file)}}
-                else{try Local.write(Data(),to:file)}
+    func chooseMode(_ card:NetMode) {
+        guard !busy,!preview else{return}
+        let model=ModePresentation(reading:last)
+        do {
+            let args=try model.request(card)
+            let title=args.contains("--resume") ? "恢复 Roamfin 管理？":"选择「"+card.title+"」？"
+            let details=ModePresentation(reading:last,hover:card).rows
+            confirm(title,details[3].detail+" "+details[4].detail+" 切换可能短暂中断连接。",action:"确认选择"){
+                guard !self.busy, (try? ModePresentation(reading:self.last).request(card))==args else{return self.fail("网络或配置已变化，请重新选择。")}
+                self.busy=true
+                Task {
+                    let ok=await Task.detached(priority:.userInitiated){
+                        (try? Local.call(Local.resource("roamfinctl").path,args,timeout:18).0)==0
+                    }.value
+                    self.busy=false
+                    if ok {self.invalidateNetwork()} else {self.fail("未保存。请核对身份、网络和后台版本。")}
+                    self.refresh()
+                }
             }
-        }
+        }catch{fail(error.localizedDescription)}
     }
     func sync(){
         guard !readOnly && !hasGeneric else{return}

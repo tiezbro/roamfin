@@ -37,7 +37,30 @@ struct SubnetRecord: Identifiable {
     var id: String { peerID+"|"+cidr }
 }
 
+struct IPv4Prefix:Hashable,Sendable {
+    let base:UInt32
+    let bits:Int
+    static func address(_ text:String)->UInt32? {
+        var a=in_addr()
+        guard !text.utf8.contains(0),inet_pton(AF_INET,text,&a)==1 else{return nil}
+        return UInt32(bigEndian:a.s_addr)
+    }
+    init?(_ text:String,compact:Bool=false) {
+        let parts=text.split(separator:"/",omittingEmptySubsequences:false)
+        guard parts.count==2 || (compact && parts.count==1) else{return nil}
+        var ip=String(parts[0])
+        let n=ip.split(separator:".",omittingEmptySubsequences:false).count
+        guard (1...4).contains(n) else{return nil}
+        if compact {ip+=String(repeating:".0",count:4-n)}
+        guard let bits=parts.count==2 ? Int(parts[1]):n*8,(0...32).contains(bits),
+              let base=Self.address(ip),base & (UInt32.max << (32-bits)) == base else{return nil}
+        self.bits=bits;self.base=base
+    }
+    func contains(_ address:UInt32)->Bool {address & (UInt32.max << (32-bits)) == base}
+}
+
 struct Tailnet {
+    init(state:State = .checking) {self.state=state}
     enum State: String {
         case unavailable="状态不可用", missing="未安装", stopped="未连接", login="需要登录", approval="等待授权"
         case starting="连接中", running="已连接", offline="暂时离线", checking="正在读取"
@@ -66,6 +89,29 @@ struct Tailnet {
     var warnings=0
     var devices:[TailDevice]=[]
     var routes:[SubnetRecord]=[]
+    private var routingUnambiguous=true
+    private var installedIPv4=[(IPv4Prefix,String)]()
+
+    // An interface is shared by many peers. The winning kernel prefix and
+    // the winning primary publisher must both be the authorized route.
+    func authorizedRouter(_ ip:String,cidr:String,peerID:String,peerIP:String,via device:String)->Bool {
+        guard routingUnambiguous,acceptRoutes==true,tunnel==device,device.hasPrefix("utun"),
+              let address=IPv4Prefix.address(ip),let expected=IPv4Prefix(cidr),expected.contains(address) else{return false}
+        let installed=installedIPv4.filter{$0.0.bits>=expected.bits && $0.0.contains(address)}
+        guard installed.count==1,installed[0].0==expected,installed[0].1==device else{return false}
+        var primaryCount=0
+        for peer in devices {
+            if peer.ipv4==ip || (peer.ipv4==peerIP && peer.id != peerID) {return false}
+            for route in Set(peer.primary+peer.allowed) where !route.contains(":") {
+                guard let prefix=IPv4Prefix(route) else{return false}
+                guard prefix.bits>=expected.bits,prefix.contains(address) else{continue}
+                guard prefix==expected,peer.id==peerID,peer.ipv4==peerIP,!peer.isLocal,
+                      peer.online,!peer.expired else{return false}
+                if peer.primary.contains(cidr) {primaryCount+=1}
+            }
+        }
+        return primaryCount==1
+    }
     var local:TailDevice? {devices.first(where:\.isLocal)}
     var exit:TailDevice? {devices.first(where:\.selected)}
     var title:String {
@@ -188,7 +234,13 @@ struct Tailnet {
         if let m=decode(me,local:true){ t.devices=[m] }
         var unique=Set(t.devices.map(\.id))
         for v in (d["Peer"] as? Map ?? [:]).values {
-            guard let p=v as? Map,let peer=decode(p,local:false),unique.insert(peer.id).inserted else{continue}
+            guard let p=v as? Map,let peer=decode(p,local:false),unique.insert(peer.id).inserted else{
+                t.routingUnambiguous=false
+                continue
+            }
+            for field in ["PrimaryRoutes","AllowedIPs"] {
+                if let raw=p[field],!(raw is NSNull),!(raw is [String]) {t.routingUnambiguous=false}
+            }
             t.devices.append(peer)
         }
         t.devices.sort { a,b in
@@ -204,6 +256,18 @@ struct Tailnet {
                 t.runningExitState = exitOnline.map { $0 ? .active : .unreachable } ?? .selected
             } else if d["ExitNodeStatus"] == nil || d["ExitNodeStatus"] is NSNull {
                 t.runningExitState = .inactive
+            }
+        }
+        if acceptRoutes==true {
+            for line in table.split(separator:"\n") {
+                let f=line.split(whereSeparator:\.isWhitespace)
+                guard let dst=f.first,dst.first?.isNumber==true,!dst.contains(":") else{continue}
+                guard f.count>=4,let prefix=IPv4Prefix(String(dst),compact:true) else{
+                    t.routingUnambiguous=false
+                    continue
+                }
+                let usable=f[2].contains("U") && !f[2].contains(where:{"RBI".contains($0)})
+                t.installedIPv4.append((prefix,usable ? String(f[3]):""))
             }
         }
         for p in t.devices where !p.isLocal {

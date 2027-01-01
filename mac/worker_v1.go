@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -49,8 +50,9 @@ func (n workerNetwork) matchesCandidate(c rt.Candidate, live workerNetwork, now 
 }
 
 type v1Sink struct {
-	uid     uint32
-	network workerNetwork
+	uid      uint32
+	network  workerNetwork
+	coverage rt.RouteCoverage
 }
 
 func (s *v1Sink) matches(c rt.Candidate) bool {
@@ -68,6 +70,18 @@ func (s *v1Sink) matches(c rt.Candidate) bool {
 	live := workerNetwork{path, obs, exit, observedTunnel(obs.IPv4.String())}
 	return s.network.matchesCandidate(c, live, time.Now())
 }
+func parseCoverage(out string, code, total int) (rt.RouteCoverage, error) {
+	var r rt.RouteCoverage
+	const format = "managed=%d covered=%d conflicts=%d"
+	line := out[strings.LastIndex(out, "\n")+1:]
+	_, err := fmt.Sscanf(line, format, &r.Managed, &r.Covered, &r.Conflicts)
+	if err != nil || line != fmt.Sprintf(format, r.Managed, r.Covered, r.Conflicts) ||
+		!r.Valid(total) || (code != 0 && code != 3) || (code == 3) != (r.Conflicts > 0) {
+		return rt.RouteCoverage{}, errors.New("unverified route coverage")
+	}
+	return r, nil
+}
+
 func (s *v1Sink) Apply(c rt.Candidate) error {
 	if len(c.Prefixes) == 0 || !s.matches(c) {
 		return errors.New("route evidence changed before apply")
@@ -82,15 +96,44 @@ func (s *v1Sink) Apply(c rt.Candidate) error {
 	if !s.matches(c) {
 		return errors.New("route evidence changed before apply")
 	}
-	if _, e := run(35, admin+"/msroute", "apply", cidrFile, c.Gateway); e != nil {
-		return e
+	out, err := run(35, admin+"/msroute", "apply", cidrFile, c.Gateway)
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+			return err
+		}
+		code = exit.ExitCode()
+	}
+	coverage, err := parseCoverage(out, code, len(c.Prefixes))
+	if err != nil {
+		return err
 	}
 	if !s.matches(c) {
 		return errors.New("route evidence changed during apply")
 	}
+	s.coverage = coverage
 	return nil
 }
-func (s *v1Sink) Clear() error { return clear() }
+func (s *v1Sink) Clear() error {
+	if err := clear(); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(ledger); !os.IsNotExist(err) {
+		return errors.New("managed route cleanup not confirmed")
+	}
+	return nil
+}
+func (s *v1Sink) reportRoutes(status *rt.WorkerStatus, floor rt.Gate) {
+	status.State = "route-active"
+	if s.coverage.Conflicts > 0 {
+		status.State = "route-partial"
+	}
+	status.Coverage = &s.coverage
+	status.ActiveDigest = floor.Digest
+	status.ActiveRevision = floor.Revision
+}
+
 func workerV1() error {
 	a, e := rt.LoadSystemAttestation()
 	if e != nil {
@@ -115,14 +158,29 @@ func workerV1() error {
 	var last workerNetwork
 	var lastAt time.Time
 	generation := uint64(1)
+	cleared := false
 	status := func(state string) {
-		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
+		report := rt.WorkerStatus{Protocol: rt.Protocol, ModePolicy: true, Epoch: a.PolicyEpoch,
+			Sequence: controller.Floor.Sequence, Generation: generation, RoutesCleared: cleared,
+			State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a),
+			ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}
+		if state == "route-active" {
+			sink.reportRoutes(&report, controller.Floor)
+		}
+		if e := rt.PublishSystemStatus(report); e != nil {
 			log.Print("v1 worker status unavailable")
 			_ = controller.Stop()
 		}
 	}
-	fail := func(reason string) { _ = controller.Stop(); status(reason) }
+	fail := func(reason string) {
+		cleared = controller.Stop() == nil
+		if !cleared {
+			reason = "cleanup-failed"
+		}
+		status(reason)
+	}
 	loop(func() {
+		cleared = false
 		current, e := rt.LoadSystemAttestation()
 		if e != nil || !reflect.DeepEqual(current, a) {
 			fail("attestation-changed")
@@ -154,7 +212,7 @@ func workerV1() error {
 			fail("network-settling")
 			return
 		}
-		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
+		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, ModePolicy: true, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
 			fail("status-unavailable")
 			return
 		}
@@ -166,7 +224,7 @@ func workerV1() error {
 		}
 		mode := input.Profile.Preferences.Mode
 		lease, leaseErr := rt.DecodeLease(input.Lease)
-		if leaseErr != nil || lease.PreserveExit != (mode == rt.PreserveExitMode) || (mode != rt.PreserveExitMode && mode != "auto" && mode != "split") || (mode == rt.PreserveExitMode && (!a.AllowPreservedExit || input.Profile.Preferences.AllowFallback)) {
+		if leaseErr != nil || lease.PublicOverlap && !input.Profile.Preferences.NetworkPolicy || lease.PreserveExit != (mode == rt.PreserveExitMode) || (mode != rt.PreserveExitMode && mode != "auto" && mode != "split") || (mode == rt.PreserveExitMode && (!a.AllowPreservedExit || input.Profile.Preferences.AllowFallback)) {
 			fail("mode-does-not-authorize-split")
 			return
 		}
@@ -177,7 +235,7 @@ func workerV1() error {
 			return
 		}
 		status("route-active")
-	}, func() { _ = controller.Stop(); status("stopped") })
+	}, func() { fail("stopped") })
 	return nil
 }
 func printWorkerProtocol() {

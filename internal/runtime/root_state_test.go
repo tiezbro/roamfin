@@ -110,6 +110,12 @@ func TestPersistentStatusMustMatchBoot(t *testing.T) {
 	if e := validateWorkerStatus(s, true, "current", now); e == nil {
 		t.Fatal("stale status accepted")
 	}
+}
+
+func TestLiveBootSessionHash(t *testing.T) {
+	if _, err := currentBootSession(); os.IsPermission(err) {
+		t.Skip("sandbox denies boot session sysctl")
+	}
 	if boot, e := bootSessionHash(); e != nil || len(boot) != 64 {
 		t.Fatal("boot session not available", e)
 	}
