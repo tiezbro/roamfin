@@ -56,7 +56,7 @@ old_epoch=$(plutil -extract epoch raw -o - "$status/worker-status-v1.json")
 stage=$(mktemp -d /private/var/db/roamfin-restore-stage.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 # The current exact root helper validates archived authority and requires the
-# user's currently verified profile to match it. No old epoch is restored.
+# active profile or a matching administrator identity archive. No old epoch is restored.
 fingerprint=$("$base/roamfin" prepare-rollback-v1 "$old/state/attestation-v1.json" "$stage/attestation.json") || die 'archived profile is no longer valid'
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die 'invalid restored binding'
 install -o root -g wheel -m 0700 "$old/tools/roamfin" "$stage/worker"
@@ -77,4 +77,8 @@ printf '%s' upgrade-generic > "$stage/operation"
 printf '%s' "$old_fingerprint" > "$stage/old-fingerprint"
 printf '%s' "$old_epoch" > "$stage/old-epoch"
 (cd "$stage" && shasum -a 256 worker msroute agent-v2 worker.plist attestation.json login-uid binding-fingerprint operation helper-build upgrade-baseline old-fingerprint old-epoch owner-helper > checksums)
+if [ "$fingerprint" != "$old_fingerprint" ]; then
+    printf '%s' rollback > "$stage/identity-change"
+    (cd "$stage" && shasum -a 256 identity-change >> checksums)
+fi
 "$stage/postinstall" "$@"

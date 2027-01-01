@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log"
 	"os"
@@ -35,9 +37,12 @@ type v1Agent struct {
 	owned              bool
 	observed           time.Time
 	lastAction         string
+	takeoverOffer      string
 	bindingFingerprint string
 	sequence           uint64
 	location           rt.Location
+	routerDisputed     bool
+	locationReason     string
 }
 
 type agentSample struct {
@@ -48,25 +53,25 @@ type agentSample struct {
 
 func (s agentSample) stableAfter(previous agentSample, now time.Time) bool {
 	return s.path == previous.path && s.generation == previous.generation && s.epoch == previous.epoch &&
-		!s.started.Before(previous.started) && !now.Before(s.started) && now.Sub(previous.started) <= rt.EvidenceLifetime
-}
-
-func workerReady(w rt.WorkerStatus, now time.Time) bool {
-	switch w.State {
-	case "observing", "route-partial", "profile-or-lease-unavailable", "mode-does-not-authorize-split", "route-not-authorized", "route-active":
-		return !now.Before(w.ObservedAt) && now.Sub(w.ObservedAt) <= 20*time.Second
-	}
-	return false
+		rt.FreshPair(previous.started, s.started, now)
 }
 
 func sameWorker(previous, latest rt.WorkerStatus, started, now time.Time) bool {
-	return !now.Before(started) && now.Sub(started) <= rt.EvidenceLifetime && workerReady(latest, now) &&
-		latest.Build == previous.Build && latest.ModePolicy == previous.ModePolicy && latest.BindingFingerprint == previous.BindingFingerprint && latest.Epoch == previous.Epoch && latest.Generation == previous.Generation
+	return !now.Before(started) && now.Sub(started) <= rt.EvidenceLifetime && latest.Ready(now) &&
+		latest.Protocol == previous.Protocol && latest.Build == previous.Build && latest.ModePolicy == previous.ModePolicy && latest.BindingFingerprint == previous.BindingFingerprint && latest.Epoch == previous.Epoch && latest.Generation == previous.Generation
 }
 
 func (a *v1Agent) say(action string) {
 	if a.bindingFingerprint != "" {
-		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, Location: string(a.location), PhysicalGateway: a.sample.path.Gateway, PhysicalMAC: a.sample.path.MAC, PhysicalInterface: a.sample.path.Interface, PhysicalSource: a.sample.path.Source, Revision: a.revision, Generation: a.sample.generation, Epoch: a.epoch, Owned: a.owned, PID: os.Getpid(), ObservedAt: a.observed})
+		path := a.sample.path
+		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{
+			Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action,
+			Location: string(a.location), LocationReason: a.locationReason, RouterDisputed: a.routerDisputed,
+			PhysicalGateway: path.Gateway, PhysicalMAC: path.MAC, PhysicalInterface: path.Interface,
+			PhysicalSource: path.Source, PhysicalPrefix: path.Prefix,
+			Revision: a.revision, Generation: a.sample.generation, Epoch: a.epoch, Owned: a.owned,
+			TakeoverOffer: a.takeoverOffer, PID: os.Getpid(), ObservedAt: a.observed,
+		})
 	}
 	if action != a.lastAction {
 		log.Print("v1: ", action)
@@ -93,7 +98,8 @@ type agentOps struct {
 }
 
 func (a *v1Agent) step(ops agentOps) {
-	a.location = rt.Waiting
+	a.location, a.locationReason = rt.Waiting, "physical-unavailable"
+	a.takeoverOffer = ""
 	// Wall time includes sleep. A failed poll must break the sample pair.
 	started := ops.now().UTC()
 	a.observed = started
@@ -122,6 +128,7 @@ func (a *v1Agent) step(ops agentOps) {
 		a.resetRetry()
 	}
 	if a.bindingFingerprint != fp {
+		a.routerDisputed = false
 		previous = agentSample{}
 		a.pendingUntil = time.Time{}
 		a.selectionAttempt = config.Ownership{}
@@ -138,7 +145,7 @@ func (a *v1Agent) step(ops agentOps) {
 	}
 	// An observed manual switch relinquishes ownership even while the
 	// worker or DHCP is settling. Never use that interval for mutation.
-	readyWorker := e == nil && worker.ModePolicy && worker.Build == agentBuild && worker.BindingFingerprint == fp && workerReady(worker, now)
+	readyWorker := e == nil && worker.Protocol == rt.Protocol && worker.Generation > 0 && worker.Epoch > 0 && worker.ModePolicy && worker.Build == agentBuild && worker.BindingFingerprint == fp && worker.Ready(now)
 	if readyWorker {
 		a.epoch = worker.Epoch
 	}
@@ -157,7 +164,35 @@ func (a *v1Agent) step(ops agentOps) {
 		a.nextSync = now.Add(delay)
 	}
 	session, e := ops.session(u, profile.Base.ExitID, profile.Base.ExitIPv4)
+	// A missing exit observation blocks all actions, but cannot turn a
+	// verified physical entrance into an unknown or external network.
+	var link rt.LinkEvidence
+	if readyWorker {
+		if path, err := ops.physical(); err == nil {
+			now = ops.now()
+			a.sample = agentSample{path: path, generation: worker.Generation, epoch: worker.Epoch, started: started}
+			link = rt.LinkEvidence{
+				Gateway: path.Gateway, MAC: path.MAC, Interface: path.Interface, Source: path.Source, Prefix: path.Prefix,
+				Generation: worker.Generation, ObservedAt: started, Stable: a.sample.stableAfter(previous, now),
+			}
+			result := rt.ResolveLocation(profile.Base, profile.Binding.Role, link, now)
+			a.location, a.locationReason = result.Location, result.Reason
+			if id := profile.Base.Identity; result.Location == rt.AtBase && id != nil && id.ProbeRouter != "" && id.ProbeRouter != link.Gateway {
+				for _, sample := range profile.Base.Samples {
+					if sample.Gateway == id.ProbeRouter && sample.CIDR == link.Prefix && sample.MAC == link.MAC {
+						a.routerDisputed = true
+					}
+				}
+			}
+		}
+	}
 	if e != nil || session.Observation != o {
+		if errors.Is(e, identity.ErrSelectionChanged) && owned.BindingFingerprint == fp && (owned.Phase == "owned" || owned.SelectionNonce != "" || profile.Preferences.ResumeRevision > owned.PreferenceRevision) {
+			if !a.hold(profile, "") {
+				a.noLease("cannot record manual hold")
+				return
+			}
+		}
 		a.noLease("selection unavailable")
 		return
 	}
@@ -167,23 +202,28 @@ func (a *v1Agent) step(ops agentOps) {
 		return
 	}
 	a.owned = ours
+	// reconcile may have just created or migrated a manual hold.
+	if manual && session.SelectedID == profile.Base.ExitID && readyWorker {
+		owned, e = a.store.ReadOwnership(uid)
+		if e != nil || owned.BindingFingerprint != fp || owned.Phase != "manual-hold" {
+			a.noLease("ownership record invalid")
+			return
+		}
+		if session.TargetConfirmed && session.TargetOnline && session.TargetOffered {
+			a.takeoverOffer = owned.TakeoverKey(profile, worker.Epoch, a.revision+1)
+		}
+	}
 	if !readyWorker {
 		a.noLease("worker not ready")
 		return
 	}
-	physical, e := ops.physical()
-	if e != nil {
+	if link.Generation == 0 {
 		a.noLease("physical network unavailable")
 		return
 	}
-	now = ops.now()
-	a.sample = agentSample{path: physical, generation: worker.Generation, epoch: worker.Epoch, started: started}
-	stable := a.sample.stableAfter(previous, now)
-	link := rt.LinkEvidence{Gateway: physical.Gateway, MAC: physical.MAC, Interface: physical.Interface, Source: physical.Source, Prefix: physical.Prefix, Generation: worker.Generation, ObservedAt: started, Stable: stable}
-	loc := rt.MatchProfileLocation(profile.Base, profile.Binding.Role, link, now)
-	a.location = loc
+	loc, physical := a.location, a.sample.path
 	pref := profile.Preferences
-	if pref.DirectNetwork != "" && loc != rt.Waiting && (loc == rt.AtBase || pref.DirectNetwork != rt.NetworkKey(physical.Gateway, physical.MAC)) {
+	if pref.DirectNetwork != "" && link.ValidPhysical(now) && (loc == rt.AtBase || pref.DirectNetwork != rt.NetworkKey(physical.Prefix, physical.MAC)) {
 		// Consume the override permanently, even when the previous network
 		// returns. Do not mutate the exit in this preference-writing poll.
 		if _, e := a.store.ChooseMode(uid, o, "auto", "", false, pref.Revision, now); e != nil {
@@ -192,6 +232,24 @@ func (a *v1Agent) step(ops agentOps) {
 		}
 		a.noLease("restoring automatic policy")
 		return
+	}
+	if manual && pref.Takeover != "" && owned.SelectionNonce != "" && session.SelectedID == profile.Base.ExitID {
+		if pref.Takeover == owned.TakeoverKey(profile, worker.Epoch, pref.Revision) {
+			a.takeoverOffer = ""
+			if reason := a.claim(ops, profile, owned, worker, session, cache, loc); reason != "" {
+				a.noLease(reason)
+				return
+			}
+			ours, manual, a.owned = true, false, true
+		} else if owned.PreferenceRevision < pref.Revision {
+			// A different authority or grant must not rearm a stale approval.
+			if !a.hold(profile, profile.Base.ExitID) {
+				a.noLease("cannot record manual hold")
+				return
+			}
+			a.noLease(string(rt.RespectManual))
+			return
+		}
 	}
 	dual := pref.Mode == "full" && session.TargetDualStack && session.TargetConfirmed && ops.dualStack != nil && ops.dualStack(o.IPv4.String())
 
@@ -210,7 +268,7 @@ func (a *v1Agent) step(ops agentOps) {
 	// read in ChangeExitChecked. Do not act on a superseded preference.
 	current := func() bool {
 		p, err := a.store.Load(uid, o, ops.now())
-		if err != nil || p.Preferences != profile.Preferences {
+		if err != nil || p.Preferences != profile.Preferences || p.TeamRevision != profile.TeamRevision {
 			return false
 		}
 		currentFP, err := rt.ProfileFingerprint(p.Base, p.Binding)
@@ -231,7 +289,7 @@ func (a *v1Agent) step(ops agentOps) {
 			a.noLease("releasing owned exit")
 		}
 		// Do the blocking link check before re-reading exit preferences.
-		if path, err := ops.physical(); err != nil || path != physical {
+		if !a.recheckPhysical(ops) {
 			a.noLease("physical network changed")
 			return
 		}
@@ -250,14 +308,26 @@ func (a *v1Agent) step(ops agentOps) {
 				return false
 			}
 			if !selecting {
-				owned.Phase = "releasing"
-				return a.store.WriteOwnership(uid, owned) == nil
+				record, err := a.store.ReadOwnership(uid)
+				if err != nil || record.Phase != "owned" || record.PolicyEpoch != worker.Epoch || record.BindingFingerprint != fp || record.ExitID != profile.Base.ExitID || record.PreferenceRevision > pref.Revision {
+					return false
+				}
+				record.Phase = "releasing"
+				return a.store.WriteOwnership(uid, record) == nil
 			}
 			// Prepare recovery only for a selection we are about to attempt.
-			attempt = config.Ownership{BindingFingerprint: fp, ExitID: profile.Base.ExitID, PreferenceRevision: profile.Preferences.Revision, Phase: "pending"}
+			attempt = config.Ownership{PolicyEpoch: worker.Epoch, BindingFingerprint: fp, ExitID: profile.Base.ExitID, PreferenceRevision: profile.Preferences.Revision, Phase: "pending"}
 			return a.store.WriteOwnership(uid, attempt) == nil
 		}
 		if e := ops.changeExit(u, o, profile.Base.ExitID, profile.Base.ExitIPv4, session.SelectedID, selecting, ready); e != nil {
+			if errors.Is(e, identity.ErrSelectionChanged) {
+				if !a.hold(profile, "") {
+					a.noLease("cannot record manual hold")
+					return
+				}
+				a.noLease(string(rt.RespectManual))
+				return
+			}
 			a.failed(ops.now().UTC())
 			a.noLease("exit change not confirmed")
 			return
@@ -287,6 +357,7 @@ func (a *v1Agent) step(ops agentOps) {
 		a.sequence++
 		now = ops.now()
 		lease := rt.NewLease(latest.Epoch, a.sequence, latest.Generation, profile.Base.ID, profile.Binding.DeviceID, profile.Base.ExitID, rules.Revision, rules.Digest, now)
+		lease.PreferenceRevision = pref.Revision
 		lease.PreserveExit = profile.Preferences.Mode == rt.PreserveExitMode
 		lease.PublicOverlap = loc == rt.Conflict && !lease.PreserveExit
 		raw, e := lease.Encode()
@@ -354,14 +425,11 @@ func (a *v1Agent) reconcile(p config.Profile, s identity.Session, rec config.Own
 		}
 		return false, false, ""
 	}
-	if exists && (rec.BindingFingerprint != a.bindingFingerprint || rec.ExitID != target) {
+	if exists && (rec.BindingFingerprint != a.bindingFingerprint || rec.ExitID != target || rec.PreferenceRevision > p.Preferences.Revision) {
 		return false, false, "ownership belongs to another policy"
 	}
 	hold := func() (bool, bool, string) {
-		a.pendingUntil = time.Time{}
-		a.selectionAttempt = config.Ownership{}
-		r := config.Ownership{BindingFingerprint: a.bindingFingerprint, ExitID: target, Phase: "manual-hold", PreferenceRevision: p.Preferences.Revision}
-		if a.store.WriteOwnership(uid, r) != nil {
+		if !a.hold(p, s.SelectedID) {
 			return false, false, "cannot record manual hold"
 		}
 		return false, true, ""
@@ -372,10 +440,17 @@ func (a *v1Agent) reconcile(p config.Profile, s identity.Session, rec config.Own
 		}
 		return false, false, ""
 	}
+	// A missing epoch on an older ownership record is not a new grant.
+	if exists && rec.Phase != "manual-hold" && a.epoch != 0 && rec.PolicyEpoch != a.epoch {
+		return hold()
+	}
 	remaining := a.pendingUntil.Sub(now)
 	pending := remaining > 0 && remaining <= 25*time.Second
 	switch rec.Phase {
 	case "manual-hold":
+		if (rec.SelectionNonce != "") != (s.SelectedID == target) || rec.OtherSelected != (s.SelectedID != "" && s.SelectedID != target) || s.SelectedID != "" && p.Preferences.ResumeRevision > rec.PreferenceRevision {
+			return hold()
+		}
 		if p.Preferences.ResumeRevision > rec.PreferenceRevision && s.SelectedID == "" {
 			return clear()
 		}
@@ -419,6 +494,13 @@ func (a *v1Agent) reconcile(p config.Profile, s identity.Session, rec config.Own
 		return true, false, ""
 	case "releasing":
 		if s.SelectedID == "" {
+			// Retire the single-use grant only after our release is observed.
+			// A lost hold plus an empty selection must never authorize set.
+			if p.Preferences.Takeover != "" {
+				if _, err := a.store.ChooseMode(uid, s.Observation, "auto", "", false, p.Preferences.Revision, now); err != nil {
+					return false, false, "cannot retire takeover authorization"
+				}
+			}
 			a.pendingUntil = time.Time{}
 			a.selectionAttempt = config.Ownership{}
 			a.resetRetry()
@@ -446,9 +528,76 @@ func (a *v1Agent) reconcile(p config.Profile, s identity.Session, rec config.Own
 		}
 		return true, false, ""
 	default:
-		if s.SelectedID != "" {
+		if s.SelectedID != "" || p.Preferences.Takeover != "" {
 			return hold()
 		}
 		return false, false, ""
 	}
+}
+
+func (a *v1Agent) hold(p config.Profile, selected string) bool {
+	a.pendingUntil = time.Time{}
+	a.selectionAttempt = config.Ownership{}
+	a.takeoverOffer = ""
+	r := config.Ownership{BindingFingerprint: a.bindingFingerprint, ExitID: p.Base.ExitID, Phase: "manual-hold", PreferenceRevision: p.Preferences.Revision}
+	r.OtherSelected = selected != "" && selected != p.Base.ExitID
+	if selected == p.Base.ExitID {
+		var nonce [32]byte
+		rand.Read(nonce[:])
+		r.SelectionNonce = hex.EncodeToString(nonce[:])
+	}
+	return a.store.WriteOwnership(uint32(a.u.UID), r) == nil
+}
+
+// A contradictory final observation invalidates both the displayed result
+// and the prior half of the next pair, even if the old path soon returns.
+func (a *v1Agent) recheckPhysical(ops agentOps) bool {
+	path, err := ops.physical()
+	if err == nil && path == a.sample.path {
+		return true
+	}
+	a.sample = agentSample{}
+	a.location, a.locationReason = rt.Waiting, "physical-settling"
+	return false
+}
+
+// Claim only the already selected peer. Missing evidence leaves the hold
+// intact for the next poll. No call to tailscale set is part of the claim.
+func (a *v1Agent) claim(ops agentOps, p config.Profile, r config.Ownership, w rt.WorkerStatus, s identity.Session, cache contract.Cache, loc rt.Location) string {
+	if loc != rt.Away && loc != rt.AtBase && loc != rt.Conflict {
+		return "takeover waiting for location"
+	}
+	if !s.TargetConfirmed || !s.TargetOnline || !s.TargetOffered || !s.DNSReady || !ops.tunnel(s.Observation.IPv4.String()) {
+		return "takeover waiting for exit"
+	}
+	if !a.recheckPhysical(ops) {
+		return "takeover waiting for location"
+	}
+	latest, e := ops.session(a.u, p.Base.ExitID, p.Base.ExitIPv4)
+	if errors.Is(e, identity.ErrSelectionChanged) || e == nil && latest.Observation == s.Observation && latest.SelectedID != p.Base.ExitID {
+		if !a.hold(p, "") {
+			return "cannot record manual hold"
+		}
+		return string(rt.RespectManual)
+	}
+	if e != nil || latest != s {
+		return "takeover waiting for exit"
+	}
+	rules, e := cache.Current(ops.now())
+	if e != nil {
+		return "takeover waiting for rules"
+	}
+	if _, e = rules.EffectiveDirect(); e != nil {
+		return "takeover waiting for rules"
+	}
+	current, e := ops.worker(ops.now())
+	now := ops.now().UTC()
+	if e != nil || !sameWorker(w, current, a.sample.started, now) || current.Protocol != rt.Protocol || now.Unix() >= rules.Expires {
+		return "takeover waiting for worker"
+	}
+	if a.store.ClaimTakeover(uint32(a.u.UID), s.Observation, r, w.Epoch, now) != nil {
+		return "takeover authorization changed"
+	}
+	a.resetRetry()
+	return ""
 }

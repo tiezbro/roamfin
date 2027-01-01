@@ -127,20 +127,27 @@ func ReadSession(u User, targetID, targetIP string) (Session, error) {
 	return ParseSession(status, prefs, targetID, targetIP)
 }
 
-// ChangeExit is called only by the explicitly provisioned ordinary-user
+// ChangeExitChecked is called only by the explicitly provisioned ordinary-user
 // agent. It rechecks login/target identity and selection before invoking the
 // narrow official option. No DNS, route-acceptance, auth or unrelated prefs
 // are changed.
-func ChangeExit(u User, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool) error {
-	return ChangeExitChecked(u, expected, targetID, targetIP, expectedSelection, selectTarget, func() bool { return true })
-}
-
-// ChangeExitChecked also verifies the caller's time-sensitive policy after
-// reading status and preferences, immediately before invoking set.
 func ChangeExitChecked(u User, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool, ready func() bool) error {
 	s, e := ReadSession(u, targetID, targetIP)
-	if e != nil || s.Observation != expected || s.SelectedID != expectedSelection {
-		return errors.New("exit selection or identity changed")
+	if e != nil {
+		return e
+	}
+	return changeSessionExit(s, expected, targetID, targetIP, expectedSelection, selectTarget, ready, func(option string) error {
+		_, err := userCommand(u, "set", option)
+		return err
+	})
+}
+
+func changeSessionExit(s Session, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool, ready func() bool, set func(string) error) error {
+	if s.Observation != expected {
+		return errors.New("exit identity changed")
+	}
+	if s.SelectedID != expectedSelection {
+		return ErrSelectionChanged
 	}
 	option := "--exit-node="
 	if selectTarget {
@@ -148,12 +155,11 @@ func ChangeExitChecked(u User, expected Observation, targetID, targetIP, expecte
 			return errors.New("exit not verified")
 		}
 		option += targetIP
-	} else if expectedSelection != targetID {
+	} else if expectedSelection != targetID || !s.SelectedTarget {
 		return errors.New("cannot release unrelated exit")
 	}
 	if ready == nil || !ready() {
 		return errors.New("exit policy changed")
 	}
-	_, e = userCommand(u, "set", option)
-	return e
+	return set(option)
 }

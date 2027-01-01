@@ -13,24 +13,69 @@ import (
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/deploy"
 	"github.com/tiezbro/roamfin/internal/gateway"
+	"github.com/tiezbro/roamfin/internal/identity"
 	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
+type pinnedProbe func(context.Context, string, string) (gateway.Report, error)
 type gatewayProbe func(context.Context, string) (gateway.Report, error)
 
-// Clean setup precedes the first publisher pin. Once a profile exists,
-// require its verified administrator role even for direct CLI invocations.
-func canConfigureGateway(probe identityProbe, now time.Time) bool {
-	u, o, probeErr := probe()
-	uid := uint32(u.UID)
-	st, err := config.UserStore(u.Home, uid, false)
-	if err != nil {
-		return os.IsNotExist(err)
+// Only the simultaneous absence of an installation and a binding permits
+// setup. A failed status read or a missing user file alone is insufficient.
+func (ops modeObservations) uninstalled(now time.Time) bool {
+	if ops.installed == nil || ops.worker == nil || ops.installed() {
+		return false
 	}
-	p, err := st.Load(uid, o, now)
-	return os.IsNotExist(err) || (probeErr == nil && err == nil && p.Binding.Role == contract.Administrator)
+	_, err := ops.worker(now)
+	return os.IsNotExist(err)
 }
 
+func (ops modeObservations) gatewayAuthority(probe identityProbe, now time.Time, setup bool) (config.Profile, error) {
+	denied := errors.New("gateway setup requires an unbound login or verified administrator")
+	u, o, e := probe()
+	if e != nil || !o.Online || u.UID != os.Getuid() || u.UID < 501 {
+		return config.Profile{}, denied
+	}
+	uid := uint32(u.UID)
+	st, err := config.UserStore(u.Home, uid, false)
+	var p config.Profile
+	if err == nil {
+		p, err = st.Load(uid, o, now)
+	}
+	if setup && os.IsNotExist(err) && ops.uninstalled(now) {
+		return config.Profile{}, nil
+	}
+	if err != nil || p.Binding.Role != contract.Administrator {
+		return config.Profile{}, denied
+	}
+	if _, err = ops.priorEpoch(p, now); err != nil {
+		return config.Profile{}, err
+	}
+	if p.Base.Identity == nil || p.Base.Identity.RouterPin == "" || p.Binding.SSHExit != "" && p.Base.Identity.ExitPin == "" {
+		return config.Profile{}, errors.New("refresh the pinned management identity first")
+	}
+	return p, nil
+}
+
+func pinnedInventory(p config.Profile, remote pinnedProbe) gatewayProbe {
+	return func(ctx context.Context, alias string) (gateway.Report, error) {
+		pin := ""
+		if id := p.Base.Identity; id != nil {
+			pin = id.RouterPin
+			if alias == p.Binding.SSHExit && alias != "" {
+				pin = id.ExitPin
+			}
+		}
+		report, e := remote(ctx, alias, pin)
+		if e != nil {
+			return gateway.Report{}, e
+		}
+		if pin != "" && report.Fingerprint != pin {
+			return gateway.Report{}, errors.New("management SSH pin changed")
+		}
+		return report, nil
+	}
+}
 func inspectGateway(args []string, out io.Writer, probe gatewayProbe) error {
 	f := flag.NewFlagSet("inspect-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -44,7 +89,7 @@ func inspectGateway(args []string, out io.Writer, probe gatewayProbe) error {
 	}
 	return json.NewEncoder(out).Encode(report)
 }
-func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, now time.Time) error {
+func (ops modeObservations) gatewayInventory(out io.Writer, local identityProbe, remote pinnedProbe, now time.Time) error {
 	u, o, e := local()
 	if e != nil || !o.Online {
 		return errors.New("local identity unavailable")
@@ -53,21 +98,22 @@ func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, n
 	if e != nil {
 		return e
 	}
-	p, e := st.Load(uint32(u.UID), o, now)
+	p, e := ops.gatewayAuthority(func() (localUser, identity.Observation, error) { return u, o, nil }, now, false)
 	if e != nil {
 		return e
 	}
 	if p.Binding.Role != contract.Administrator || p.Binding.SSHRouter == "" {
 		return errors.New("administrator management reference required")
 	}
-	router, e := remote(context.Background(), p.Binding.SSHRouter)
+	read := pinnedInventory(p, remote)
+	router, e := read(context.Background(), p.Binding.SSHRouter)
 	if e != nil {
 		return e
 	}
 	exit := router
 	separate := p.Binding.SSHExit != ""
 	if separate {
-		exit, e = remote(context.Background(), p.Binding.SSHExit)
+		exit, e = read(context.Background(), p.Binding.SSHExit)
 		if e != nil {
 			return e
 		}
@@ -82,7 +128,7 @@ func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, n
 	}
 	fp, e := rt.ProfileFingerprint(p.Base, p.Binding)
 	if e == nil {
-		if w, e := rt.ReadSystemStatus(now); e == nil && w.BindingFingerprint == fp {
+		if w, e := ops.worker(now); e == nil && w.BindingFingerprint == fp {
 			inv.Components[deploy.LocalWorker] = deploy.Ready
 			if a, e := st.AgentStatus(uint32(u.UID), fp, now); e == nil && a.Build == w.Build {
 				inv.Components[deploy.LocalAgent] = deploy.Ready
@@ -117,20 +163,13 @@ func gatewayInventory(out io.Writer, local identityProbe, remote gatewayProbe, n
 	return json.NewEncoder(out).Encode(inv)
 }
 
-func gatewayPath(out io.Writer, local identityProbe, remote gatewayProbe, now time.Time) error {
-	u, o, e := local()
-	if e != nil || !o.Online {
-		return errors.New("local identity unavailable")
-	}
-	st, e := config.UserStore(u.Home, uint32(u.UID), false)
-	if e != nil {
-		return e
-	}
-	p, e := st.Load(uint32(u.UID), o, now)
+func (ops modeObservations) gatewayPath(out io.Writer, local identityProbe, remote pinnedProbe, now time.Time) error {
+	p, e := ops.gatewayAuthority(local, now, false)
 	if e != nil || p.Binding.Role != contract.Administrator || p.Binding.SSHRouter == "" {
 		return errors.New("administrator router reference required")
 	}
-	router, e := remote(context.Background(), p.Binding.SSHRouter)
+	read := pinnedInventory(p, remote)
+	router, e := read(context.Background(), p.Binding.SSHRouter)
 	if e != nil {
 		return e
 	}
@@ -140,7 +179,7 @@ func gatewayPath(out io.Writer, local identityProbe, remote gatewayProbe, now ti
 			result = "same-host-candidate"
 		}
 	} else {
-		exit, e := remote(context.Background(), p.Binding.SSHExit)
+		exit, e := read(context.Background(), p.Binding.SSHExit)
 		if e != nil {
 			return e
 		}
@@ -149,28 +188,4 @@ func gatewayPath(out io.Writer, local identityProbe, remote gatewayProbe, now ti
 		}
 	}
 	return json.NewEncoder(out).Encode(map[string]string{"status": result, "evidence": "read-only-observation-not-packet-trace"})
-}
-
-func managementAliases(args []string, out io.Writer, probe identityProbe, now time.Time) error {
-	f := flag.NewFlagSet("management-aliases", flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	oldRouter := f.String("old-router", "", "expected prior router")
-	oldExit := f.String("old-exit", "", "expected prior exit")
-	router := f.String("router", "", "trusted local SSH alias")
-	exit := f.String("exit", "", "distinct local SSH alias or empty")
-	if e := f.Parse(args); e != nil || f.NArg() != 0 {
-		return errors.New("invalid management aliases")
-	}
-	u, o, e := probe()
-	if e != nil || !o.Online || u.UID < 501 {
-		return errors.New("identity unavailable")
-	}
-	st, e := config.UserStore(u.Home, uint32(u.UID), false)
-	if e != nil {
-		return e
-	}
-	if e = st.UpdateManagement(uint32(u.UID), o, *oldRouter, *oldExit, *router, *exit, now); e != nil {
-		return e
-	}
-	return json.NewEncoder(out).Encode(map[string]string{"status": "management-aliases-saved"})
 }

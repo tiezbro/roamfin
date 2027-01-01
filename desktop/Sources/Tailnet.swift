@@ -89,22 +89,33 @@ struct Tailnet {
     var warnings=0
     var devices:[TailDevice]=[]
     var routes:[SubnetRecord]=[]
-    private var routingUnambiguous=true
+    private(set) var routingUnambiguous=true
     private var installedIPv4=[(IPv4Prefix,String)]()
 
     // An interface is shared by many peers. The winning kernel prefix and
     // the winning primary publisher must both be the authorized route.
     func authorizedRouter(_ ip:String,cidr:String,peerID:String,peerIP:String,via device:String)->Bool {
-        guard routingUnambiguous,acceptRoutes==true,tunnel==device,device.hasPrefix("utun"),
-              let address=IPv4Prefix.address(ip),let expected=IPv4Prefix(cidr),expected.contains(address) else{return false}
-        let installed=installedIPv4.filter{$0.0.bits>=expected.bits && $0.0.contains(address)}
+        guard let address=IPv4Prefix.address(ip),IPv4Prefix(cidr)?.contains(address)==true else{return false}
+        return authorizedLAN(cidr,peerID:peerID,peerIP:peerIP,via:device,router:ip)
+    }
+
+    // Without an explicit router, verify the entire prefix. A more specific
+    // route anywhere inside it rules out claiming a single unambiguous path.
+    func authorizedLAN(_ cidr:String,peerID:String,peerIP:String,via device:String,router:String?=nil)->Bool {
+        guard state == .running,local?.online==true,routingUnambiguous,acceptRoutes==true,
+              tunnel==device,device.hasPrefix("utun"),let expected=IPv4Prefix(cidr) else{return false}
+        let address=router.flatMap(IPv4Prefix.address)
+        func competes(_ prefix:IPv4Prefix)->Bool {
+            prefix.bits>=expected.bits && (address.map(prefix.contains) ?? expected.contains(prefix.base))
+        }
+        let installed=installedIPv4.filter{competes($0.0)}
         guard installed.count==1,installed[0].0==expected,installed[0].1==device else{return false}
         var primaryCount=0
         for peer in devices {
-            if peer.ipv4==ip || (peer.ipv4==peerIP && peer.id != peerID) {return false}
+            if peer.ipv4==router || (peer.ipv4==peerIP && peer.id != peerID) {return false}
             for route in Set(peer.primary+peer.allowed) where !route.contains(":") {
                 guard let prefix=IPv4Prefix(route) else{return false}
-                guard prefix.bits>=expected.bits,prefix.contains(address) else{continue}
+                guard competes(prefix) else{continue}
                 guard prefix==expected,peer.id==peerID,peer.ipv4==peerIP,!peer.isLocal,
                       peer.online,!peer.expired else{return false}
                 if peer.primary.contains(cidr) {primaryCount+=1}

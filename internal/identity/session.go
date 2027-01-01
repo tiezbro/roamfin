@@ -6,9 +6,14 @@ import (
 	"slices"
 )
 
+// A positive mismatch invalidates an outstanding selection, unlike a
+// temporarily unavailable status read.
+var ErrSelectionChanged = errors.New("exit selection changed")
+
 type Session struct {
 	Observation     Observation
 	SelectedID      string
+	SelectedTarget  bool
 	TargetConfirmed bool
 	TargetDualStack bool
 	TargetOffered   bool
@@ -46,7 +51,7 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 	// A selected unknown peer is treated as manual/other, never target.
 	out.SelectedID = prefs.ExitNodeID
 	if out.SelectedID == targetID && prefs.ExitNodeIP != "" && prefs.ExitNodeIP != targetIP {
-		return Session{}, errors.New("conflicting exit preferences")
+		return Session{}, ErrSelectionChanged
 	}
 	if out.SelectedID == "" && prefs.ExitNodeIP != "" {
 		for _, p := range status.Peer {
@@ -66,25 +71,26 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 			return Session{}, errors.New("incomplete exit status")
 		}
 		if out.SelectedID == "" {
-			return Session{}, errors.New("exit release still settling")
+			return Session{}, ErrSelectionChanged
 		} else if out.SelectedID != status.ExitNodeStatus.ID {
-			return Session{}, errors.New("selection changing")
+			return Session{}, ErrSelectionChanged
 		}
 	}
-	if exit, err := ParseSelectedExit(statusRaw); err == nil && exit.ID == targetID && exit.IPv4 == targetIP && out.SelectedID == targetID {
-		out.TargetConfirmed = true
+	if exit, err := selectedPeer(statusRaw, false); err == nil && exit.ID == targetID && exit.IPv4 == targetIP && out.SelectedID == targetID {
+		out.SelectedTarget = true
+		out.TargetConfirmed = exit.Online
 	}
 	found := false
 	for _, p := range status.Peer {
 		if p.ExitNode && (out.SelectedID == "" || p.ID != out.SelectedID) {
-			return Session{}, errors.New("peer selection still settling")
+			return Session{}, ErrSelectionChanged
 		}
 		matchesIP := slices.Contains(p.TailscaleIPs, targetIP)
 		if p.ID != targetID && !matchesIP {
 			continue
 		}
 		if found || p.ID != targetID || !matchesIP {
-			return Session{}, errors.New("ambiguous exit identity")
+			return Session{}, ErrSelectionChanged
 		}
 		found = true
 		out.TargetOffered = p.ExitNodeOption

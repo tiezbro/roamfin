@@ -14,6 +14,7 @@ import (
 
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/identity"
+	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
 func TestMemberGatewayPermissions(t *testing.T) {
@@ -26,13 +27,15 @@ func TestMemberGatewayPermissions(t *testing.T) {
 			u := localUser{UID: os.Getuid(), Home: t.TempDir()}
 			o := identity.Observation{Online: true, DeviceID: "nExampleLocal", TailnetID: "fixture", IPv4: netip.MustParseAddr("100.101.102.10")}
 			probe := func() (localUser, identity.Observation, error) { return u, o, nil }
-			if !canConfigureGateway(probe, now) {
+			ops := modeObservations{installed: func() bool { return false }, worker: func(time.Time) (rt.WorkerStatus, error) { return rt.WorkerStatus{}, os.ErrNotExist }}
+			if _, err := ops.gatewayAuthority(probe, now, true); err != nil {
 				t.Fatal("blocked clean provisioning")
 			}
 			pub, key, _ := ed25519.GenerateKey(nil)
 			p := contract.TeamProfile{Schema: 1, BaseID: "00000000000000000000000000000001", Name: "Fixture", Role: role, Revision: 1, Issued: now.Unix(), Expires: now.Unix() + 60, ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", RuleEndpoint: "https://100.101.102.1/v1/rules", LAN: []string{}}
 			if role == contract.TeamMember {
 				p.LAN = []string{"192.168.50.0/24"}
+				p.Samples = []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:02"}}
 			}
 			raw, err := contract.SignTeam(p, key, now)
 			if err != nil {

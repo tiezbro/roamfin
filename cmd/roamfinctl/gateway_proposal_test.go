@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/gateway"
 	gs "github.com/tiezbro/roamfin/internal/gatewayservice"
 )
@@ -52,7 +53,7 @@ func TestSavedGatewayProposalRejectsReplayAndExpiryBeforeSSH(t *testing.T) {
 		// An invalid relative identity also prevents any SSH subprocess if
 		// the earlier local approval checks regress.
 		args := []string{"--proposal", path, "--digest", tc.digest, "--identity", "invalid-relative-path"}
-		if err := remoteCommand("gateway-apply", args, io.Discard, tc.at); err == nil || err.Error() != tc.want {
+		if err := (modeObservations{}).remoteCommand("gateway-apply", args, io.Discard, tc.at, contract.BaseNetwork{}); err == nil || err.Error() != tc.want {
 			t.Fatalf("expected %q before opening transport, got %v", tc.want, err)
 		}
 	}

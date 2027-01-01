@@ -13,13 +13,12 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/tiezbro/roamfin/internal/config"
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/gateway"
 	gs "github.com/tiezbro/roamfin/internal/gatewayservice"
 )
 
-func remoteAdminCommand(command string, args []string, out io.Writer, probe identityProbe, now time.Time) error {
+func (ops modeObservations) remoteAdminCommand(command string, args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	plan := f.String("proposal", "", "saved committed gateway proposal")
@@ -34,17 +33,9 @@ func remoteAdminCommand(command string, args []string, out io.Writer, probe iden
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *plan == "" || *digest == "" {
 		return errors.New("exact gateway proposal required")
 	}
-	u, o, e := probe()
-	if e != nil || !o.Online || u.UID < 501 {
-		return errors.New("local identity unavailable")
-	}
-	st, e := config.UserStore(u.Home, uint32(u.UID), false)
+	p, e := ops.gatewayAuthority(probe, now, false)
 	if e != nil {
 		return e
-	}
-	p, e := st.Load(uint32(u.UID), o, now)
-	if e != nil || p.Binding.Role != contract.Administrator {
-		return errors.New("verified administrator profile required")
 	}
 	raw, e := safeRead(*plan)
 	if e != nil {
@@ -57,6 +48,9 @@ func remoteAdminCommand(command string, args []string, out io.Writer, probe iden
 	d, e := remote.Digest()
 	if e != nil || d != *digest || remote.Plan.Config.Base != p.Base.ID || remote.Plan.Config.Endpoint != p.Base.RuleEndpoint {
 		return errors.New("gateway proposal does not belong to verified profile")
+	}
+	if id := p.Base.Identity; id != nil && id.RouterPin != "" && remote.Host.Fingerprint != id.RouterPin {
+		return errors.New("gateway differs from pinned Base router")
 	}
 	req := gs.AdminRequest{Base: p.Base.ID}
 	if command != "gateway-revoke" {
@@ -72,14 +66,12 @@ func remoteAdminCommand(command string, args []string, out io.Writer, probe iden
 		if *csr != "" || *csrDigest != "" || *device != "" {
 			return errors.New("unexpected team arguments")
 		}
-		r := contract.Role(*role)
-		if r != contract.TeamMember && r != contract.SharedExit {
-			return errors.New("team-member or shared-exit required")
+		if *role == string(contract.TeamMember) && len(p.Base.Samples) == 0 {
+			return errors.New("team profile requires a confirmed LAN entrance")
 		}
-		team := contract.TeamProfile{Schema: 1, BaseID: p.Base.ID, Name: p.Base.Name, Role: r, ExitID: p.Base.ExitID, ExitIPv4: p.Base.ExitIPv4, RuleEndpoint: p.Base.RuleEndpoint, LAN: []string{}}
-		if r == contract.TeamMember {
-			team.LAN = append(team.LAN, p.Base.LAN...)
-			team.Samples = append([]contract.NetworkSample(nil), p.Base.Samples...)
+		team, e := p.Base.TeamTemplate(contract.Role(*role))
+		if e != nil {
+			return e
 		}
 		req.Action = "team"
 		req.Team = &team
@@ -117,7 +109,7 @@ func remoteAdminCommand(command string, args []string, out io.Writer, probe iden
 	if _, e = gs.DecodeAdmin(wire, remote.Plan.Config, now); e != nil {
 		return e
 	}
-	run, close, e := gateway.OpenPinnedTransport(context.Background(), remote.Host, *identity)
+	run, close, e := ops.transport(context.Background(), remote.Host, *identity)
 	if e != nil {
 		return e
 	}
@@ -135,7 +127,8 @@ func remoteAdminCommand(command string, args []string, out io.Writer, probe iden
 			return e
 		}
 		expected := *req.Team
-		if got.Role != expected.Role || got.Name != expected.Name || got.ExitID != expected.ExitID || got.ExitIPv4 != expected.ExitIPv4 || got.RuleEndpoint != expected.RuleEndpoint || !reflect.DeepEqual(got.LAN, expected.LAN) || !reflect.DeepEqual(got.Samples, expected.Samples) || got.Expires-got.Issued != int64(req.TTLSeconds) {
+		expected.Revision, expected.Issued, expected.Expires = got.Revision, got.Issued, got.Expires
+		if !reflect.DeepEqual(got, expected) || got.Expires-got.Issued != int64(req.TTLSeconds) {
 			return errors.New("signed team profile differs from locally authorized scope")
 		}
 	case "grant":

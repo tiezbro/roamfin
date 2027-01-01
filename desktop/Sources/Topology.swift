@@ -22,22 +22,38 @@ struct RouteMap {
     init(_ r:Reading,profile:Profile,bound:Bool=true,now:Date=Date(),samples:[Point:PathSample]=[:]) {
         let ready=r.fresh(at:now) && r.device != "—"
         let attached=ready && bound && r.isOffice
-        let active=ready && r.usingExit
-        let usesBase=active && bound && r.exit == profile.exitID && r.tailnet.exit?.ipv4 == profile.exitIP
-        let received=r.genericProfile?.saved == true ? r.hasRemoteLAN : ready && bound && r.subnet.hasPrefix("utun") && r.subnet == r.tailnet.tunnel &&
-            r.tailnet.devices.contains{$0.id==profile.exitID && $0.ipv4==profile.exitIP && $0.online} &&
-            r.tailnet.routes.contains{$0.peerID==profile.exitID && $0.cidr==profile.officeCIDR && $0.interface==r.subnet}
+        let generic=r.genericProfile?.saved == true
+        let active=ready && r.usingExit && (!generic || r.defaultGateway != r.gateway)
+        let usesBase=active && bound && r.exit == profile.exitID && r.tailnet.exit?.ipv4 == profile.exitIP &&
+            (!generic || (r.genericProfile?.matchesNetwork(r,now:now)==true && r.tailnet.exit?.id==r.exit &&
+                r.tailnet.exit?.exitCapable==true && r.tailnet.exit?.expired==false))
+        let received:Bool
+        if generic {
+            // A prefix can be received without a known router. Never use it
+            // to override contradictory evidence for a registered router.
+            received=ready && bound && (r.genericProfile?.trustedRouter==nil ? !r.receivedLAN.isEmpty:r.hasRemoteLAN)
+        }else{
+            received=ready && bound && r.subnet.hasPrefix("utun") && r.subnet == r.tailnet.tunnel &&
+                r.tailnet.devices.contains{$0.id==profile.exitID && $0.ipv4==profile.exitIP && $0.online} &&
+                r.tailnet.routes.contains{$0.peerID==profile.exitID && $0.cidr==profile.officeCIDR && $0.interface==r.subnet}
+        }
         physical=ready ? .local:.unknown
         func pathKind(_ point:Point,_ fallback:PathKind)->PathKind {
-            guard ready,let sample=samples[point] else{return fallback}
+            guard ready,!r.publicPathConflict else{return .unknown}
+            guard let sample=samples[point] else{return fallback}
+            guard sample.skippedReason==nil else{return .unknown}
             if sample.interface==r.device {return .local}
             return active && sample.interface==r.internet ? .tunnel:.unknown
         }
-        let generic=r.genericProfile?.saved == true
-        egress=pathKind(.internet,active ? .tunnel : ready && r.internet==r.device && (!generic || r.defaultGateway==r.gateway) ? .local:.unknown)
-        domestic=pathKind(.china,r.actualMode == .direct || (ready && r.branch==r.device && (!generic || r.split)) ? .local : active && r.branch==r.internet ? .tunnel:.unknown)
-        subnet=attached && r.subnet==r.device ? .local : received ? .tunnel:.unknown
-        base=attached && r.subnet==r.device ? .local : usesBase || received ? .tunnel : attached ? .local:.unknown
+        let localDefault=r.internet==r.device && (!generic || (r.defaultGateway==r.gateway && r.tailnet.exitState == .inactive))
+        egress=pathKind(.internet,active ? .tunnel : localDefault ? .local:.unknown)
+        let localBranch=r.branch==r.device && (!generic || r.split)
+        let tunnelBranch=active && r.branch==r.internet && (!generic || r.branchGateway != r.gateway)
+        domestic=pathKind(.china,r.actualMode == .direct || localBranch ? .local : tunnelBranch ? .tunnel:.unknown)
+        let routerUnconfirmed=samples[.base]?.skippedReason != nil || samples[.lan]?.skippedReason != nil
+        let localRouter=attached && r.subnet==r.device && !routerUnconfirmed
+        subnet=localRouter ? .local : received && !routerUnconfirmed ? .tunnel:.unknown
+        base=localRouter ? .local : usesBase || (received && !routerUnconfirmed) ? .tunnel : attached && !generic ? .local:.unknown
         viaBase=(usesBase && base == .tunnel && egress == .tunnel) || (attached && egress == .local)
         links=[
             Edge(.mac,.link,physical),

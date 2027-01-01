@@ -37,8 +37,10 @@ func ParsePhysicalDefaults(text string) (string, string, error) {
 			continue
 		}
 		g, e := netip.ParseAddr(f[1])
-		if e != nil || !g.Is4() || !g.IsGlobalUnicast() || g.IsLinkLocalUnicast() {
-			continue
+		_, indexErr := strconv.ParseUint(f[3][2:], 10, 16)
+		if e != nil || !g.Is4() || !g.IsGlobalUnicast() || indexErr != nil || len(f[3]) > 5 ||
+			!strings.Contains(f[2], "G") || strings.ContainsAny(f[2], "RB") {
+			return "", "", errors.New("invalid physical default")
 		}
 		if gateway != "" && (gateway != f[1] || device != f[3]) {
 			return "", "", errors.New("ambiguous physical default")
@@ -79,7 +81,7 @@ func ObservePhysical() (PhysicalPath, error) {
 		}
 		ip := netip.MustParseAddr(n.IP.To4().String())
 		p := netip.PrefixFrom(ip, ones).Masked()
-		if out.Source != "" && out.Source != ip.String() {
+		if out.Source != "" && (out.Source != ip.String() || out.Prefix != p.String()) {
 			return PhysicalPath{}, errors.New("ambiguous physical source")
 		}
 		out = PhysicalPath{Gateway: gw, Interface: dev, Source: ip.String(), Prefix: p.String()}
@@ -91,31 +93,104 @@ func ObservePhysical() (PhysicalPath, error) {
 	if e != nil {
 		return PhysicalPath{}, e
 	}
+	out.MAC, e = physicalGatewayMAC(arp, gw, dev)
+	if e != nil {
+		return PhysicalPath{}, e
+	}
+	route, e := localRun(2, "/sbin/route", "-n", "get", gw)
+	if e != nil || !directGateway(route, out) {
+		return PhysicalPath{}, errors.New("physical gateway is not a direct neighbor")
+	}
+	return out, nil
+}
+
+// An ARP entry can outlive a more-specific route through another router.
+func directGateway(route string, path PhysicalPath) bool {
+	var device, flags, hop string
+	for _, line := range strings.Split(route, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		switch f[0] {
+		case "interface:":
+			if len(f) != 2 || device != "" {
+				return false
+			}
+			device = f[1]
+		case "flags:":
+			if len(f) != 2 || flags != "" {
+				return false
+			}
+			flags = f[1]
+		case "gateway:":
+			if len(f) != 2 || hop != "" {
+				return false
+			}
+			hop = f[1]
+		}
+	}
+	if device != path.Interface || !strings.HasPrefix(flags, "<") || !strings.HasSuffix(flags, ">") {
+		return false
+	}
+	up := false
+	for _, flag := range strings.Split(flags[1:len(flags)-1], ",") {
+		switch flag {
+		case "UP":
+			up = true
+		case "GATEWAY", "REJECT", "BLACKHOLE", "LOCAL":
+			return false
+		}
+	}
+	if !up || hop == "" {
+		return up
+	}
+	if suffix, ok := strings.CutPrefix(hop, "link#"); ok {
+		n, e := strconv.ParseUint(suffix, 10, 32)
+		return e == nil && n > 0
+	}
+	mac, e := canonicalGatewayMAC(hop)
+	return e == nil && mac == path.MAC
+}
+
+func physicalGatewayMAC(arp, gw, dev string) (string, error) {
+	var mac string
 	for _, line := range strings.Split(arp, "\n") {
 		w := strings.Fields(line)
 		if len(w) < 6 || w[1] != "("+gw+")" || w[2] != "at" || w[4] != "on" || w[5] != dev {
 			continue
 		}
-		parts := strings.Split(w[3], ":")
-		if len(parts) != 6 {
-			continue
+		value, e := canonicalGatewayMAC(w[3])
+		if e != nil {
+			return "", e
 		}
-		for i := range parts {
-			if len(parts[i]) == 1 {
-				parts[i] = "0" + parts[i]
-			}
+		if mac != "" && mac != value {
+			return "", errors.New("ambiguous physical gateway MAC")
 		}
-		m, e := net.ParseMAC(strings.Join(parts, ":"))
-		if e == nil && len(m) == 6 {
-			out.MAC = m.String()
-			break
-		}
+		mac = value
 	}
-	if out.MAC == "" {
-		return PhysicalPath{}, errors.New("physical gateway MAC unavailable")
+	if mac == "" {
+		return "", errors.New("physical gateway MAC unavailable")
 	}
-	return out, nil
+	return mac, nil
 }
+func canonicalGatewayMAC(raw string) (string, error) {
+	parts := strings.Split(raw, ":")
+	if len(parts) != 6 {
+		return "", errors.New("incomplete physical gateway MAC")
+	}
+	for i := range parts {
+		if len(parts[i]) == 1 {
+			parts[i] = "0" + parts[i]
+		}
+	}
+	m, e := net.ParseMAC(strings.Join(parts, ":"))
+	if e != nil || len(m) != 6 || m[0]&1 != 0 || m.String() == "00:00:00:00:00:00" {
+		return "", errors.New("invalid physical gateway MAC")
+	}
+	return m.String(), nil
+}
+
 func DefaultTunnel(ip string) bool { return defaultTunnel(ip) != "" }
 func DualStackTunnel(ip string) bool {
 	device := defaultTunnel(ip)

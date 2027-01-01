@@ -1,11 +1,18 @@
 # Roamfin architecture
 
-## v0.2.2 preview architecture
+## v0.2.3 identity and routing
 
-New generic profiles use automatic management. A local override is keyed to a stable external gateway pair and expires only on a confirmed change. Full exit persists until explicitly changed. Exit failures and expired signed rules never request local fallback. Independent manual changes require explicit consent to resume. Worker cleanup, active signed digest, actual selection and route evidence are checked independently. Topology timings are display-only.
+The [identity decision](docs/adr/0001-base-network-identity.md) keeps the complete LAN scope, gateway MACs scoped to exact authorized LANs and provenance in the existing Base. Optional fields preserve historical bytes and signatures. The root digest covers the entire Base. SSH aliases stay in local administrator bindings. Publisher grants carry a separate monotonic revision and expiry.
+
+Administrator setup, management changes and explicit refresh share a review bound to the prior profile, epoch, observed pins and gateway candidates. A staged profile has no authority. The installer rechecks the exact candidate before replacing services and commits through the ordinary login only after the matching worker responds. A fresh epoch invalidates takeover consent. Shared exits never receive LAN evidence. Expired grants can be checked as history for renewal only.
+
+The agent and worker independently call `runtime.ResolveLocation` on fresh local paths. Two observations must agree on the current direct neighbor and source. A historical IP is evidence only for a scoped identity. A fresh root binding can also support a display-only physical observation during an account outage. Reachability, rule freshness, selected exit and route coverage remain separate.
 
 
-The general-purpose preview adds a versioned Base Network and a locally observed per-user binding; the root worker admits only verified configuration, an independently signed rules snapshot, current network evidence and short-lived lease. The user agent owns only exits it selected, and may not take over a manual selection. Privileged routes remain ledger-owned. The local display separates actual selected exit, default interface, representative route and signed rule state.
+New generic profiles use automatic management. A local override is keyed to the stable gateway MAC and physical CIDR and expires only on a confirmed change. Full exit persists until explicitly changed. Exit failures and expired signed rules never request local fallback. Independent manual changes require explicit consent to resume. Worker cleanup, active signed digest, actual selection and route evidence are checked independently. Topology timings are display-only.
+
+
+The general-purpose preview adds a versioned Base Network and a locally observed per-user binding; the root worker admits only verified configuration, an independently signed rules snapshot, current network evidence and short-lived lease. The user agent can also adopt the selected Base exit after explicit Smart split confirmation. An offer binds one manual selection to the profile, device, worker epoch and next preference revision. The agent rechecks the live selection, tunnel, stable network and signed rules under the current authority before recording ownership. A changed selection invalidates the offer. The worker checks the lease preference revision and independently verifies route eligibility. Privileged routes remain ledger-owned. The local display separates actual selected exit, default interface, representative route and signed rule state.
 
 A gateway rule publisher and watcher use a dedicated non-login account. A separate privileged capture process observes OpenClash tables without changing them. An independently pinned publisher signs snapshots, team documents and mTLS enrollments; an ACL limits actual rule-service access. Shared exit publishes no LAN ranges. The native and CLI workflows stage exact SSH-pinned gateway proposals and explicit local install candidates, with recovery before mutation. Existing Tailscale and OpenClash policies are not rewritten. The clean gateway installation currently requires a supported service manager, an existing dedicated account or explicit root-only account creation, an authorized Tailnet IP and an unprivileged listen port.
 

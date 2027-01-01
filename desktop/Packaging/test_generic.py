@@ -24,7 +24,7 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\ncase "$1" in\n claim-install-owner-v1) tmp=$(mktemp "$TESTDIR/private/var/db/.owner.XXXXXXXX"); cat > "$tmp"; if ln "$tmp" "$TESTDIR/private/var/db/roamfin-install-v1.owner"; then rm "$tmp"; else rm "$tmp";exit 1;fi;;\n system-binding-fingerprint-v1) printf "%064d" 0;;\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
+            "worker":'#!/bin/sh\ncase "$1" in\n claim-install-owner-v1) tmp=$(mktemp "$TESTDIR/private/var/db/.owner.XXXXXXXX"); cat > "$tmp"; if ln "$tmp" "$TESTDIR/private/var/db/roamfin-install-v1.owner"; then rm "$tmp"; else rm "$tmp";exit 1;fi;;\n system-binding-fingerprint-v1) printf "%064d" 0;;\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n verify-identity-v1) echo "$5" >> "$TESTDIR/identity-checks"; [ ! -f "$TESTDIR/identity-deny" ];;\n prepare-identity-commit-v1) printf "%064d" 1;;\n recover-identity-v1) [ "$4" = "$(printf "%064d" 1)" ] || exit 2; [ ! -f "$TESTDIR/uncertain" ] || exit 2; if [ -f "$TESTDIR/identity-committed" ];then echo next;else echo prior;fi;;\n commit-identity-v1) [ -f "$2" ] && [ -f "$TESTDIR/job" ] && [ ! -f "$TESTDIR/commit-deny" ] && echo "$3" > "$TESTDIR/identity-committed" || exit 1; [ ! -f "$TESTDIR/after-rename" ] || exit 9;;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
             "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1,"policyEpoch":1}',
             "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install","helper-build":"fixture-build"
         }.items():
@@ -37,8 +37,11 @@ class GenericInstall(unittest.TestCase):
         self.status=self.fs/"private/var/db/roamfin-status"
         self.plist=self.fs/"Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist"
     def checksum(self):
+        optional=("owner-helper","identity-change","migration-baseline","backup-id","upgrade-baseline",
+                  "old-fingerprint","old-epoch","upgrade-postinstall")
+        names=NAMES+tuple(name for name in optional if (self.candidate/name).exists())
         (self.candidate/"checksums").write_text("".join(
-            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in NAMES+ (("migration-baseline",) if (self.candidate/"migration-baseline").exists() else ())+(("backup-id",) if (self.candidate/"backup-id").exists() else ())+ (("upgrade-baseline","old-fingerprint","old-epoch") if (self.candidate/"upgrade-baseline").exists() else ())+ (("upgrade-postinstall",) if (self.candidate/"upgrade-postinstall").exists() else ())))
+            f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in names))
     def run_fixture(self,ok,operation="postinstall"):
         src=(HERE/"generic-v1"/operation).read_text()
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
@@ -344,6 +347,70 @@ launchctl(){
         (self.candidate/"binding-fingerprint").write_text("b"*64)
         (self.candidate/"helper-build").write_text("fixture-build-2")
         self.checksum()
+
+    def test_staged_identity_switch_only_after_worker_response(self):
+        self.prepare_generic_upgrade()
+        (self.candidate/"identity-change").write_text("4"*64)
+        self.checksum()
+        (self.fs/"no-status").touch()
+        self.run_fixture(False)
+        self.assertFalse((self.fs/"identity-committed").exists())
+        self.assertEqual(json.loads((self.db/"attestation-v1.json").read_text())["policyEpoch"],1)
+        self.assertEqual((self.fs/"identity-checks").read_text().splitlines(),["4"*64]*2)
+        (self.fs/"no-status").unlink()
+        self.run_fixture(True)
+        self.assertEqual((self.fs/"identity-committed").read_text().strip(),"4"*64)
+
+    def test_staged_identity_rollback_uses_current_helper_for_old_worker(self):
+        self.prepare_generic_upgrade()
+        worker=self.candidate/"worker"
+        shutil.copy(worker,self.candidate/"owner-helper")
+        # Historical binaries lack the new identity operations and cannot
+        # validate a staged profile through the old active-file preflight.
+        worker.write_text(worker.read_text().replace("verify-provision-v1)", "disabled-provision)")
+                          .replace("verify-identity-v1)", "disabled-check)")
+                          .replace("commit-identity-v1)", "disabled-commit)"))
+        (self.candidate/"identity-change").write_text("rollback")
+        self.checksum()
+        self.run_fixture(True)
+        self.assertEqual((self.fs/"identity-checks").read_text().splitlines(),["rollback"]*2)
+        self.assertEqual((self.fs/"identity-committed").read_text().strip(),"rollback")
+
+    def test_staged_identity_rejects_substitution_and_restores_on_commit_failure(self):
+        self.prepare_generic_upgrade()
+        marker=self.candidate/"identity-change"
+        marker.write_text("4"*64)
+        self.checksum()
+        marker.write_text("5"*64)
+        self.run_fixture(False)
+        self.assertFalse((self.fs/"identity-checks").exists())
+        self.checksum()
+        (self.fs/"commit-deny").touch()
+        self.run_fixture(False)
+        self.assertFalse((self.fs/"identity-committed").exists())
+        self.assertEqual(json.loads((self.db/"attestation-v1.json").read_text())["policyEpoch"],1)
+        self.assertTrue((self.fs/"job").exists())
+
+    def test_interrupted_identity_after_rename_keeps_successor(self):
+        self.prepare_generic_upgrade()
+        (self.candidate/"identity-change").write_text("4"*64)
+        self.checksum()
+        (self.fs/"after-rename").touch()
+        self.run_fixture(True)
+        self.assertEqual(json.loads((self.db/"attestation-v1.json").read_text())["policyEpoch"],2)
+        self.assertTrue((self.fs/"job").exists())
+        self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
+
+    def test_unknown_identity_outcome_retains_guard(self):
+        self.prepare_generic_upgrade()
+        (self.candidate/"identity-change").write_text("4"*64)
+        self.checksum()
+        (self.fs/"commit-deny").touch()
+        (self.fs/"uncertain").touch()
+        self.run_fixture(False)
+        self.assertTrue((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
+        self.assertEqual(json.loads((self.db/"attestation-v1.json").read_text())["policyEpoch"],2)
+        self.assertTrue(list((self.fs/"private/var/backups").glob("*/state/attestation-v1.json")))
 
     def test_upgrade_from_trusted_run_layout(self):
         self.prepare_generic_upgrade(old_layout=True)

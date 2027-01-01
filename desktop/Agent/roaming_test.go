@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +34,11 @@ type roamingFixture struct {
 
 func roaming(t *testing.T) *roamingFixture {
 	t.Helper()
+	return roamingWithSamples(t, []contract.NetworkSample{{Gateway: "192.168.50.1", MAC: "02:00:00:00:50:01"}})
+}
+
+func roamingWithSamples(t *testing.T, samples []contract.NetworkSample) *roamingFixture {
+	t.Helper()
 	u := identity.User{UID: os.Getuid(), Home: t.TempDir()}
 	if u.UID < 501 {
 		t.Skip("ordinary login required")
@@ -47,7 +55,7 @@ func roaming(t *testing.T) *roamingFixture {
 		t.Fatal(err)
 	}
 	const base = "00000000000000000000000000000001"
-	b := contract.BaseNetwork{Schema: 1, ID: base, Name: "Test", Engine: "cidr-file", LAN: []string{"192.168.50.0/24"}, ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", Samples: []contract.NetworkSample{{Gateway: "192.168.50.1", MAC: "02:00:00:00:50:01"}}}
+	b := contract.BaseNetwork{Schema: 1, ID: base, Name: "Test", Engine: "cidr-file", LAN: []string{"192.168.50.0/24"}, ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", Samples: samples}
 	p := config.Profile{Schema: 1, Base: b, Binding: contract.LocalBinding{Schema: 1, UID: uid, BaseID: base, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, PublisherKey: pub}, Preferences: config.Preferences{Mode: "auto", Revision: 1}}
 	if err = store.CreateAdmin(p, uid, o, f.now); err != nil {
 		t.Fatal(err)
@@ -334,7 +342,7 @@ func (f *roamingFixture) choose(t *testing.T, mode string, resume bool) {
 	}
 	network := ""
 	if mode == "direct" {
-		network = rt.NetworkKey(f.path.Gateway, f.path.MAC)
+		network = rt.NetworkKey(f.path.Prefix, f.path.MAC)
 	}
 	if _, err = f.a.store.ChooseMode(uid, f.session.Observation, mode, network, resume, p.Preferences.Revision, f.now); err != nil {
 		t.Fatal(err)
@@ -609,5 +617,189 @@ func TestPartialCoverageKeepsAuthorizedLeaseAndExit(t *testing.T) {
 	f.poll()
 	if f.a.sequence != 3 || len(f.changes) != 1 {
 		t.Fatal(f.a.sequence, f.changes)
+	}
+}
+
+func TestRoamingDisjointLANRespectsManualExit(t *testing.T) {
+	for _, selected := range []string{"nExampleGateway", "nOther"} {
+		f := roamingWithSamples(t, nil)
+		f.choose(t, "auto", false)
+		f.session.SelectedID = selected
+		f.poll()
+		if f.a.location != rt.Waiting {
+			t.Fatal("trusted first sample")
+		}
+		f.poll()
+		if f.a.location != rt.Away || f.a.lastAction != "respect-manual" || f.a.owned || len(f.changes) != 0 || f.a.sequence != 0 {
+			t.Fatal(selected, f.a.location, f.a.lastAction, f.changes, f.a.sequence)
+		}
+	}
+	f := roamingWithSamples(t, nil)
+	f.choose(t, "auto", false)
+	f.path = identity.PhysicalPath{Gateway: "192.168.50.1", Source: "192.168.50.2", Prefix: "192.168.50.0/24", MAC: "02:00:00:00:50:01", Interface: "en0"}
+	f.poll()
+	f.poll()
+	if f.a.location != rt.Waiting || len(f.changes) != 0 {
+		t.Fatal("overlap without a trusted entrance allowed automatic selection", f.a.location, f.changes)
+	}
+}
+
+func TestLocationSurvivesSelectionFailureWithoutGrantingControl(t *testing.T) {
+	f := roaming(t)
+	f.path = identity.PhysicalPath{Gateway: "192.168.50.1", Source: "192.168.50.2", Prefix: "192.168.50.0/24", MAC: "02:00:00:00:50:01", Interface: "en0"}
+	f.ops.session = func(identity.User, string, string) (identity.Session, error) {
+		return identity.Session{}, errors.New("exit status unavailable")
+	}
+	check := func(loc rt.Location, reason string) {
+		t.Helper()
+		f.poll()
+		a, err := f.a.store.AgentStatus(uint32(f.a.u.UID), f.worker.BindingFingerprint, f.now)
+		if err != nil || a.Location != string(loc) || a.LocationReason != reason || a.PhysicalPrefix != f.path.Prefix ||
+			a.Owned || a.State != "selection unavailable" || len(f.changes) != 0 || f.a.sequence != 0 {
+			t.Fatalf("location %q/%q, status %q, error %v", a.Location, a.LocationReason, a.State, err)
+		}
+	}
+	check(rt.Waiting, "physical-settling")
+	check(rt.AtBase, "entrance-match")
+	f.path.MAC = "02:00:00:00:50:02"
+	check(rt.Waiting, "physical-settling")
+	check(rt.Conflict, "gateway-mismatch")
+	f.path.Source = "192.168.50.9"
+	check(rt.Waiting, "physical-settling")
+	f.now = f.now.Add(time.Hour)
+	check(rt.Waiting, "physical-settling")
+}
+
+func TestOverrideFollowsMACAndPrefixOnly(t *testing.T) {
+	f := roaming(t)
+	f.choose(t, "direct", false)
+	for _, p := range []struct{ gw, src, prefix, mode string }{
+		{"192.168.77.8", "192.168.77.2", "192.168.77.0/24", "direct"},
+		{"192.168.77.8", "192.168.77.9", "192.168.77.0/24", "direct"},
+		{"192.168.77.8", "192.168.77.9", "192.168.77.0/25", "auto"},
+	} {
+		f.path.Gateway, f.path.Source, f.path.Prefix = p.gw, p.src, p.prefix
+		f.poll()
+		f.poll()
+		got, e := f.a.store.Load(uint32(f.a.u.UID), f.session.Observation, f.now)
+		if e != nil || got.Preferences.Mode != p.mode {
+			t.Fatal(p, got.Preferences, e)
+		}
+	}
+}
+func TestResumeCannotCrossObservedManualSelection(t *testing.T) {
+	f := roaming(t)
+	f.session.SelectedID = "nOther"
+	f.poll()
+	f.session.SelectedID = ""
+	f.poll()
+	f.choose(t, "auto", true)
+	f.session.SelectedID = "nOther"
+	f.poll()
+	f.session.SelectedID = ""
+	f.poll()
+	f.a = v1Agent{u: f.a.u, store: f.a.store}
+	f.poll()
+	f.poll()
+	if len(f.changes) != 0 || f.a.lastAction != "respect-manual" {
+		t.Fatal(f.changes, f.a.lastAction)
+	}
+}
+func TestOrdinaryUpgradeInvalidatesTakeover(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		f := roaming(t)
+		consent(t, f)
+		if claimed {
+			f.poll()
+			if !f.a.owned {
+				t.Fatal("not owned")
+			}
+		}
+		f.a = v1Agent{u: f.a.u, store: f.a.store}
+		f.worker.Epoch++
+		f.poll()
+		f.poll()
+		r, e := f.a.store.ReadOwnership(uint32(f.a.u.UID))
+		if e != nil || r.Phase != "manual-hold" || f.a.owned || f.a.takeoverOffer == "" || len(f.changes) != 0 {
+			t.Fatal(claimed, r, e, f.a.lastAction)
+		}
+	}
+}
+
+func TestOfflineReleaseByDirectAndReturnOnly(t *testing.T) {
+	for _, tc := range []string{"direct", "return", "other", "failure"} {
+		f := roaming(t)
+		f.poll()
+		f.poll()
+		f.poll()
+		f.session.TargetConfirmed = false
+		f.session.TargetOnline = false
+		f.session.TargetOffered = false
+		switch tc {
+		case "other":
+			f.session.SelectedID = "nOther"
+			fallthrough
+		case "direct":
+			f.choose(t, "direct", false)
+		case "return":
+			f.path = identity.PhysicalPath{Gateway: "192.168.50.1", Source: "192.168.50.2", Prefix: "192.168.50.0/24", MAC: "02:00:00:00:50:01", Interface: "en0"}
+		}
+		f.poll()
+		f.poll()
+		want := 1
+		if tc == "direct" || tc == "return" {
+			want = 2
+		}
+		if len(f.changes) != want || want == 2 && f.changes[1] {
+			t.Fatal(tc, f.changes)
+		}
+	}
+}
+
+func TestDynamicGatewayDisputesOldProbeAcrossRestart(t *testing.T) {
+	f := roaming(t)
+	uid := uint32(f.a.u.UID)
+	p, e := f.a.store.Load(uid, f.session.Observation, f.now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next := p
+	next.Base.Identity = &contract.NetworkIdentity{Version: 1, Revision: 1, ObservedAt: f.now.Unix(), Complete: true, RouterPin: strings.Repeat("a", 64), ProbeRouter: p.Base.Samples[0].Gateway}
+	sample := p.Base.Samples[0]
+	sample.CIDR, sample.Role, sample.Source = p.Base.LAN[0], "lan", "dhcp"
+	next.Base.Samples = []contract.NetworkSample{sample}
+	if e = f.a.store.ReplaceUninstalled(uid, f.session.Observation, p, next, f.now, func() bool { return false }); e != nil {
+		t.Fatal(e)
+	}
+	f.worker.BindingFingerprint, _ = rt.ProfileFingerprint(next.Base, next.Binding)
+	away := f.path
+	f.path = identity.PhysicalPath{Gateway: "192.168.50.99", MAC: sample.MAC, Prefix: sample.CIDR, Source: "192.168.50.8", Interface: "en0"}
+	f.poll()
+	f.poll()
+	if f.a.location != rt.AtBase || f.a.locationReason != "entrance-match" || len(f.changes) != 0 {
+		t.Fatal(f.a.location, f.changes)
+	}
+	f.a = v1Agent{u: f.a.u, store: f.a.store}
+	f.path = away
+	f.poll()
+	f.poll()
+	a, e := f.a.store.AgentStatus(uid, f.worker.BindingFingerprint, f.now)
+	if e != nil || !a.RouterDisputed || a.Location != "away" {
+		t.Fatal(a, e)
+	}
+}
+
+func TestOldAddressKeyDoesNotProveCurrentNetwork(t *testing.T) {
+	f := roaming(t)
+	h := sha256.Sum256([]byte(f.path.Gateway + "|" + f.path.MAC))
+	uid := uint32(f.a.u.UID)
+	if _, e := f.a.store.ChooseMode(uid, f.session.Observation, "direct", hex.EncodeToString(h[:]), false, 1, f.now); e != nil {
+		t.Fatal(e)
+	}
+	f.poll()
+	f.poll()
+	p, e := f.a.store.Load(uid, f.session.Observation, f.now)
+	if e != nil || p.Preferences.DirectNetwork != "" || p.Preferences.Mode != "auto" || len(f.changes) != 0 {
+		t.Fatal(p.Preferences, e, f.changes)
 	}
 }

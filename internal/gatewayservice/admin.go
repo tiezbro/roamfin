@@ -40,7 +40,7 @@ func DecodeAdmin(raw []byte, c Config, now time.Time) (AdminRequest, error) {
 			return r, errors.New("invalid team request")
 		}
 		p := *r.Team
-		if p.BaseID != c.Base || p.RuleEndpoint != c.Endpoint || p.Revision != 0 || p.Issued != 0 || p.Expires != 0 {
+		if p.Role == contract.TeamMember && len(p.Samples) == 0 || p.BaseID != c.Base || p.RuleEndpoint != c.Endpoint || p.Revision != 0 || p.Issued != 0 || p.Expires != 0 {
 			return r, errors.New("invalid team template")
 		}
 		p.Revision = 1

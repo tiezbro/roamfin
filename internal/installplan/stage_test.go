@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,5 +110,40 @@ func TestUninstallPackageBuildOnly(t *testing.T) {
 	}
 	if _, e = UninstallPackage(Removal{UID: p.Attestation.UID, Artifacts: p.Artifacts}, bundle, output, "0.2.0"); e == nil {
 		t.Fatal("removal package overwritten")
+	}
+}
+
+func TestIdentityUpgradeBindsChecksumAndShipsNoProfile(t *testing.T) {
+	p, bundle := artifactsFixture(t)
+	p.Attestation.PolicyEpoch = 2
+	a := p.Artifacts
+	old := GenericBaseline{Epoch: 1, Fingerprint: a.WorkerSHA256, WorkerSHA256: a.WorkerSHA256, RouteSHA256: a.RouteSHA256, AgentSHA256: a.AgentSHA256, PlistSHA256: a.PlistSHA256, IdentityDigest: a.PlistSHA256}
+	candidate, e := Upgrade(p, old)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stage := t.TempDir()
+	if e = os.Chmod(stage, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e = Stage(candidate, bundle, stage); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(stage, "identity-change")
+	got, e := os.ReadFile(path)
+	if e != nil || string(got) != old.IdentityDigest {
+		t.Fatal("incorrect change marker", e)
+	}
+	digest, e := HashFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	checksums, e := os.ReadFile(filepath.Join(stage, "checksums"))
+	if e != nil || !strings.Contains(string(checksums), digest+"  identity-change\n") || strings.Contains(string(checksums), "profile-v1") {
+		t.Fatal("unbound identity or leaked profile", e)
+	}
+	old.IdentityDigest = "rollback"
+	if _, e = Upgrade(p, old); e == nil {
+		t.Fatal("rollback may only be requested with a root archive")
 	}
 }

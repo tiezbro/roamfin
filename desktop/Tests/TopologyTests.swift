@@ -27,11 +27,11 @@ import Foundation
         r.internet="utun7"; r.subnet="utun7"
         precondition(map().egress == .tunnel && map().subnet == .tunnel && map().base == .tunnel)
         precondition(map().domestic == .local && r.headline=="智能分流")
-        r.here="192.168.77.2";r.gateway="192.168.77.1";r.branchGateway=r.gateway; r.mac=profile.officeMAC
+        r.physicalPrefix="192.168.77.0/24";r.here="192.168.77.2";r.gateway="192.168.77.1";r.branchGateway=r.gateway; r.mac=profile.officeMAC
         let now=Int64(Date().timeIntervalSince1970)
         var evidence:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileRole":"team-member",
             "routeCoverage":["managed":1,"covered":1,"conflicts":0],"directPrefixes":["1.1.1.0/26"],"rulesApplied":true,"ownedExit":true,"networkGeneration":1,"profileRevision":4,
-            "observedInterface":"en0","observedSource":r.here,"networkPolicy":true,
+            "observedPrefix":r.physicalPrefix,"observedInterface":"en0","observedSource":r.here,"networkPolicy":true,
             "profileLan":[profile.officeCIDR],"trustedRouter":profile.officeGateway,"routerLan":profile.officeCIDR,
             "profileMode":"split","profileExitId":profile.exitID,"profileExitIPv4":profile.exitIP,
             "profileLocation":"away","profileObservedGateway":r.gateway,"profileObservedMac":r.mac,
@@ -45,6 +45,7 @@ import Foundation
         evidence["runtimeState"]="route-active"
         r.genericProfile=try generic();r.managed=0
         precondition(r.split,"fresh generic worker and sample route establish split display")
+        precondition(map().path(to:.china)==[.mac,.link,.china] && map().path(to:.internet)==[.mac,.link,.base,.internet])
         let plan=ProbePlan(r,epoch:2)!
         precondition(plan.targets.count==3 && plan.target(.base)==plan.target(.lan) && plan.router==profile.officeGateway)
         precondition(plan.router != profile.exitIP && plan.routerInterface=="utun7")
@@ -119,10 +120,108 @@ import Foundation
         let directPlan=ProbePlan(direct,epoch:2)!
         precondition(direct.hasRemoteLAN && probe.sample(directPlan,router)?.interface=="utun7")
         precondition(probe.sample(directPlan,.google)?.interface=="en0")
+        let remoteEvidence=evidence
+        evidence.merge(["profileLocation":"base","trustedRouter":r.gateway,"routerLan":r.physicalPrefix,
+                        "profileLan":[r.physicalPrefix],"trustedSampleCount":1]){_,new in new}
+        var home=direct
+        home.subnet=home.device;home.genericProfile=try generic()
+        let localPlan=ProbePlan(home,epoch:2)!,localRouter=localPlan.target(.base)!
+        precondition(localRouter == .router(r.gateway) && probe.sample(localPlan,localRouter)?.milliseconds==1.2)
+        let sentLocal=fake.pings,neighbor=fake.neighbor
+        fake.neighbor+="\ngateway: 192.168.77.9"
+        precondition(probe.sample(localPlan,localRouter,includeSkipped:true)?.skippedReason != nil)
+        fake.neighbor=neighbor;fake.extraARP="\n? (192.168.77.1) at 2:0:0:0:50:2 on en0"
+        precondition(probe.sample(localPlan,localRouter)==nil)
+        fake.extraARP="";fake.mask="0xffffff80"
+        precondition(probe.sample(localPlan,localRouter)==nil && fake.pings==sentLocal)
+        home.physicalPrefix="192.168.77.0/25"
+        precondition(ProbePlan(home,epoch:2)==nil)
+        fake.mask="0xffffff00";fake.reroute=true
+        precondition(probe.sample(localPlan,localRouter,includeSkipped:true)?.skippedReason=="路径复核未通过" && fake.pings==sentLocal+1)
+        fake.reroute=false;fake.neighbor=neighbor;evidence=remoteEvidence
         fake.viaTunnel=true
         let sent=fake.requests
         precondition(probe.sample(directPlan,.google)==nil && fake.requests==sent)
         fake.direct=false;fake.viaTunnel=false
+        // A pre-existing authorized selection may be observed without claiming
+        // ownership, split coverage, full-exit verification or a router address.
+        var manual=r
+        manual.branch="utun7";manual.branchGateway="";manual.subnet="—"
+        manual.tailnet=try ts(online:true,accept:true)
+        evidence.merge(["profileMode":"auto","agentState":"respect-manual","profileRole":"administrator","deviceId":"me",
+                        "trustedRouter":NSNull(),"routerLan":NSNull(),"trustedSampleCount":0]){_,new in new}
+        manual.genericProfile=try generic()
+        precondition(manual.actualMode==nil)
+        guard let observed=ProbePlan(manual,epoch:2) else {
+            preconditionFailure("manual authorized tunnel cannot be measured")
+        }
+        precondition(observed.targets == [.baidu,.google] && observed.target(.lan)==nil)
+        precondition(observed.mode==nil && ProbePlan.reason(for:.base,in:manual)=="未登记路由器")
+        let heldMap=RouteMap(manual,profile:profile)
+        precondition(heldMap.path(to:.china)==[.mac,.link,.base,.china] && heldMap.path(to:.internet)==[.mac,.link,.base,.internet])
+        precondition(heldMap.subnet == .tunnel && !manual.hasRemoteLAN,"received prefix must not require or invent a router")
+        precondition(manual.receivedLAN==[profile.officeCIDR])
+        for shadow in [profile.officeCIDR,"192.168.50.128/25"] {
+            fake.shadow=shadow
+            manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:fake.table,acceptRoutes:true,via:"utun7")
+            precondition(manual.receivedLAN.isEmpty,"ambiguous or partial prefix published")
+        }
+        fake.shadow=nil
+        for table in ["","192.168.50/24 link#8 UCS utun6",fake.table+"\n192.168.50.45 link#8 UH en0"] {
+            manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:table,acceptRoutes:true,via:"utun7")
+            precondition(manual.receivedLAN.isEmpty,"missing, wrong or shadowed prefix")
+        }
+        manual.tailnet=try ts(online:true,accept:false)
+        precondition(manual.receivedLAN.isEmpty)
+        manual.tailnet=try ts(online:true,accept:true)
+        let manualEvidence=evidence
+        for (key,value) in [("profileExitId","other"),("profileExitIPv4","100.101.102.4"),
+                            ("deviceId","other"),("observedSource","192.168.77.3"),("agentState","wait"),
+                            ("runtimeState","route-active"),("profileLocation","waiting")] {
+            evidence[key]=value;manual.genericProfile=try generic()
+            precondition(ProbePlan(manual,epoch:2)==nil,"unverified manual exit")
+            evidence=manualEvidence
+        }
+        evidence["routesCleared"]=false;manual.genericProfile=try generic()
+        precondition(ProbePlan(manual,epoch:2)==nil)
+        evidence=manualEvidence;manual.genericProfile=try generic()
+        manual.tailnet=try ts(online:true,accept:true,other:true);manual.exit="different-node"
+        precondition(ProbePlan(manual,epoch:2)==nil && ProbePlan.reason(for:.internet,in:manual)=="出口未授权")
+        manual.tailnet=try ts(online:true,accept:true);manual.exit=profile.exitID
+        let previous=fake.requests
+        let passive=PathProbe(run:{fake.run($0,$1,$2)},onMismatch:{_ in preconditionFailure("manual route changed policy")})
+        precondition(passive.sample(observed,.baidu)==nil && fake.requests==previous)
+        fake.viaTunnel=true
+        fake.shadow="1.1.1.0/24"
+        precondition(probe.sample(observed,.baidu)==nil && fake.requests==previous)
+        fake.shadow=nil;fake.address="192.168.77.1"
+        let skipped=await scheduler.collect(observed,using:probe,includeSkipped:true)
+        precondition(skipped.count==2 && skipped.allSatisfy{!$0.failed && $0.label=="公网解析未确认"} && fake.requests==previous)
+        let skippedBaidu=skipped.first{$0.target == .baidu}!
+        precondition(RouteMap(manual,profile:profile,samples:[.china:skippedBaidu]).domestic == .unknown)
+        fake.address="1.1.1.8"
+        for target in observed.targets {
+            let value=probe.sample(observed,target)
+            precondition(value?.interface=="utun7" && value?.milliseconds==43)
+        }
+        precondition(fake.requests==previous+2 && manual.actualMode==nil)
+        fake.badCertificate=true
+        precondition(probe.sample(observed,.google)?.failed==true)
+        fake.badCertificate=false;fake.driftGateway=true
+        precondition(probe.sample(observed,.google)==nil,"tunnel gateway changed mid-flight")
+        fake.driftGateway=false;fake.targetGateway=""
+        fake.changeExit=true
+        precondition(probe.sample(observed,.google)==nil,"exit released mid-flight")
+        fake.changeExit=false;fake.direct=false
+        evidence["trustedRouter"]=profile.officeGateway;evidence["routerLan"]=profile.officeCIDR
+        evidence["trustedSampleCount"]=1;manual.genericProfile=try generic();manual.subnet="utun7"
+        manual.subnet="en0"
+        precondition(RouteMap(manual,profile:profile).subnet == .unknown && ProbePlan(manual,epoch:2)?.target(.lan)==nil)
+        manual.subnet="utun7"
+        let withRouter=ProbePlan(manual,epoch:2)!
+        precondition(withRouter.target(.base)==router && withRouter.target(.lan)==router)
+        precondition(probe.sample(withRouter,router)?.milliseconds==3.2)
+        fake.viaTunnel=false
         evidence=splitEvidence
         r.tailnet=try ts(online:true,accept:true)
         precondition(!ProbePlan.publicHost("100.101.102.1") && !ProbePlan.publicHost("192.168.50.1") && !ProbePlan.publicHost("198.18.0.3"))
@@ -156,9 +255,13 @@ private final class FakeProbe:@unchecked Sendable {
     var active=0,peak=0,pings=0
     var drift=false,failure=false,viaTunnel=false,changePublisher=false
     var requests=0,direct=false
+    var badCertificate=false,driftGateway=false,changeExit=false,targetGateway=""
     var address="1.1.1.8",v6="utun7"
     var table="192.168.50/24 link#8 UCS utun7"
     var shadow:String?
+    var neighbor="interface: en0\nflags: <UP,HOST,LLINFO>"
+    var mask="0xffffff00",extraARP="",reroute=false
+
     var json:String {
         let other=shadow.map{#","other":{"ID":"other","Online":true,"TailscaleIPs":["100.101.102.9"],"PrimaryRoutes":["\#($0)"]}"#} ?? ""
         let selected=direct ? "":#""ExitNodeStatus":{"ID":"nExampleGateway","Online":true},"#
@@ -170,14 +273,17 @@ private final class FakeProbe:@unchecked Sendable {
         case Local.ts:
             if args.first=="get" {return (0,#"{"accept-routes":true}"#)}
             return (0,json)
-        case "/usr/sbin/netstat":return (0,table)
+        case "/usr/sbin/netstat":return (0,"default 192.168.77.1 UGSc en0\n"+table)
         case "/usr/bin/dscacheutil":return (0,"ip_address: "+address)
-        case "/usr/sbin/arp":return (0,"? (192.168.77.1) at 2:0:0:0:50:1 on en0")
+        case "/usr/sbin/arp":return (0,"? (192.168.77.1) at 2:0:0:0:50:1 on en0"+extraARP)
+        case "/sbin/ifconfig":return (0,"inet 192.168.77.2 netmask "+mask)
         case "/usr/sbin/ipconfig":return (0,"192.168.77.2")
         case "/sbin/route":
+            if args.last=="192.168.77.1" {return (0,neighbor)}
             if direct && args.last=="default" {return (0,"interface: en0\ngateway: 192.168.77.1")}
             if args.contains("-inet6") {return (0,"interface: "+v6)}
             if args.last==address && !viaTunnel {return (0,drift && failure ? "interface: en9":"interface: en0\ngateway: 192.168.77.1")}
+            if args.last==address {return (0,"interface: utun7"+targetGateway)}
             return (0,"interface: utun7")
         case "/usr/bin/curl","/sbin/ping":
             lock.lock();active+=1;peak=max(peak,active)
@@ -186,12 +292,22 @@ private final class FakeProbe:@unchecked Sendable {
             Thread.sleep(forTimeInterval:0.04)
             lock.lock();active-=1;lock.unlock()
             if file=="/sbin/ping" {
+                if args.last=="192.168.77.1" {
+                    precondition(args.contains("en0") && args.contains("-b"))
+                    if reroute {neighbor+="\ngateway: 192.168.77.9"}
+                    return (0,"64 bytes from 192.168.77.1: icmp_seq=0 ttl=64 time=1.2 ms")
+                }
                 if changePublisher {shadow="192.168.50.2/32"}
                 precondition(args.last=="192.168.50.2" && args.contains("-b") && args.contains("utun7"))
                 return (0,"64 bytes from 192.168.50.2: icmp_seq=0 ttl=64 time=3.2 ms")
             }
             precondition(args.contains("--interface") && args.contains(viaTunnel ? "if!utun7":"if!en0"))
             precondition(args.contains("--resolve") && args.contains("--max-time"))
+            precondition(args.first=="-q" && !args.contains("-k") && !args.contains("--insecure"))
+            precondition(args.last=="https://www.google.com/generate_204" || args.last=="https://www.baidu.com/")
+            if badCertificate {return (60,"204 "+address+" 0.043")}
+            if driftGateway {targetGateway="\ngateway: 100.101.102.8"}
+            if changeExit {direct=true}
             if drift {failure=true}
             return failure ? (28,"000  5.0"):(0,"204 "+address+" 0.043")
         default:preconditionFailure(file)

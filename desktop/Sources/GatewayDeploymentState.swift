@@ -57,7 +57,7 @@ struct GatewayDeploymentState {
         return ip[0] == 100 && (64...127).contains(ip[1]) && raw != "100.100.100.100"
     }
 
-    private static func validLAN(_ text: String) -> Bool {
+    static func validLAN(_ text: String) -> Bool {
         if text.isEmpty { return true }
         let ranges = text.split(separator:",",omittingEmptySubsequences:false)
         guard ranges.count <= 64, Set(ranges).count == ranges.count else { return false }
@@ -85,6 +85,13 @@ struct GatewayDeploymentState {
             return "请选择具有有效 Tailscale IPv4 地址的出口节点。"
         }
         guard Self.validLAN(lan) else { return "内网范围请填最多 64 个不重复的私有 IPv4 网络 CIDR，用英文逗号分隔，不加空格。" }
+        return Self.aliasIssue(routerAlias,exitAlias)
+    }
+
+    static func aliasIssue(_ routerAlias: String, _ exitAlias: String) -> String? {
+        if !exitAlias.isEmpty && (routerAlias.isEmpty || exitAlias == routerAlias) {
+            return "独立出口需与管理设备使用不同的 SSH 别名。同机部署只填管理设备别名。"
+        }
         for alias in [routerAlias,exitAlias] where !alias.isEmpty {
             guard alias.wholeMatch(of:#/[A-Za-z0-9_][-A-Za-z0-9_.]{0,252}/#) != nil else {
                 return "SSH 别名限 253 位，以英文字母、数字或下划线开头，另可含点和短横线。"
@@ -221,5 +228,95 @@ struct GatewayDeploymentState {
         default: message = "无法核实事务，请勿重试安装。"; return
         }
         plan?.repairStatus = result.status
+    }
+}
+
+// A preview is short-lived. The CLI re-observes the same evidence and
+// verifies its confirmation token before applying or staging the change.
+struct BaseIdentityPreview: Decodable, Sendable {
+    struct Entrance: Decodable, Sendable {
+        let gateway, mac, cidr, source, role: String
+        var label: String {
+            switch source {
+            case "dhcp": "DHCP 客户端网关"
+            case "physical": "本机物理网关"
+            case "interface": "已确认的直连接口"
+            default: "已登记的入口"
+            }
+        }
+    }
+    let status, confirmation: String
+    let samples, candidates: [Entrance]
+    struct HistoricalEntrance: Decodable, Sendable {
+        let gateway, mac: String
+        let cidr: String?
+    }
+    let history: [HistoricalEntrance]?
+    let observed: [Entrance]?
+    let blocked: String?
+    let requiresInterface: Bool?
+    let issues, otherRouters: [String:String]?
+    var blockingReason: String? {
+        switch blocked {
+        case "dhcp-conflict": return "DHCP 指向其他设备。请核实实际客户端网关，原档案保持不变。"
+        case "dhcp-unverified": return "本轮未能复核原 DHCP 入口，请检查配置或在 Base 内采集物理网关。"
+        case .some: return "本轮没有可核实的入口。请在 Base 内采集实际物理网关或检查 SSH 配置。"
+        case nil: return nil
+        }
+    }
+    var observations: [String] {
+        (issues ?? [:]).sorted { $0.key < $1.key }.map { cidr, reason in
+            let text = ["disabled":"DHCP 已停用或服务不可用","section-missing":"缺少 DHCP 配置段",
+                        "option-missing":"缺少 DHCP Option 3","other-router":"DHCP 指向其他设备",
+                        "interface-only":"仅有接口证据"][reason] ?? "未取得入口证据"
+            return cidr + " · " + text + (otherRouters?[cidr].map{" · "+$0} ?? "")
+        }
+    }
+    let missing, lan: [String]
+    let routerPin, exitPin: String?
+    let revision: UInt64
+    var hasCandidates: Bool { !candidates.isEmpty }
+    func probeRouter(acceptInterface: Bool) -> String? {
+        let routers=(observed ?? []).filter{$0.source=="dhcp"} + (acceptInterface ? candidates:[])
+        return blocked == nil && routers.count==1 ? routers[0].gateway:nil
+    }
+    func confirmed(_ args: [String], acceptInterface: Bool) -> [String]? {
+        guard status == "identity-preview", !confirmation.isEmpty, blocked == nil, !lan.isEmpty,
+              acceptInterface || (requiresInterface != true && !samples.isEmpty && observed?.isEmpty == false),
+              samples.allSatisfy({ $0.role == "lan" && ["dhcp","physical","legacy","interface"].contains($0.source) }),
+              candidates.allSatisfy({ $0.role == "lan" && $0.source == "interface" }),
+              !acceptInterface || hasCandidates else { return nil }
+        return args + ["--confirm", confirmation] + (acceptInterface ? ["--accept-interface"] : [])
+    }
+    static func refreshArguments(firstLAN: String, physical: (gateway:String,mac:String)?) -> [String] {
+        var args = physical.map { ["trust-sample","--gateway",$0.gateway,"--mac",$0.mac] } ?? ["refresh-identity"]
+        if !firstLAN.isEmpty { args += ["--lan",firstLAN] }
+        return args
+    }
+    static func failure(_ message: String) -> String {
+        let text = message.lowercased()
+        if text.contains("duplicate legacy gateway") { return "旧档案同一网关有多个 MAC。请逐项核实并选择替换全部入口。" }
+        if text.contains("conflict") || text.contains("ambiguous") { return "网关证据有冲突，请核对客户端实际使用的网关、MAC 和网段。" }
+        if text.contains("pin") || text.contains("host key") { return "SSH 主机指纹不符或未核实。请独立核对管理主机和出口身份。" }
+        if text.contains("physical") { return "物理网关未核实。请确认在获批内网内，等网络稳定后重试。" }
+        if text.contains("scope") { return "入口与获批范围不符。请核对内网 CIDR 和实际客户端网关。" }
+        if text.contains("worker") { return "无法核对现有后台授权。请在网络诊断中检查分流服务。" }
+        if text.contains("expired") || text.contains("changed") { return "证据已变化或过期，请重新采集并核对。" }
+        if text.contains("ssh") { return "SSH 只读采集失败。请核对别名、主机信任和读取权限。" }
+        return "无法核实配置。请检查账号、已批准的内网范围及网关身份后刷新。"
+    }
+}
+
+struct BaseIdentityChange: Decodable, Sendable {
+    let status: String
+    let identityDigest: String?
+    var message: String? {
+        switch status {
+        case "profile-saved": return "已保存本机配置，未更改网络。"
+        case "identity-unchanged": return "身份与当前档案一致，无需重新授权。"
+        case "identity-staged" where identityDigest?.wholeMatch(of:#/[a-f0-9]{64}/#) != nil:
+            return "已暂存，当前授权保持不变。请在网络诊断中为新档案生成重新授权候选。"
+        default: return nil
+        }
     }
 }

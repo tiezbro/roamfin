@@ -95,6 +95,12 @@ type ExitObservation struct {
 }
 
 func ParseSelectedExit(raw []byte) (ExitObservation, error) {
+	return selectedPeer(raw, true)
+}
+
+// A release needs independent status and peer identity even when the peer
+// has gone offline. Workers and new selections still require live service.
+func selectedPeer(raw []byte, requireLive bool) (ExitObservation, error) {
 	if len(raw) == 0 || len(raw) > maxStatus {
 		return ExitObservation{}, errors.New("status unavailable")
 	}
@@ -105,23 +111,24 @@ func ParseSelectedExit(raw []byte) (ExitObservation, error) {
 			Online bool
 		}
 		Peer map[string]struct {
-			ID           string
-			Online       bool
-			TailscaleIPs []string
+			ID                     string
+			Online, ExitNodeOption bool
+			TailscaleIPs           []string
 		}
 	}
-	if json.Unmarshal(raw, &s) != nil || s.BackendState != "Running" || s.ExitNodeStatus == nil || !s.ExitNodeStatus.Online || !isNodeID(s.ExitNodeStatus.ID) {
+	if json.Unmarshal(raw, &s) != nil || s.BackendState != "Running" || s.ExitNodeStatus == nil || requireLive && !s.ExitNodeStatus.Online || !isNodeID(s.ExitNodeStatus.ID) {
 		return ExitObservation{}, errors.New("selected exit not observed")
 	}
 	var result ExitObservation
 	for _, p := range s.Peer {
-		if p.ID != s.ExitNodeStatus.ID || !p.Online {
+		if p.ID != s.ExitNodeStatus.ID {
 			continue
 		}
-		if result.ID != "" {
+		if result.ID != "" || requireLive && (!p.Online || !p.ExitNodeOption) {
 			return ExitObservation{}, errors.New("ambiguous selected peer")
 		}
 		result.ID = p.ID
+		result.Online = p.Online && s.ExitNodeStatus.Online && p.ExitNodeOption
 		for _, v := range p.TailscaleIPs {
 			ip, e := netip.ParseAddr(v)
 			if e != nil {
@@ -138,6 +145,5 @@ func ParseSelectedExit(raw []byte) (ExitObservation, error) {
 	if result.ID == "" || result.IPv4 == "" {
 		return ExitObservation{}, errors.New("selected peer unavailable")
 	}
-	result.Online = true
 	return result, nil
 }

@@ -83,10 +83,18 @@ type LinkEvidence struct {
 	ExitOnline       bool
 }
 
-// NetworkKey excludes DHCP source addresses and observation generations.
+// FreshPair requires distinct observation starts in the same short wall-time
+// window, including time spent asleep or blocked during either observation.
+func FreshPair(previous, started, now time.Time) bool {
+	previous, started, now = previous.UTC(), started.UTC(), now.UTC()
+	return !previous.IsZero() && started.After(previous) && !now.Before(started) && now.Sub(previous) <= EvidenceLifetime
+}
+
+// NetworkKey excludes both DHCP addresses. The domain separator makes
+// legacy gateway+MAC hashes expire on the next stable observation.
 // Only call after two fresh, matching physical observations.
-func NetworkKey(gateway, mac string) string {
-	h := sha256.Sum256([]byte(gateway + "|" + mac))
+func NetworkKey(prefix, mac string) string {
+	h := sha256.Sum256([]byte("physical-v2|" + prefix + "|" + mac))
 	return hex.EncodeToString(h[:])
 }
 
@@ -123,45 +131,100 @@ func (l LinkEvidence) ValidPhysical(now time.Time) bool {
 		me == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00"
 }
 
-// MatchLocation distinguishes unknown observations and overlapping/reused
-// private address spaces from a trustworthy positive network match.
-// MAC/IP pairs establish network location only, not management authority.
-func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Location {
-	if !l.ValidPhysical(now) || len(base.Samples) == 0 {
-		return Waiting
-	}
-	mac, _ := net.ParseMAC(l.MAC)
-	sameGateway := false
-	for _, s := range base.Samples {
-		if s.Gateway != l.Gateway {
-			continue
-		}
-		sameGateway = true
-		if s.MAC == mac.String() {
-			return AtBase
-		}
-	}
-	if sameGateway {
-		return Conflict
-	}
-	p, _ := netip.ParsePrefix(l.Prefix)
-	for _, s := range base.LAN {
-		other, e := netip.ParsePrefix(s)
-		if e == nil && p.Overlaps(other) {
-			return Conflict
-		}
-	}
-	return Away
+// LocationResult describes physical location only. Callers separately check
+// authority, selected exit, route health, and the publisher's signed rules.
+type LocationResult struct {
+	Location Location `json:"location"`
+	Reason   string   `json:"reason"`
 }
 
-// Shared-exit members have no Base Network LAN and need not be
-// physically present at the administrator's network. This does not authorize
-// any private ranges; it treats an independently stable physical link as away.
-func MatchProfileLocation(base contract.BaseNetwork, role contract.Role, l LinkEvidence, now time.Time) Location {
-	if role == contract.SharedExit && len(base.Samples) == 0 && len(base.LAN) == 0 && l.ValidPhysical(now) {
-		return Away
+// ResolveLocation consumes an authenticated Base and the caller's own two
+// physical observations. It deliberately ignores tunnel and exit liveness.
+func ResolveLocation(base contract.BaseNetwork, role contract.Role, l LinkEvidence, now time.Time) LocationResult {
+	if !l.Stable {
+		return LocationResult{Waiting, "physical-settling"}
 	}
-	return MatchLocation(base, l, now)
+	if !l.ValidPhysical(now) {
+		return LocationResult{Waiting, "physical-unavailable"}
+	}
+	if base.Validate() != nil || base.Identity != nil && base.Identity.ObservedAt > now.Unix() {
+		return LocationResult{Waiting, "identity-invalid"}
+	}
+	switch role {
+	case contract.SharedExit:
+		if base.Identity != nil || len(base.LAN) != 0 || len(base.Samples) != 0 {
+			return LocationResult{Waiting, "identity-invalid"}
+		}
+		// Shared exit has no private scope, even when used at the same site.
+		return LocationResult{Away, "shared-exit"}
+	case contract.Administrator, contract.TeamMember:
+	default:
+		return LocationResult{Waiting, "identity-invalid"}
+	}
+
+	mac, _ := net.ParseMAC(l.MAC)
+	physical := netip.MustParsePrefix(l.Prefix)
+	gateway := netip.MustParseAddr(l.Gateway)
+	// Resolve all rows before diagnosing a conflict. Legacy pairs have no
+	// independently bound prefix and retain their exact-address semantics.
+	matched, applicable, reused, changedPrefix := false, false, false, false
+	for _, s := range base.Samples {
+		sameMAC := s.MAC == mac.String()
+		reused = reused || s.Gateway == l.Gateway
+		if base.Identity == nil {
+			matched = matched || sameMAC && s.Gateway == l.Gateway
+		} else if sameMAC {
+			if s.CIDR == l.Prefix {
+				if matched {
+					return LocationResult{Waiting, "entrance-ambiguous"}
+				}
+				matched = true
+			}
+			changedPrefix = changedPrefix || physical.Overlaps(netip.MustParsePrefix(s.CIDR))
+		}
+		applicable = applicable || physical.Contains(netip.MustParseAddr(s.Gateway)) || s.CIDR == l.Prefix
+	}
+	overlap, hasLAN := false, false
+	for _, raw := range base.LAN {
+		lan := netip.MustParsePrefix(raw)
+		overlap = overlap || physical.Overlaps(lan)
+		hasLAN = hasLAN || lan.Bits() <= 30
+		if matched && base.Identity == nil && lan.Bits() <= 30 && lan.Contains(gateway) && physical.Bits() != lan.Bits() {
+			return LocationResult{Conflict, "prefix-mismatch"}
+		}
+	}
+	// Legacy registrations are independently attested pairs. Their LAN
+	// grants can be a subset of the manually registered entrances.
+	if matched {
+		return LocationResult{AtBase, "entrance-match"}
+	}
+	if changedPrefix {
+		return LocationResult{Conflict, "prefix-mismatch"}
+	}
+	if reused {
+		return LocationResult{Conflict, "gateway-mismatch"}
+	}
+	if overlap || applicable {
+		if !applicable {
+			return LocationResult{Waiting, "entrance-missing"}
+		}
+		return LocationResult{Conflict, "lan-overlap"}
+	}
+	// Pre-identity profiles already had an attested or signed LAN scope.
+	// A v1 identity must explicitly confirm completeness before exclusion.
+	if !hasLAN || base.Identity != nil && !base.Identity.Complete {
+		return LocationResult{Waiting, "lan-incomplete"}
+	}
+	return LocationResult{Away, "disjoint-lan"}
+}
+
+// Compatibility for callers that need only the policy class.
+func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Location {
+	return ResolveLocation(base, contract.Administrator, l, now).Location
+}
+
+func MatchProfileLocation(base contract.BaseNetwork, role contract.Role, l LinkEvidence, now time.Time) Location {
+	return ResolveLocation(base, role, l, now).Location
 }
 
 // Lease tells the worker which policy generation and observations the agent
@@ -180,6 +243,8 @@ type Lease struct {
 	ExpiresAt     time.Time
 	PreserveExit  bool `json:",omitempty"`
 	PublicOverlap bool `json:",omitempty"`
+
+	PreferenceRevision uint64 `json:",omitempty"`
 }
 type Candidate struct {
 	Gateway, Interface, Source string
@@ -217,10 +282,10 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 	if e != nil || d != a.BaseDigest {
 		return out, errors.New("policy changed")
 	}
-	if b.Role == contract.SharedExit && (len(base.LAN) > 0 || len(base.Samples) > 0) {
+	if b.Role == contract.SharedExit && (base.Identity != nil || len(base.LAN) > 0 || len(base.Samples) > 0) {
 		return out, errors.New("shared exit cannot authorize LAN or trusted entrances")
 	}
-	location := MatchProfileLocation(base, b.Role, link, now)
+	location := ResolveLocation(base, b.Role, link, now).Location
 	eligibleLocation := location == Away
 	// Conflict means a stable, different gateway pair with a reused IP
 	// or overlapping LAN. It grants no LAN access. Old leases remain denied.

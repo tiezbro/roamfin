@@ -44,7 +44,8 @@ import Foundation
         }
         precondition(issue(exit:nil) != nil && issue(exit:("bad","100.64.0.1")) != nil)
         precondition(issue(exit:("nExample","100.100.100.100")) != nil)
-        precondition(issue(router:"-option") != nil && issue(server:"user@host") != nil)
+        precondition(issue(router:"-option") != nil && issue(router:"router",server:"user@host") != nil)
+        precondition(issue(server:"exit") != nil && issue(router:"router",server:"router") != nil)
         for bad in ["10.0.0.1/8","172.16.0.0/11","192.168.0.0/16,","10.0.0.0/8,10.0.0.0/8","192.0.2.0/24"] {
             precondition(issue(lan:bad) != nil)
         }
@@ -61,7 +62,63 @@ import Foundation
         print("PASS  administrator draft and gateway preparation constraints")
     }
 
+    static func checkIdentity() throws {
+        let request = BaseIdentityPreview.refreshArguments(firstLAN:"",physical:nil)
+        precondition(request == ["refresh-identity"])
+        let lan = "192.168.2.0/24"
+        let physical = BaseIdentityPreview.refreshArguments(firstLAN:lan,physical:("192.168.2.7","02:00:00:00:00:01"))
+        precondition(physical == ["trust-sample","--gateway","192.168.2.7","--mac","02:00:00:00:00:01","--lan",lan])
+        precondition(BaseIdentityPreview.refreshArguments(firstLAN:lan,physical:nil) == request+["--lan",lan])
+        let sample = #"{"gateway":"192.168.2.9","mac":"02:00:00:00:00:02","cidr":"192.168.2.0/24","role":"lan","source":"interface"}"#
+        func preview(_ item: String = "", token: String = "fixture") throws -> BaseIdentityPreview {
+            try JSONDecoder().decode(BaseIdentityPreview.self, from: Data("""
+            {"status":"identity-preview","revision":2,"confirmation":"\(token)",
+             "samples":[],"candidates":[\(item)],"missing":["192.168.2.0/24"],"lan":["192.168.2.0/24"]}
+            """.utf8))
+        }
+        let direct = try preview(sample)
+        precondition(direct.hasCandidates && direct.samples.isEmpty && direct.missing == direct.lan)
+        let expected = request + ["--confirm","fixture"]
+        precondition(direct.confirmed(request,acceptInterface:false) == nil)
+        precondition(direct.confirmed(request,acceptInterface:true) == expected + ["--accept-interface"])
+        let absent = try preview()
+        precondition(!absent.hasCandidates && absent.confirmed(request,acceptInterface:true) == nil)
+        precondition(absent.confirmed(request,acceptInterface:false) == nil)
+        for invalid in [try preview(sample,token:""), try preview(sample.replacingOccurrences(of:"lan",with:"wan")),
+                        try preview(sample.replacingOccurrences(of:"interface",with:"dhcp"))] {
+            precondition(invalid.confirmed(request,acceptInterface:true) == nil)
+            precondition(invalid.confirmed(request,acceptInterface:false) == nil)
+        }
+        let dhcp=sample.replacingOccurrences(of:"interface",with:"dhcp")
+        for reason in ["confirmed","option-missing","disabled","section-missing","other-router","unobserved"] {
+            let fresh=reason=="confirmed"
+            let conflict=reason=="other-router" || reason=="unobserved"
+            let block=conflict ? #""blocked":"dhcp-conflict","#:""
+            let review=try JSONDecoder().decode(BaseIdentityPreview.self,from:Data("""
+            {"status":"identity-preview","revision":2,"confirmation":"fixture",\(block)
+             "history":[{"gateway":"192.168.2.9","mac":"02:00:00:00:00:02"}],"samples":[\(dhcp)],
+             "observed":[\(fresh ? dhcp:"")],"candidates":[\(fresh || conflict ? "":sample)],
+             "requiresInterface":\(!fresh),"issues":{"192.168.2.0/24":"\(reason)"},
+             "missing":[],"lan":["192.168.2.0/24"]}
+            """.utf8))
+            precondition((review.confirmed(request,acceptInterface:false) != nil)==fresh)
+            precondition((review.confirmed(request,acceptInterface:true) != nil)==(!fresh && !conflict))
+            precondition((review.blockingReason != nil)==conflict && review.history?.count==1)
+            precondition((review.probeRouter(acceptInterface:false) != nil)==fresh)
+        }
+        precondition(BaseIdentityPreview.failure("duplicate legacy gateway").contains("多个 MAC"))
+        let digest = String(repeating:"a",count:64)
+        precondition(BaseIdentityChange(status:"identity-staged",identityDigest:digest).message?.contains("暂存") == true)
+        precondition(BaseIdentityChange(status:"identity-staged",identityDigest:nil).message == nil)
+        precondition(BaseIdentityChange(status:"unknown",identityDigest:digest).message == nil)
+        precondition(BaseIdentityPreview.failure("SSH host key changed: secret").contains("指纹"))
+        precondition(BaseIdentityPreview.failure("conflicting LAN gateway evidence").contains("冲突"))
+        precondition(!BaseIdentityPreview.failure("SSH host key changed: secret").contains("secret"))
+        print("PASS  identity review, optional direct candidate, scope and staged authorization")
+    }
+
     static func main() throws {
+        try checkIdentity()
         checkSetup()
         let url = URL(fileURLWithPath: "/tmp/fixture.json")
         let keyA = String(repeating: "a", count: 64), keyB = String(repeating: "b", count: 64)

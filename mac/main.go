@@ -401,12 +401,29 @@ func main() {
 		fmt.Print(fp)
 		return
 	}
-	if len(os.Args) == 5 && os.Args[1] == "verify-upgrade-v1" && os.Getuid() == 0 && os.Geteuid() == 0 {
+	if (len(os.Args) == 4 && os.Args[1] == "prepare-identity-commit-v1" || len(os.Args) == 5 && (os.Args[1] == "commit-identity-v1" || os.Args[1] == "recover-identity-v1")) && os.Getuid() == 0 && os.Geteuid() == 0 {
+		var pin string
+		if len(os.Args) == 5 {
+			pin = os.Args[4]
+		}
+		if e := commitIdentityV1(os.Args[1], os.Args[2], os.Args[3], pin); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
+	if (len(os.Args) == 5 && os.Args[1] == "verify-upgrade-v1" || len(os.Args) == 6 && os.Args[1] == "verify-identity-v1") && os.Getuid() == 0 && os.Geteuid() == 0 {
+		token := ""
+		if len(os.Args) == 6 {
+			token = os.Args[5]
+			if token == "" {
+				log.Fatal("missing identity digest")
+			}
+		}
 		epoch, e := strconv.ParseUint(os.Args[4], 10, 64)
 		if e != nil {
 			log.Fatal("invalid upgrade epoch")
 		}
-		if e = verifyGenericUpgradeV1(os.Args[2], os.Args[3], epoch); e != nil {
+		if e = verifyGenericUpgradeV1(os.Args[2], os.Args[3], epoch, token); e != nil {
 			log.Fatal(e)
 		}
 		return

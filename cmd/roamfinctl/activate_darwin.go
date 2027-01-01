@@ -415,7 +415,24 @@ func deactivateAgent(out io.Writer, probe identityProbe, now time.Time, preserve
 				return errors.New("user agent stopped; cannot verify owned exit, retry recovery")
 			}
 			if session.SelectedID == p.Base.ExitID {
-				if e = identity.ChangeExit(u, o, p.Base.ExitID, p.Base.ExitIPv4, p.Base.ExitID, false); e != nil {
+				ready := func() bool {
+					at := time.Now()
+					latest, err := st.Load(uint32(u.UID), o, at)
+					if err != nil || latest.Preferences != p.Preferences || latest.TeamRevision != p.TeamRevision {
+						return false
+					}
+					current, err := rt.ProfileFingerprint(latest.Base, latest.Binding)
+					if err != nil || current != fp {
+						return false
+					}
+					w, err := rt.ReadSystemStatus(at)
+					if err != nil || !w.Ready(at) || w.BindingFingerprint != fp || w.Epoch == 0 || owned.PolicyEpoch != w.Epoch {
+						return false
+					}
+					r, err := st.ReadOwnership(uint32(u.UID))
+					return err == nil && r == owned && r.PreferenceRevision <= p.Preferences.Revision
+				}
+				if e = identity.ChangeExitChecked(u, o, p.Base.ExitID, p.Base.ExitIPv4, p.Base.ExitID, false, ready); e != nil {
 					return errors.New("user agent stopped; release of owned exit failed")
 				}
 				disposition = "owned-exit-release-requested"

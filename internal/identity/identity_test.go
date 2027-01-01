@@ -75,6 +75,11 @@ func TestSelectedExitRequiresPeer(t *testing.T) {
 	}
 	m["Peer"] = map[string]any{"one": map[string]any{"ID": "nExampleGateway", "Online": true, "TailscaleIPs": []string{"100.101.102.1"}}}
 	raw, _ = json.Marshal(m)
+	if _, e := ParseSelectedExit(raw); e == nil {
+		t.Fatal("selected peer no longer offers an exit")
+	}
+	m["Peer"] = map[string]any{"one": map[string]any{"ID": "nExampleGateway", "Online": true, "ExitNodeOption": true, "TailscaleIPs": []string{"100.101.102.1"}}}
+	raw, _ = json.Marshal(m)
 	exit, e := ParseSelectedExit(raw)
 	if e != nil || exit.IPv4 != "100.101.102.1" || !exit.Online {
 		t.Fatal(exit, e)
@@ -146,5 +151,48 @@ func TestSessionNeedsIndependentSelectionAndDualStackEvidence(t *testing.T) {
 	peer["AllowedIPs"] = []string{"::/0", "0.0.0.0/0"}
 	if s, e := read(id); e != nil || !s.TargetConfirmed || !s.TargetDualStack {
 		t.Fatal(s, e)
+	}
+}
+
+func TestReleaseOfflineExactSelectionOnly(t *testing.T) {
+	const id, ip = "nExampleGateway", "100.101.102.1"
+	m := makeStatus(1, "100.101.102.10")
+	peer := map[string]any{"ID": id, "Online": false, "TailscaleIPs": []string{ip}}
+	m["Peer"] = map[string]any{"one": peer}
+	m["ExitNodeStatus"] = map[string]any{"ID": id, "Online": false}
+	for _, tc := range []string{"offline", "policy", "other", "missing", "ambiguous"} {
+		prefs := id
+		switch tc {
+		case "other":
+			prefs = "nOther"
+		case "missing":
+			delete(m, "ExitNodeStatus")
+		case "ambiguous":
+			m["ExitNodeStatus"] = map[string]any{"ID": id}
+			peer["TailscaleIPs"] = []string{ip, "100.101.102.3"}
+		}
+		raw, _ := json.Marshal(m)
+		pr, _ := json.Marshal(map[string]any{"WantRunning": true, "ExitNodeID": prefs})
+		if _, e := ParseSelectedExit(raw); e == nil {
+			t.Fatal("offline route authority")
+		}
+		s, e := ParseSession(raw, pr, id, ip)
+		calls := 0
+		if e == nil {
+			if s.TargetConfirmed {
+				t.Fatal("offline selection usable")
+			}
+			set := func(arg string) error {
+				calls++
+				if arg != "--exit-node=" {
+					t.Fatal(arg)
+				}
+				return nil
+			}
+			e = changeSessionExit(s, s.Observation, id, ip, id, false, func() bool { return tc != "policy" }, set)
+		}
+		if (e == nil) != (tc == "offline") || (calls == 1) != (tc == "offline") {
+			t.Fatal(tc, calls, e)
+		}
 	}
 }

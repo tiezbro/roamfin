@@ -9,6 +9,8 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
+    "internal/config/identity_change.go", "internal/contract/network_identity.go",
+    "internal/gateway/lan.go", "internal/gateway/lan.sh", "cmd/roamfinctl/network_identity.go",
     "go.mod", "route/Makefile", "route/msroute.c",
     "internal/identity/session.go", "internal/ruleservice/probe_profile.go",
     "internal/runtime/boot_darwin.go", "internal/runtime/rollback_inventory.go", "mac/install_owner.go",

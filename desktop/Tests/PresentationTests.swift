@@ -9,7 +9,7 @@ import Foundation
             "protocol":1, "profileStatus":"profile-saved", "profileRole":"team-member",
             "profileExitId":profile.exitID, "profileExitIPv4":profile.exitIP,
             "routeCoverage":["managed":0,"covered":1,"conflicts":0],"rulesApplied":true,"ownedExit":true,"networkGeneration":1,"profileRevision":4,
-            "observedInterface":"en0","observedSource":"192.168.50.8","networkPolicy":true,
+            "observedPrefix":profile.officeCIDR,"observedInterface":"en0","observedSource":"192.168.50.8","networkPolicy":true,
             "profileMode":"split", "runtimeState":"route-active", "agentState":"split lease published",
             "workerObservedAt":now, "agentObservedAt":now, "profileLocation":"away",
             "profileObservedGateway":profile.officeGateway, "profileObservedMac":profile.officeMAC,
@@ -18,16 +18,16 @@ import Foundation
         fields.merge(changes) { _, new in new }
         return try JSONDecoder().decode(GenericProfileStatus.self, from:JSONSerialization.data(withJSONObject:fields))
     }
-    static func reading(selected:Bool = true) throws -> Reading {
+    static func reading(selected:Bool = true,online:Bool = true) throws -> Reading {
         var r = Reading()
         r.stamp = Date()
         r.device = "en0"; r.branch = "en0"; r.internet = selected ? "utun7":"en0"
-        r.here="192.168.50.8";r.branchGateway=profile.officeGateway;r.defaultGateway=profile.officeGateway
+        r.physicalPrefix=profile.officeCIDR;r.here="192.168.50.8";r.branchGateway=profile.officeGateway;r.defaultGateway=profile.officeGateway
         r.gateway = profile.officeGateway; r.mac = profile.officeMAC
         r.exit = selected ? profile.exitID:""
         var root:[String:Any] = ["BackendState":"Running","Self":["ID":"me","Online":true],
-            "Peer":["p":["ID":profile.exitID,"ExitNodeOption":true,"AllowedIPs":["0.0.0.0/0","::/0"],"TailscaleIPs":[profile.exitIP],"Online":true]]]
-        if selected { root["ExitNodeStatus"] = ["ID":profile.exitID,"Online":true] }
+            "Peer":["p":["ID":profile.exitID,"ExitNodeOption":true,"AllowedIPs":["0.0.0.0/0","::/0"],"TailscaleIPs":[profile.exitIP],"Online":online]]]
+        if selected { root["ExitNodeStatus"] = ["ID":profile.exitID,"Online":online] }
         r.tailnet = Tailnet.parse(try JSONSerialization.data(withJSONObject:root),via:"utun7")
         return r
     }
@@ -77,7 +77,7 @@ import Foundation
             ["ruleSample":NSNull()], ["ruleRevision":0], ["ruleCount":0], ["ruleExpires":now],
             ["runtimeState":"attestation-changed"], ["runtimeState":"stopped"], ["runtimeState":"unknown"],
             ["routeCoverage":NSNull()], ["routeCoverage":["managed":1,"covered":0,"conflicts":1]],
-            ["profileRole":"unknown"], ["rulesApplied":false], ["ownedExit":false], ["networkGeneration":0], ["observedSource":"192.168.50.9"]
+            ["profileRole":"unknown"], ["rulesApplied":false], ["ownedExit":false], ["networkGeneration":0], ["observedSource":"192.168.50.9"], ["observedPrefix":"192.168.50.0/25"]
         ]
         for (index, fields) in invalid.enumerated() {
             store.last.genericProfile = try status(fields)
@@ -90,10 +90,27 @@ import Foundation
         store.last.internet="utun7"
         store.last.genericProfile = try status(["agentState":"degraded-full","runtimeState":"profile-or-lease-unavailable"])
         check(store.last.autoStatus.contains("降级") && !store.last.split && store.last.usingExit, "degradation erased actual tunnel evidence")
+        var lost=try reading(online:false)
+        lost.genericProfile=try status(["agentState":"degraded-full","runtimeState":"profile-or-lease-unavailable"])
+        let releaseArgs=try ModePresentation(reading:lost).request(.direct)
+        check(releaseArgs.contains("direct") && releaseArgs.contains(lost.gateway),"offline owned exit blocked local request")
+        lost.genericProfile=try status(["agentState":"respect-manual","ownedExit":false])
+        check((try? ModePresentation(reading:lost).request(.direct))==nil,"offline manual exit was released")
         let release = try status(["agentState":"releasing owned exit","runtimeState":"profile-or-lease-unavailable","profileFallback":true])
         check(release.runtime(in:store.last) == .releasing, "release intent claimed success")
         store.last = try reading(selected:false)
         check(release.runtime(in:store.last) == .releasing, "legacy fallback must not be claimed")
+        var offline = try reading(selected:false)
+        offline.genericProfile = try status(["profileStatus":"location-only","profileRole":NSNull(),"locationObservedAt":now,"profileLocation":"base","locationReason":"entrance-match","agentObservedAt":NSNull()])
+        check(offline.isOffice && !offline.good && offline.actualMode==nil && offline.receivedLAN.isEmpty && offline.overviewTitle=="网络模式待确认","offline location implied authorization")
+        offline.mac = "02:00:00:00:aa:bb"
+        check(!offline.isOffice,"stale offline physical path")
+        offline.genericProfile = try status(["profileLocation":"waiting","locationReason":"physical-settling","trustedSampleCount":0])
+        check(offline.overviewLocation.contains("采样") && !offline.overviewLocation.contains("可信入口"),"UI guessed location from sample count")
+        let pendingIdentity = try status(["identityDigest":String(repeating:"a",count:64),
+            "proposedBase":["name":"Example","exitId":"nExample","exitIPv4":"100.101.102.1","lan":["192.168.50.0/24"],
+                "samples":[["gateway":"192.168.50.9","mac":"02:00:00:00:50:01"]]]])
+        check(pendingIdentity.proposedBase?.details.contains("192.168.50.9") == true && pendingIdentity.profileLocation=="away","proposal was hidden or replaced actual location")
         let home = try status(["agentState":"releasing owned exit","profileLocation":"base","profileFallback":true])
         check(home.runtime(in:store.last) == .releasing, "release not confirmed")
         let local = try status(["routesCleared":true,"agentState":"wait","profileLocation":"base","runtimeState":"profile-or-lease-unavailable"])
@@ -156,6 +173,60 @@ import Foundation
         check(complete.actualMode==nil && complete.workerHealth == .failed,"cleanup")
         var manual=try reading(selected:false)
         manual.genericProfile=try status(["agentState":"respect-manual"])
+        var held=try reading()
+        held.defaultGateway="";held.branch="utun7";held.branchGateway=""
+        let heldFields:[String:Any]=["deviceId":"me","profileMode":"auto","profileLocation":"away","trustedSampleCount":0,
+            "profileLan":["192.168.77.0/24"],"agentState":"respect-manual","runtimeState":"profile-or-lease-unavailable",
+            "routesCleared":true,"ownedExit":false,"rulesApplied":false,"routeCoverage":NSNull()]
+        held.genericProfile=try status(heldFields)
+        check(held.overviewTitle=="智能分流未生效" && held.actualMode==nil && !held.good,"manual selection claimed a mode or hid the intended split")
+        check(held.overviewStatus=="当前公网经出口 · 保留手动选择","manual route omitted")
+        held.branch="—"
+        check(held.overviewStatus=="默认路由经出口 · 保留手动选择","default alone claimed both paths")
+        check(held.agentHealth == .normal && held.workerHealth == .normal,"manual standby is service health only")
+        check((try? ModePresentation(reading:held).request(.split))==nil,"manual selection silently taken over")
+        let offer=String(repeating:"a",count:64)
+        let offered=heldFields.merging(["takeoverOffer":offer,"profileLocation":"waiting","ruleRevision":0,"ruleExpires":0]){_,v in v}
+        held.genericProfile=try status(offered)
+        let choice=ModePresentation(reading:held,hover:.split)
+        check(choice.actual==nil && choice.guidance.contains("智能分流"),"preview must remain manual")
+        check((try? choice.request(.direct))==nil && (try? choice.request(.full))==nil,"takeover bypassed smart mode")
+        let args=["mode","--mode","auto","--expected-revision","4","--takeover",offer]
+        check((try? choice.request(.split))==args,"manual target should allow confirmation before rules/location")
+        store.preview=false
+        store.last=held
+        store.chooseMode(.split)
+        check(store.alert?.title=="接管现有出口？" && store.alert?.confirmation?.action=="确认接管" && store.submittedModes.isEmpty,"missing explicit confirmation")
+        store.alert=nil
+        check(store.submittedModes.isEmpty && store.last.actualMode==nil,"cancelled request ran")
+        store.chooseMode(.split)
+        let stale=store.alert?.confirmation
+        store.alert=nil
+        store.last.genericProfile=try status(offered.merging(["profileRevision":5]){_,v in v})
+        stale?.body()
+        check(store.submittedModes.isEmpty && store.alert?.confirmation==nil,"accepted a stale prompt")
+        store.last=held
+        store.alert=nil
+        store.chooseMode(.split)
+        let accepted=store.alert?.confirmation
+        store.alert=nil
+        accepted?.body()
+        check(store.submittedModes==[args] && store.last.actualMode==nil,"confirmation did not submit exactly once or claimed success")
+        for key in ["deviceId","profileExitId","profileExitIPv4","agentState","takeoverOffer"] {
+            var mismatch=held
+            mismatch.genericProfile=try status(offered.merging([key:"different"]){_,v in v})
+            check((try? ModePresentation(reading:mismatch).request(.split))==nil,"takeover despite "+key)
+        }
+        held.genericProfile=try status(heldFields.merging(["pendingTakeover":offer,"agentState":"takeover waiting for rules"]){_,v in v})
+        let pending=ModePresentation(reading:held)
+        check(pending.actual==nil && pending.guidance.contains("签名规则") && (try? pending.request(.split))?.contains("--cancel-takeover")==true,"pending takeover cannot be revoked")
+        store.preview=true
+        held.genericProfile=try status(heldFields.merging(["profileLocation":"waiting"]){_,v in v})
+        check(held.overviewLocation.contains("可信入口") && held.overviewTitle != "智能分流","missing entrance left unexplained")
+        for (mode,title) in [("direct","本地直连未生效"),("full","全量出口未生效")] {
+            held.genericProfile=try status(heldFields.merging(["profileMode":mode]){_,v in v})
+            check(held.overviewTitle==title && held.actualMode==nil,"unverified manual preference "+mode)
+        }
         let resume=try ModePresentation(reading:manual).request(.split)
         check(resume.contains("--resume") && resume.contains("auto"),"explicit resume")
         store.last=complete

@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/contract"
@@ -25,6 +27,8 @@ type Preferences struct {
 	NetworkPolicy  bool   `json:"networkPolicy,omitempty"`
 	DirectNetwork  string `json:"directNetwork,omitempty"`
 	ResumeRevision uint64 `json:"resumeRevision,omitempty"`
+	// One explicit smart-mode confirmation for a particular manual selection.
+	Takeover string `json:"takeover,omitempty"`
 }
 type Profile struct {
 	Schema       int                      `json:"schema"`
@@ -51,16 +55,33 @@ func mergeSamples(signed, local []contract.NetworkSample) []contract.NetworkSamp
 	return out
 }
 func (p Profile) localSamples(signed []contract.NetworkSample) []contract.NetworkSample {
+	if p.Base.Identity != nil {
+		return nil // Versioned member entrances come only from the publisher.
+	}
 	if p.LocalSamples == nil && len(signed) == 0 {
 		return p.Base.Samples
 	} // old profiles only had locally registered entrances
 	return p.LocalSamples
 }
+
+func (p Profile) verifiedGrant(now time.Time, historic bool) (contract.TeamProfile, error) {
+	if historic && p.TeamExpires <= now.Unix() {
+		now = time.Unix(p.TeamExpires-1, 0)
+	}
+	return contract.VerifyTeam(p.TeamDocument, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, 0, now)
+}
+
 func (p Profile) validateStructure(uid uint32, observed identity.Observation, now time.Time, historic bool) error {
 	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitID == observed.DeviceID || p.Base.ExitIPv4 == observed.IPv4.String() {
 		return errors.New("profile or local identity invalid")
 	}
+	if len(p.LocalSamples) > len(p.Base.Samples) || p.Base.Identity != nil && (p.Base.Identity.ObservedAt > now.Unix() || len(p.LocalSamples) != 0) {
+		return errors.New("invalid network identity time or local overrides")
+	}
 	pref := p.Preferences
+	if pref.Takeover != "" && (!validToken(pref.Takeover) || pref.Mode != "auto" || !pref.NetworkPolicy || pref.AllowFallback || pref.ResumeRevision >= pref.Revision) {
+		return errors.New("invalid takeover preference")
+	}
 	key, err := hex.DecodeString(pref.DirectNetwork)
 	if err != nil || pref.ResumeRevision > pref.Revision || pref.DirectNetwork != "" && (len(key) != sha256.Size || hex.EncodeToString(key) != pref.DirectNetwork) ||
 		(pref.NetworkPolicy && pref.Mode == "direct") != (pref.DirectNetwork != "") {
@@ -75,6 +96,10 @@ func (p Profile) validateStructure(uid uint32, observed identity.Observation, no
 	default:
 		return errors.New("invalid local mode")
 	}
+	return p.validateGrant(now, historic)
+}
+
+func (p Profile) validateGrant(now time.Time, historic bool) error {
 	if p.Binding.Role == contract.Administrator {
 		if len(p.TeamDocument) != 0 || p.TeamRevision != 0 || p.TeamExpires != 0 {
 			return errors.New("administrator must not use member document")
@@ -87,12 +112,13 @@ func (p Profile) validateStructure(uid uint32, observed identity.Observation, no
 	if p.TeamRevision == 0 || len(p.TeamDocument) == 0 || p.TeamExpires == 0 {
 		return errors.New("member document missing")
 	}
-	at := now
-	if historic && p.TeamExpires <= now.Unix() {
-		at = time.Unix(p.TeamExpires-1, 0)
+	v, e := p.verifiedGrant(now, historic)
+	if e != nil || v.Revision != p.TeamRevision || v.Expires != p.TeamExpires || v.Role != p.Binding.Role {
+		return errors.New("unverified member document")
 	}
-	v, e := contract.VerifyTeam(p.TeamDocument, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, 0, at)
-	if e != nil || v.Revision != p.TeamRevision || v.Expires != p.TeamExpires || v.Role != p.Binding.Role || v.Name != p.Base.Name || v.ExitID != p.Base.ExitID || v.ExitIPv4 != p.Base.ExitIPv4 || v.RuleEndpoint != p.Base.RuleEndpoint || p.Base.Engine != "cidr-https" || !reflect.DeepEqual(v.LAN, p.Base.LAN) || !reflect.DeepEqual(mergeSamples(v.Samples, p.localSamples(v.Samples)), p.Base.Samples) {
+	expected := v.MemberBase()
+	expected.Samples = mergeSamples(v.Samples, p.localSamples(v.Samples))
+	if !reflect.DeepEqual(expected, p.Base) {
 		return errors.New("member profile differs from signed grant")
 	}
 	return nil
@@ -123,26 +149,68 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 	if e != nil {
 		return result, e
 	}
-	if prior != nil && t.Role != prior.Binding.Role {
-		return result, errors.New("role changed; rebind explicitly")
-	}
 	local := []contract.NetworkSample{}
 	preferences := Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}
 	if prior != nil {
-		oldAt := now
-		if prior.TeamExpires <= now.Unix() {
-			oldAt = time.Unix(prior.TeamExpires-1, 0)
-		}
-		old, e := contract.VerifyTeam(prior.TeamDocument, ed25519.PublicKey(prior.Binding.PublisherKey), prior.Base.ID, 0, oldAt)
-		if e != nil {
+		if e = checkTeamUpdate(*prior, t); e != nil {
 			return result, e
 		}
-		local = prior.localSamples(old.Samples)
+		if t.Identity == nil && len(prior.LocalSamples) > 0 && slices.Equal(prior.Base.LAN, t.LAN) {
+			old, err := prior.verifiedGrant(now, true)
+			if err != nil {
+				return result, err
+			}
+			local = retainedLegacySamples(prior.LocalSamples, old, t)
+		}
 		preferences = prior.Preferences
 	}
-	result = Profile{Schema: Schema,
-		Base:        contract.BaseNetwork{Schema: contract.Schema, ID: t.BaseID, Name: t.Name, Samples: mergeSamples(t.Samples, local), ExitID: t.ExitID, ExitIPv4: t.ExitIPv4, Engine: "cidr-https", RuleEndpoint: t.RuleEndpoint, LAN: t.LAN},
+	base := t.MemberBase()
+	base.Samples = mergeSamples(t.Samples, local)
+	result = Profile{Schema: Schema, Base: base,
 		Binding:     contract.LocalBinding{Schema: contract.Schema, BaseID: t.BaseID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: t.Role, PublisherKey: append([]byte(nil), pinned...)},
 		Preferences: preferences, TeamDocument: append([]byte(nil), document...), TeamRevision: t.Revision, TeamExpires: t.Expires, LocalSamples: local}
 	return result, result.Validate(uid, o, now)
+}
+
+// A grant can renew without changing the network. A newer grant must not
+// resurrect an older identity or replace pinned hosts under that authority.
+func checkTeamUpdate(prior Profile, t contract.TeamProfile) error {
+	b := prior.Base
+	if t.Role != prior.Binding.Role || t.ExitID != b.ExitID || t.ExitIPv4 != b.ExitIPv4 || t.RuleEndpoint != b.RuleEndpoint {
+		return errors.New("role, exit or endpoint changed; rebind explicitly")
+	}
+	old, next := b.Identity, t.Identity
+	if old == nil {
+		return nil
+	}
+	if next == nil || next.Revision < old.Revision || next.ObservedAt < old.ObservedAt ||
+		old.RouterPin != "" && old.RouterPin != next.RouterPin ||
+		old.ExitPin != "" && old.ExitPin != next.ExitPin {
+		return errors.New("network identity rollback or SSH host change")
+	}
+	if next.Revision == old.Revision && (*old != *next || !slices.Equal(b.Samples, t.Samples) || !slices.Equal(b.LAN, t.LAN)) {
+		return errors.New("network identity changed without a new revision")
+	}
+	return nil
+}
+
+// Only explicitly local pairs may survive a like-for-like legacy renewal.
+// Never infer local provenance from a superseded member document.
+func retainedLegacySamples(local []contract.NetworkSample, old, next contract.TeamProfile) []contract.NetworkSample {
+	var keep []contract.NetworkSample
+	for _, s := range local {
+		sameGateway := func(signed contract.NetworkSample) bool { return signed.Gateway == s.Gateway }
+		if slices.ContainsFunc(old.Samples, sameGateway) || slices.ContainsFunc(next.Samples, sameGateway) {
+			continue
+		}
+		ip := netip.MustParseAddr(s.Gateway)
+		for _, cidr := range next.LAN {
+			p := netip.MustParsePrefix(cidr)
+			if p.Contains(ip) && ip != p.Addr() && p.Contains(ip.Next()) {
+				keep = append(keep, s)
+				break
+			}
+		}
+	}
+	return keep
 }

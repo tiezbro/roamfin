@@ -83,6 +83,8 @@ type WorkerStatus struct {
 	ActiveRevision     uint64    `json:"activeRevision,omitempty"`
 
 	Coverage *RouteCoverage `json:"routeCoverage,omitempty"`
+
+	ActivePreferenceRevision uint64 `json:"activePreferenceRevision,omitempty"`
 }
 
 func rootDir(dir string, uid uint32) error {
@@ -264,4 +266,12 @@ func AcquireSystemController() (*os.File, error) {
 		return nil, errors.New("root worker required")
 	}
 	return acquireLock(systemStateDir, 0)
+}
+
+func (w WorkerStatus) Ready(now time.Time) bool {
+	switch w.State {
+	case "observing", "route-partial", "profile-or-lease-unavailable", "mode-does-not-authorize-split", "route-not-authorized", "route-active":
+		return !now.Before(w.ObservedAt) && now.Sub(w.ObservedAt) <= 20*time.Second
+	}
+	return false
 }

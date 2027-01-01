@@ -1,7 +1,7 @@
 package runtime
 
 // Agent policy is independent of the mutation runner. The user agent may
-// only release an exit it has explicitly recorded as selected by itself.
+// only release a verified exit it selected or was explicitly authorized to adopt.
 type AgentAction string
 
 const (

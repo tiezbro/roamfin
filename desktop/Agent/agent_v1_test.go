@@ -64,3 +64,11 @@ func TestAgentRechecksWorkerBeforeExitOrLease(t *testing.T) {
 		t.Fatal("stale decision still permitted")
 	}
 }
+
+func TestSampleCannotReuseSameInstant(t *testing.T) {
+	start := time.Unix(1000, 0)
+	s := agentSample{path: identity.PhysicalPath{Interface: "en0", Source: "10.0.0.2"}, generation: 4, started: start}
+	if s.stableAfter(s, start) {
+		t.Fatal("the same observation cannot establish two samples")
+	}
+}

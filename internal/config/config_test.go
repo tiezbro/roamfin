@@ -96,6 +96,11 @@ func TestStorePreservesPrior(t *testing.T) {
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	raw, _ := contract.SignTeam(p, key, now)
 	o := identityFixture()
+	if _, e = st.AcceptTeam(raw, pub, demoID, uid, o, now); e == nil {
+		t.Fatal("accepted zero-entrance team")
+	}
+	p.Samples = []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}}
+	raw, _ = contract.SignTeam(p, key, now)
 	if _, e = st.AcceptTeam(raw, pub, demoID, uid, o, now); e != nil {
 		t.Fatal(e)
 	}
@@ -136,7 +141,8 @@ func TestSignedEntranceRemovedOnNewShare(t *testing.T) {
 	p := demo(now)
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	old := contract.NetworkSample{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}
-	local := contract.NetworkSample{Gateway: "192.168.51.2", MAC: "02:00:00:00:51:01"}
+	local := contract.NetworkSample{Gateway: "192.168.50.3", MAC: "02:00:00:00:50:03"}
+	outside := contract.NetworkSample{Gateway: "192.168.51.2", MAC: "02:00:00:00:51:01"}
 	p.Samples = []contract.NetworkSample{old}
 	raw, e := contract.SignTeam(p, key, now)
 	if e != nil {
@@ -147,8 +153,10 @@ func TestSignedEntranceRemovedOnNewShare(t *testing.T) {
 	if e != nil || len(got.Base.Samples) != 1 {
 		t.Fatal(got, e)
 	}
-	got.LocalSamples = []contract.NetworkSample{local}
-	got.Base.Samples = append(got.Base.Samples, local)
+	// Old releases allowed a local sample to be covered by a later signed
+	// grant. Neither a revoked signed pair nor an unscoped pair may survive.
+	got.LocalSamples = []contract.NetworkSample{local, outside, old}
+	got.Base.Samples = append(got.Base.Samples, local, outside)
 	if e = got.Validate(503, o, now); e != nil {
 		t.Fatal(e)
 	}
@@ -322,5 +330,68 @@ func TestLegacyModeWireAndExplicitMigration(t *testing.T) {
 	got, e := st.ChooseMode(uid, o, "split", "", false, 5, now)
 	if e != nil || got.Preferences != (Preferences{Mode: "auto", NetworkPolicy: true, Revision: 6}) {
 		t.Fatal(got.Preferences, e)
+	}
+}
+
+func TestMemberIdentityRenewal(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	o := identityFixture()
+	p := demo(now)
+	p.Identity = &contract.NetworkIdentity{Version: 1, Revision: 2, ObservedAt: now.Unix() - 30, Complete: true, RouterPin: strings.Repeat("a", 64)}
+	p.Samples = []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01", CIDR: p.LAN[0], Role: "lan", Source: "dhcp"}}
+	join := func(t *testing.T, p contract.TeamProfile, prior *Profile) (Profile, error) {
+		t.Helper()
+		wire, err := contract.SignTeam(p, key, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Join(wire, pub, demoID, 503, o, prior, now)
+	}
+	first, err := join(t, p, nil)
+	if err != nil || first.Base.Identity == nil || *first.Base.Identity != *p.Identity || len(first.Base.Samples) != 1 || first.Binding.SSHRouter != "" || first.Binding.SSHExit != "" {
+		t.Fatal("failed signed member import", err)
+	}
+	p.Revision++
+	if _, err := join(t, p, &first); err != nil {
+		t.Fatal("valid grant renewal rejected", err)
+	}
+	for name, mutate := range map[string]func(*contract.TeamProfile){
+		"downgrade":      func(v *contract.TeamProfile) { v.Identity = nil; v.Samples = nil },
+		"replay":         func(v *contract.TeamProfile) { v.Identity.Revision-- },
+		"replace pin":    func(v *contract.TeamProfile) { v.Identity.Revision++; v.Identity.RouterPin = strings.Repeat("b", 64) },
+		"older evidence": func(v *contract.TeamProfile) { v.Identity.Revision++; v.Identity.ObservedAt-- },
+		"changed LAN":    func(v *contract.TeamProfile) { v.LAN = append(v.LAN, "192.168.51.0/24") },
+		"removed pair":   func(v *contract.TeamProfile) { v.Samples = nil },
+		"changed exit":   func(v *contract.TeamProfile) { v.ExitID = "nExampleOther" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, id := p, *p.Identity
+			v.Identity = &id
+			mutate(&v)
+			if _, err := join(t, v, &first); err == nil {
+				t.Fatal("unsafe renewal accepted")
+			}
+		})
+	}
+	p.Identity.Revision++
+	p.Samples = nil
+	next, err := join(t, p, &first)
+	if err != nil || len(next.Base.Samples) != 0 {
+		t.Fatal("signed revocation not applied to candidate", err)
+	}
+	next.Base.Samples = first.Base.Samples
+	if next.Validate(503, o, now) == nil {
+		t.Fatal("unsigned legacy fallback added an entrance")
+	}
+	next.LocalSamples = next.Base.Samples
+	if next.Validate(503, o, now) == nil {
+		t.Fatal("local entrance override accepted")
+	}
+	next.Base.Samples = []contract.NetworkSample{}
+	next.LocalSamples = nil
+	next.Base.Identity.Revision++
+	if next.Validate(503, o, now) == nil {
+		t.Fatal("unsigned identity revision accepted")
 	}
 }

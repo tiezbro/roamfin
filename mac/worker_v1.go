@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"os/user"
@@ -41,7 +42,7 @@ type workerNetwork struct {
 }
 
 func (n workerNetwork) stableAfter(previous workerNetwork, previousAt, started, now time.Time) bool {
-	return n == previous && !started.Before(previousAt) && !now.Before(started) && now.Sub(previousAt) <= rt.EvidenceLifetime
+	return n == previous && rt.FreshPair(previousAt, started, now)
 }
 
 func (n workerNetwork) matchesCandidate(c rt.Candidate, live workerNetwork, now time.Time) bool {
@@ -50,9 +51,17 @@ func (n workerNetwork) matchesCandidate(c rt.Candidate, live workerNetwork, now 
 }
 
 type v1Sink struct {
-	uid      uint32
-	network  workerNetwork
-	coverage rt.RouteCoverage
+	uid                uint32
+	network            workerNetwork
+	coverage           rt.RouteCoverage
+	bindingFingerprint string
+	preferences        cfg.Preferences
+	teamRevision       uint64
+}
+
+func (s *v1Sink) matchesProfile(p cfg.Profile) bool {
+	fp, err := rt.ProfileFingerprint(p.Base, p.Binding)
+	return err == nil && fp == s.bindingFingerprint && p.TeamRevision == s.teamRevision && p.Preferences == s.preferences
 }
 
 func (s *v1Sink) matches(c rt.Candidate) bool {
@@ -68,7 +77,10 @@ func (s *v1Sink) matches(c rt.Candidate) bool {
 		return false
 	}
 	live := workerNetwork{path, obs, exit, observedTunnel(obs.IPv4.String())}
-	return s.network.matchesCandidate(c, live, time.Now())
+	// Recheck consent around a whole route batch, including after the
+	// blocking helper. A changed preference invalidates the candidate.
+	profile, err := cfg.LoadWorkerProfile(s.uid, obs, time.Now())
+	return err == nil && s.matchesProfile(profile) && s.network.matchesCandidate(c, live, time.Now())
 }
 func parseCoverage(out string, code, total int) (rt.RouteCoverage, error) {
 	var r rt.RouteCoverage
@@ -124,7 +136,7 @@ func (s *v1Sink) Clear() error {
 	}
 	return nil
 }
-func (s *v1Sink) reportRoutes(status *rt.WorkerStatus, floor rt.Gate) {
+func (s *v1Sink) reportRoutes(status *rt.WorkerStatus, floor rt.Gate, preferenceRevision uint64) {
 	status.State = "route-active"
 	if s.coverage.Conflicts > 0 {
 		status.State = "route-partial"
@@ -132,6 +144,31 @@ func (s *v1Sink) reportRoutes(status *rt.WorkerStatus, floor rt.Gate) {
 	status.Coverage = &s.coverage
 	status.ActiveDigest = floor.Digest
 	status.ActiveRevision = floor.Revision
+	status.ActivePreferenceRevision = preferenceRevision
+}
+
+// A prior lease cannot carry a new choice across the preference boundary.
+// Only profiles without takeover consent may use a legacy unversioned lease.
+// This check precedes independent attestation, link and signed rule checks.
+func allowsSplitLease(pref cfg.Preferences, lease rt.Lease, allowPreserved bool) bool {
+	if lease.PreferenceRevision == 0 {
+		if pref.Takeover != "" {
+			return false
+		}
+	} else if lease.PreferenceRevision != pref.Revision {
+		return false
+	}
+	if lease.PublicOverlap && !pref.NetworkPolicy {
+		return false
+	}
+	switch pref.Mode {
+	case "auto", "split":
+		return !lease.PreserveExit
+	case rt.PreserveExitMode:
+		return lease.PreserveExit && !lease.PublicOverlap && allowPreserved && !pref.AllowFallback
+	default:
+		return false
+	}
 }
 
 func workerV1() error {
@@ -153,19 +190,22 @@ func workerV1() error {
 	if e != nil {
 		return e
 	}
-	sink := &v1Sink{uid: a.UID}
+	sink := &v1Sink{uid: a.UID, bindingFingerprint: rt.BindingFingerprint(a)}
 	controller := rt.Controller{Floor: floor, Sink: sink, Persist: rt.SaveSystemFloor}
 	var last workerNetwork
 	var lastAt time.Time
-	generation := uint64(1)
+	// A restart within an epoch must not routinely reuse a generation
+	// still present in a short-lived lease or a previous agent sample.
+	// This is a correlation ID, never a secret or authorization token.
+	generation := rand.Uint64N(1<<52) + 1
 	cleared := false
-	status := func(state string) {
+	status := func(state string, preferenceRevision uint64) {
 		report := rt.WorkerStatus{Protocol: rt.Protocol, ModePolicy: true, Epoch: a.PolicyEpoch,
 			Sequence: controller.Floor.Sequence, Generation: generation, RoutesCleared: cleared,
 			State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a),
 			ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}
 		if state == "route-active" {
-			sink.reportRoutes(&report, controller.Floor)
+			sink.reportRoutes(&report, controller.Floor, preferenceRevision)
 		}
 		if e := rt.PublishSystemStatus(report); e != nil {
 			log.Print("v1 worker status unavailable")
@@ -177,7 +217,7 @@ func workerV1() error {
 		if !cleared {
 			reason = "cleanup-failed"
 		}
-		status(reason)
+		status(reason, 0)
 	}
 	loop(func() {
 		cleared = false
@@ -222,19 +262,20 @@ func workerV1() error {
 			fail("profile-or-lease-unavailable")
 			return
 		}
-		mode := input.Profile.Preferences.Mode
 		lease, leaseErr := rt.DecodeLease(input.Lease)
-		if leaseErr != nil || lease.PublicOverlap && !input.Profile.Preferences.NetworkPolicy || lease.PreserveExit != (mode == rt.PreserveExitMode) || (mode != rt.PreserveExitMode && mode != "auto" && mode != "split") || (mode == rt.PreserveExitMode && (!a.AllowPreservedExit || input.Profile.Preferences.AllowFallback)) {
+		if leaseErr != nil || !allowsSplitLease(input.Profile.Preferences, lease, a.AllowPreservedExit) {
 			fail("mode-does-not-authorize-split")
 			return
 		}
 		link := rt.LinkEvidence{Gateway: p.Gateway, MAC: p.MAC, Interface: p.Interface, Source: p.Source, Prefix: p.Prefix, Generation: generation, ObservedAt: started, Stable: true, DefaultTailscale: tunnel, ExitID: exit.ID, ExitIPv4: exit.IPv4, ExitOnline: exit.Online}
 		sink.network = network
+		sink.preferences = input.Profile.Preferences
+		sink.teamRevision = input.Profile.TeamRevision
 		if e = controller.Tick(a, input.Profile.Base, input.Profile.Binding, o, link, input.Lease, input.SignedRules, time.Now()); e != nil {
-			status("route-not-authorized")
+			status("route-not-authorized", 0)
 			return
 		}
-		status("route-active")
+		status("route-active", lease.PreferenceRevision)
 	}, func() { fail("stopped") })
 	return nil
 }
@@ -294,7 +335,7 @@ func verifyLegacyIdleV1(uid uint32) error {
 // Verify the old and new attestation under root before replacing services.
 // A different login, Base ID, account, publisher or role requires a clean,
 // independently approved enrollment, not a silent upgrade.
-func verifyGenericUpgradeV1(candidate, oldFingerprint string, epoch uint64) error {
+func verifyGenericUpgradeV1(candidate, oldFingerprint string, epoch uint64, token string) error {
 	if os.Getuid() != 0 || os.Geteuid() != 0 || epoch == 0 || epoch == ^uint64(0) {
 		return errors.New("invalid upgrade authority")
 	}
@@ -309,12 +350,93 @@ func verifyGenericUpgradeV1(candidate, oldFingerprint string, epoch uint64) erro
 	if old.PolicyEpoch != epoch || rt.BindingFingerprint(old) != oldFingerprint || next.PolicyEpoch != epoch+1 || !rt.SameBindingAuthority(old, next) {
 		return errors.New("generic upgrade changes binding authority or baseline")
 	}
+	if token != "" {
+		return verifyIdentityV1(old, next, token)
+	}
+	if old.BaseDigest != next.BaseDigest {
+		return errors.New("changed Base requires a reviewed identity proposal")
+	}
 	return verifyProvisionV1(candidate)
 }
 
+func verifyIdentityV1(old, next rt.Attestation, token string) error {
+	u, e := user.LookupId(strconv.FormatUint(uint64(old.UID), 10))
+	if e != nil {
+		return errors.New("attested login unavailable")
+	}
+	o, _, e := identity.ObserveAsUID(old.UID)
+	if e != nil {
+		return e
+	}
+	return cfg.VerifyIdentityChange(u.HomeDir, old, next, o, token, time.Now())
+}
+
+// This one-shot installer command drops all elevated credentials before it
+// opens any user file for writing. It must exit immediately afterwards.
+func commitIdentityV1(operation, archive, token, pin string) error {
+	old, e := rt.LoadProvisionCandidate(archive)
+	if e != nil {
+		return e
+	}
+	next, e := rt.LoadSystemAttestation()
+	if e != nil {
+		return e
+	}
+	if !rt.SameBindingAuthority(old, next) {
+		return errors.New("replacement authority changed")
+	}
+	u, e := user.LookupId(strconv.FormatUint(uint64(next.UID), 10))
+	if e != nil {
+		return errors.New("attested login unavailable")
+	}
+	gid, e := strconv.Atoi(u.Gid)
+	if e != nil || gid <= 0 {
+		return errors.New("attested group unavailable")
+	}
+	var o identity.Observation
+	if operation != "recover-identity-v1" {
+		o, _, e = identity.ObserveAsUID(next.UID)
+		if e != nil {
+			return e
+		}
+		status, e := rt.ReadSystemStatus(time.Now())
+		if e != nil || status.Epoch != next.PolicyEpoch || status.BindingFingerprint != rt.BindingFingerprint(next) || status.State == "stopped" || status.State == "attestation-changed" {
+			return errors.New("replacement worker unavailable")
+		}
+	}
+	if syscall.Setgroups([]int{gid}) != nil || syscall.Setgid(gid) != nil || syscall.Setuid(int(next.UID)) != nil || os.Getegid() != gid || os.Getgid() != gid {
+		return errors.New("could not drop installer privileges")
+	}
+	st, e := cfg.UserStore(u.HomeDir, next.UID, false)
+	if e != nil {
+		return e
+	}
+	switch operation {
+	case "prepare-identity-commit-v1":
+		digest, err := st.PrepareIdentityCommit(old, next, o, token, time.Now())
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Print(digest)
+		return err
+	case "recover-identity-v1":
+		state, err := st.RecoverIdentityCommit(old, next, token, pin)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Print(state)
+		return err
+	case "commit-identity-v1":
+		return st.CommitPreparedIdentity(old, next, o, token, pin, time.Now())
+	default:
+		return errors.New("unknown identity operation")
+	}
+}
+
 // prepareRollbackAttestationV1 retains the archived authority but advances
-// the epoch beyond the current installation. It refuses to resurrect an
-// older/revoked profile: the current validated profile must still match it.
+// the epoch beyond the current installation. A changed Base additionally
+// requires an exact same-scope administrator backup. Member grants cannot
+// be restored by selecting a historical profile.
 func prepareRollbackAttestationV1(archive, output string) (string, error) {
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return "", errors.New("root maintenance required")
@@ -350,7 +472,12 @@ func prepareRollbackAttestationV1(archive, output string) (string, error) {
 	if e = f.Close(); e != nil {
 		return "", e
 	}
-	if e = verifyProvisionV1(output); e != nil {
+	if current.BaseDigest == previous.BaseDigest {
+		e = verifyProvisionV1(output)
+	} else {
+		e = verifyIdentityV1(current, previous, "rollback")
+	}
+	if e != nil {
 		_ = os.Remove(output)
 		return "", errors.New("saved profile no longer matches the archive")
 	}

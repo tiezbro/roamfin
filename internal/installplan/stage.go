@@ -94,6 +94,15 @@ func Stage(p Plan, bundle, stage string) error {
 		if old == nil || old.Epoch == 0 || p.Attestation.PolicyEpoch != old.Epoch+1 || !digestPattern.MatchString(old.Fingerprint) {
 			return errors.New("invalid upgrade baseline")
 		}
+		if old.IdentityDigest != "" {
+			if !digestPattern.MatchString(old.IdentityDigest) {
+				return errors.New("invalid identity digest")
+			}
+			if e = os.WriteFile(filepath.Join(stage, "identity-change"), []byte(old.IdentityDigest), 0600); e != nil {
+				return e
+			}
+			names = append(names, "identity-change")
+		}
 		var b strings.Builder
 		for n, d := range map[string]string{"worker": old.WorkerSHA256, "msroute": old.RouteSHA256, "agent-v2": old.AgentSHA256, "worker.plist": old.PlistSHA256} {
 			if !digestPattern.MatchString(d) {

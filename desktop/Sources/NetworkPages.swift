@@ -1,6 +1,129 @@
 import SwiftUI
 
+// Keep the centre of each small coastal scene clear for the native symbol
+// and both labels. The illustration has no hover or network state of its own.
+private struct ModeArtwork:View {
+    @Environment(\.colorScheme) private var scheme
+    let mode:NetMode
+    let selected:Bool
+
+    var body:some View {
+        let dark=scheme == .dark
+        let sky=dark ? Color(red:0.23,green:0.19,blue:0.16):Color(red:1,green:0.988,blue:0.95)
+        let horizon=dark ? Color(red:0.39,green:0.22,blue:0.12):Color(red:1,green:0.864,blue:0.70)
+        let orange=dark ? Color(red:1,green:0.61,blue:0.24):Color(red:0.96,green:0.41,blue:0.06)
+        let teal=dark ? Color(red:0.34,green:0.84,blue:0.79):Color(red:0.08,green:0.62,blue:0.61)
+        Canvas { context,size in
+            context.scaleBy(x:size.width/204,y:size.height/132)
+            let frame=Path(CGRect(x:0,y:0,width:204,height:132))
+            let base=selected ? sky:Color(white:dark ? 0.135:0.925)
+            context.fill(frame,with:.linearGradient(Gradient(colors:[base,base,selected ? horizon:base]),
+                startPoint:.zero,endPoint:CGPoint(x:60,y:142)))
+            context.opacity=selected ? 1:0.54
+            let rim=Color.white.opacity(dark ? 0.46:0.8)
+            func line(_ path:Path,_ color:Color,_ width:CGFloat=1) {
+                context.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:width,lineCap:.round,lineJoin:.round))
+            }
+            func dot(_ x:CGFloat,_ y:CGFloat,_ radius:CGFloat,_ color:Color) {
+                context.fill(Path(ellipseIn:CGRect(x:x-radius,y:y-radius,width:radius*2,height:radius*2)),with:.color(color))
+            }
+            func coast(_ h:CGFloat,_ rise:CGFloat,_ color:Color) {
+                var p=Path()
+                p.move(to:CGPoint(x:-2,y:h))
+                p.addCurve(to:CGPoint(x:206,y:h-rise),control1:CGPoint(x:69,y:h-19),control2:CGPoint(x:118,y:h+72))
+                p.addLine(to:CGPoint(x:206,y:142))
+                p.addLine(to:CGPoint(x:-2,y:142))
+                p.closeSubpath()
+                context.fill(p,with:.color(color))
+                line(p,rim,0.8)
+            }
+            func city(_ x:CGFloat,_ y:CGFloat) {
+                if mode != .full {
+                    var bluff=Path()
+                    bluff.move(to:CGPoint(x:131,y:128))
+                    bluff.addCurve(to:CGPoint(x:205,y:y-5),control1:CGPoint(x:156,y:y-17),control2:CGPoint(x:165,y:y+5))
+                    bluff.addLine(to:CGPoint(x:205,y:132))
+                    bluff.closeSubpath()
+                    context.fill(bluff,with:.color(orange.opacity(0.15)))
+                }
+                for (index,height) in [CGFloat(10),21,15,27,12].enumerated() {
+                    let left=x+CGFloat(index)*8
+                    let block=CGRect(x:left,y:y-height,width:7,height:height)
+                    context.fill(Path(roundedRect:block,cornerRadius:1.3),with:.color(orange.opacity(index%2==0 ? 0.43:0.7)))
+                    for row in stride(from:4,to:Int(height)-1,by:4) {
+                        let window=CGRect(x:left+2,y:y-height+CGFloat(row),width:3,height:1.3)
+                        context.fill(Path(window),with:.color(rim))
+                    }
+                }
+            }
+            func cottage(_ y:CGFloat,_ color:Color) {
+                var house=Path()
+                house.addLines([CGPoint(x:13,y:y),CGPoint(x:13,y:y-15),CGPoint(x:26,y:y-26),
+                                CGPoint(x:39,y:y-15),CGPoint(x:39,y:y)])
+                house.closeSubpath()
+                context.fill(house,with:.color(color.opacity(0.55)))
+                var roof=Path()
+                roof.addLines([CGPoint(x:10,y:y-14),CGPoint(x:26,y:y-28),CGPoint(x:42,y:y-14)])
+                line(roof,color,2.8)
+                context.fill(Path(CGRect(x:23,y:y-11,width:6,height:11)),with:.color(rim))
+            }
+
+            switch mode {
+            case .direct:
+                dot(183,74,16,orange.opacity(0.28))
+                city(158,104)
+                cottage(103,orange)
+                for radius in [CGFloat(11),18,25] {
+                    var wave=Path()
+                    wave.addArc(center:CGPoint(x:26,y:73),radius:radius,startAngle:.degrees(221),endAngle:.degrees(319),clockwise:false)
+                    line(wave,orange.opacity(1-radius/33),1.8)
+                }
+                coast(104,10,orange.opacity(0.25))
+                coast(114,10,orange.opacity(0.40))
+                coast(124,7,orange.opacity(0.55))
+            case .split,.auto:
+                cottage(75,teal)
+                city(157,80)
+                // Two currents start together, then peel away to either shore.
+                for i in 0...5 {
+                    let d=CGFloat(i)*3
+                    var near=Path(),far=Path()
+                    let fork=CGPoint(x:47+d*0.6,y:115+d*0.32)
+                    near.move(to:CGPoint(x:8+d,y:139))
+                    near.addQuadCurve(to:fork,control:CGPoint(x:47+d*0.6,y:134))
+                    near.addCurve(to:CGPoint(x:-8,y:79-d),control1:CGPoint(x:54+d,y:99-d),control2:CGPoint(x:44+d,y:78-d))
+                    far.move(to:fork)
+                    far.addCurve(to:CGPoint(x:210,y:70+d),control1:CGPoint(x:68+d,y:108+d),control2:CGPoint(x:155,y:145+d))
+
+                    let opacity=i==2 ? 0.88:0.22
+                    line(near,teal.opacity(opacity),i==2 ? 2.8:1.5)
+                    line(far,orange.opacity(opacity),i==2 ? 2.8:1.5)
+                }
+            case .full:
+                // Concentric tunnel arches recede towards a distant skyline.
+                for i in 1...5 {
+                    let r=CGFloat(i)*8
+                    var arch=Path()
+                    arch.addArc(center:CGPoint(x:177,y:85),radius:r,startAngle:.degrees(180),endAngle:.degrees(360),clockwise:false)
+                    line(arch,orange.opacity(0.52-Double(i)*0.075),2.2)
+                }
+                city(158,85)
+                for i in 0...9 {
+                    let d=CGFloat(i)
+                    var ray=Path()
+                    ray.move(to:CGPoint(x:28*d-42,y:141))
+                    ray.addQuadCurve(to:CGPoint(x:169+d*2,y:86),control:CGPoint(x:169+d*2,y:119))
+                    line(ray,orange.opacity(i%3==0 ? 0.72:0.32),i%3==0 ? 2.2:1.2)
+                }
+            }
+        }
+        .saturation(selected ? 1:0.24)
+        .accessibilityHidden(true)
+    }
+}
+
 struct ModePage:View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var s:Store
     @State private var hover:NetMode?
     @FocusState private var focus:NetMode?
@@ -11,18 +134,21 @@ struct ModePage:View {
     }
     private func card(_ mode:NetMode)->some View {
         let selected=model.actual==mode
+        let shape=RoundedRectangle(cornerRadius:16,style:.continuous)
+        let accent=scheme == .dark ? Color(red:1,green:0.68,blue:0.34):Color(red:0.64,green:0.255,blue:0.025)
         return Button {choose(mode)} label:{
             VStack(spacing:9){
                 Image(systemName:mode.symbol).font(.system(size:25,weight:.medium)).frame(height:30)
                 Text(mode.title).font(.system(size:15,weight:.semibold))
-                Text(selected ? "已生效":mode == .split ? "恢复自动":mode == .full ? "持续使用":s.last.isOffice ? "恢复自动":"仅此网络")
-                    .font(.callout).foregroundStyle(selected ? Color.accentColor:.secondary)
+                Text(selected ? "已生效":mode == .split ? model.splitCaption:mode == .full ? "持续使用":s.last.isOffice ? "恢复自动":"仅此网络")
+                    .font(.callout).foregroundStyle(selected ? accent:Color.primary.opacity(0.68))
             }.frame(maxWidth:.infinity,minHeight:123)
-             .background(selected ? Color.accentColor.opacity(0.10):Color.clear,in:RoundedRectangle(cornerRadius:16))
-             .background(Color.pane,in:RoundedRectangle(cornerRadius:16))
-             .overlay(RoundedRectangle(cornerRadius:16).stroke(selected || focus==mode ? Color.accentColor:hover==mode ? .secondary:.hair,lineWidth:selected || focus==mode ? 1.6:0.8))
+             .background{ModeArtwork(mode:mode,selected:selected).clipShape(shape)
+                 .shadow(color:.orange.opacity(selected ? 0.18:0),radius:6,y:2)}
+             .overlay(shape.strokeBorder(selected ? Color.orange:focus==mode ? .accentColor:hover==mode ? .secondary:.hair,
+                                         lineWidth:selected || focus==mode ? 1.6:0.8))
              .overlay(alignment:.topTrailing){
-                 if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor).padding(12)}
+                 if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(accent).padding(12)}
              }.contentShape(Rectangle())
         }.buttonStyle(.plain).focusable().focused($focus,equals:mode)
          .onKeyPress(keys:[.return,.space],phases:.down){_ in choose(mode);return .handled}
@@ -61,7 +187,7 @@ struct OfficePage:View {
         Detail{
             GenericTrustEntrance()
             BoxGroup("当前网络"){
-                Item("当前环境",s.last.isOffice ? "物理网关地址和 MAC 均匹配":"根据当前物理网关识别","location.fill",.blue){
+                Item("当前环境",s.genericProfile?.locationReason != nil ? (s.genericProfile?.locationDetail ?? "") : (s.last.isOffice ? "物理网关地址和 MAC 均匹配":"根据当前物理网关识别"),"location.fill",.blue){
                     StatusText(s.last.link,s.last.isOffice ? .green:.blue)
                 }
                 Line()

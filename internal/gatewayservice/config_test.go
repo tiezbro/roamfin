@@ -80,6 +80,11 @@ func TestAdminTeamScope(t *testing.T) {
 	if _, e := DecodeAdmin(raw, c, now); e == nil {
 		t.Fatal("shared exit granted LAN")
 	}
+	team.Role = contract.TeamMember
+	raw, _ = json.Marshal(req)
+	if _, e := DecodeAdmin(raw, c, now); e == nil {
+		t.Fatal("accepted team without an entrance")
+	}
 	team.LAN = []string{}
 	team.Role = contract.Administrator
 	raw, _ = json.Marshal(req)
@@ -95,5 +100,30 @@ func TestAdminTeamScope(t *testing.T) {
 	raw, _ = json.Marshal(req)
 	if _, e := DecodeAdmin(raw, c, now); e == nil {
 		t.Fatal("invalid device")
+	}
+}
+
+func TestAdminIdentityTemplate(t *testing.T) {
+	c, now := fixture(), time.Unix(1000000, 0)
+	b := contract.BaseNetwork{
+		Schema: 1, ID: c.Base, Name: "Example", Engine: "openclash", RuleEndpoint: c.Endpoint,
+		ExitID: "nExample", ExitIPv4: "100.101.102.1", LAN: []string{"192.168.50.0/24"},
+		Samples:  []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:01:01", Source: "dhcp", Role: "lan", CIDR: "192.168.50.0/24"}},
+		Identity: &contract.NetworkIdentity{Version: 1, Revision: 2, ObservedAt: now.Unix() - 60, Complete: true, RouterPin: strings.Repeat("a", 64)},
+	}
+	template, err := b.TeamTemplate(contract.TeamMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := AdminRequest{Action: "team", Base: c.Base, TTLSeconds: 3600, Team: &template}
+	raw, _ := json.Marshal(req)
+	got, err := DecodeAdmin(raw, c, now)
+	if err != nil || got.Team.Identity == nil || *got.Team.Identity != *b.Identity || len(got.Team.Samples) != 1 || got.Team.Samples[0] != b.Samples[0] || got.Team.Revision != 0 {
+		t.Fatal("identity lost or grant revision assigned before publisher", err)
+	}
+	template.Role, template.LAN, template.Samples = contract.SharedExit, []string{}, nil
+	raw, _ = json.Marshal(req)
+	if _, err := DecodeAdmin(raw, c, now); err == nil {
+		t.Fatal("accepted a shared-exit template exposing host pins")
 	}
 }

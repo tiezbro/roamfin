@@ -20,6 +20,14 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.3 preview for controlled testing
+
+An administrator can collect network identity evidence over trusted SSH during setup or explicit refresh. Review the complete LAN scope and actual client gateways. Team members import a signed file. Shared exits receive no LAN identity. Roaming needs no SSH connection. The verified gateway MAC and exact authorized LAN prefix identify Base after two stable observations. A client or gateway IP change on that same network preserves a temporary direct choice. New non-shared profiles require at least one confirmed entrance.
+
+The overview and three mode cards distinguish network location from verified routing. If you already selected the approved Base exit, choose **Smart split** and confirm takeover. You can withdraw consent during verification. Other exits stay untouched.
+
+Installed profiles require a staged, separately authorized update. See the [release page](https://github.com/tiezbro/roamfin/releases/tag/v0.2.3), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.3-acceptance.md). This controlled preview does not establish production acceptance.
+
 ## v0.2.2 preview for controlled testing
 
 The [v0.2.2 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.2) retains eleven native pages. v0.1.1 remains the stable download and the screenshots below show that older site build. The [previous preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.1) remains separate.
@@ -32,7 +40,7 @@ The [v0.2.2 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.2) ret
 - Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
 - The public DMG and PKG install only the application. Explicit local installation, legacy migration, deactivation, archive and rollback use separately verified candidates; no service starts by installing or opening the public app.
 
-This update is a controlled preview, not complete real-device acceptance. The original v0.2.0 field report completed three of 18 formal scenarios; subsequent candidates add real evidence for recovery and native interaction but do not establish full acceptance of this release. Keep a verified rollback path and your authorized gateway before migrating. See [v0.2.1 verification and remaining scenarios](docs/v0.2.1-acceptance-status.md), [release notes](docs/release.md), and [v0.2.0 development verification](docs/v0.2-development.md).
+This update is a controlled preview, not complete real-device acceptance. The original v0.2.0 field report completed three of 18 formal scenarios; subsequent candidates add real evidence for recovery and native interaction but do not establish full acceptance of this release. Keep a verified rollback path and your authorized gateway before migrating. See [v0.2.1 verification and remaining scenarios](docs/v0.2.1-acceptance-status.md), [release notes](docs/release-v0.2.2.md), and [v0.2.0 development verification](docs/v0.2-development.md).
 
 ## Get started
 

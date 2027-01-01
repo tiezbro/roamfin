@@ -25,10 +25,10 @@ struct DiagnosticsPage:View {
                 }.padding(18)
                 if s.diagnosing{ProgressView(value:Double(s.results.count),total:Double(s.diagnosticKeys.count)).padding(.horizontal,18).padding(.bottom,14)}
             }
-            BoxGroup("检测项目",foot:(s.evidenceBound ? "使用当前已核对的 Tailscale 出口检查网关和 DNS。":"未绑定，仅检查 DNS 和网站。")+"网站检测通过 IPv4 发出无登录凭据的 HTTPS 请求，并显示系统选用的网卡。"){
+            BoxGroup("检测项目",foot:(s.evidenceBound ? "出口节点连接只检查获批的 Tailscale 节点，不证明内网网关可达。":"未绑定，仅检查 DNS 和网站。")+"网站检测通过 IPv4 发出无登录凭据的 HTTPS 请求，并显示系统选用的网卡。"){
                 ForEach(s.diagnosticKeys,id:\.self){key in
                     if key != s.diagnosticKeys.first{Line()}
-                    Item(key,"",icons[key] ?? "network",key=="网关连接" ? .teal:.blue) {
+                    Item(key=="网关连接" && s.hasGeneric ? "出口节点连接" : key,"",icons[key] ?? "network",key=="网关连接" ? .teal:.blue) {
                         if let result=s.results[key]{StatusText(result.value,result.good ? .green:.orange)}
                         else if s.diagnosing{ProgressView().controlSize(.small)}else{Tail("未检测")}
                     }
@@ -51,6 +51,8 @@ struct DiagnosticsPage:View {
             Integration()
             if s.hasGeneric{
             BoxGroup("通用后台实际状态",foot:"只展示新后台独立的身份和时效核验。旧版管理控件不参与通用配置。"){
+                Item("网络位置",s.genericProfile?.locationDetail ?? "等待网络证据"){Tail(s.last.link)}
+                Line()
                 Item("实际网络模式",s.last.locationSummary){Tail(s.last.headline)}
                 Line()
                 Item("分流服务",s.genericProfile?.coverageDetail ?? "尚未激活"){Tail(s.last.workerHealth.rawValue)}

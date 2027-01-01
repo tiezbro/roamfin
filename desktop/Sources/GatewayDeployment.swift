@@ -9,7 +9,7 @@ struct GatewayDeployment: View {
     @Binding var deployment: GatewayDeploymentState
     private var inputs: GatewayDeploymentState.Inputs { deployment.inputs }
     @Binding var alias: String
-    @State private var identity = ""
+    @Binding var identity:String
     @State private var busy = false
     struct Manifest: Decodable {
         struct Entry: Decodable { let architecture: String; let file: String; let sha256: String }
@@ -37,6 +37,10 @@ struct GatewayDeployment: View {
             busy=false
             guard generation==deployment.generation,requestedAlias==alias else{return}
             if let result {
+                guard inputs.pin.isEmpty || inputs.pin == result.fingerprint else {
+                    deployment.message="SSH 主机指纹与已核对的部署目标不符。已保留原指纹，请核对别名和主机。"
+                    return
+                }
                 deployment.inputs.pin=result.fingerprint
                 if ["amd64","arm64"].contains(result.architecture){deployment.inputs.architecture=result.architecture}
                 deployment.message="已从严格核对的 SSH 连接得到主机指纹 · "+result.platform+"。请确认下方直连地址属于同一主机。"
@@ -306,6 +310,14 @@ struct GatewayAdminControls: View {
                 if !identity.isEmpty {Button("清除"){identity=""}.disabled(busy)}
             }
             Line()
+            if let file=proposalURL,s.genericProfile?.routerAlias == nil {
+                DisclosureGroup("通过已绑定的部署计划更新网络身份") {
+                    let args=["refresh-identity","--proposal",file.path,"--digest",digest]
+                        + (identity.isEmpty ? [] : ["--identity",identity])
+                    BaseIdentityReview(arguments:args,busy:$busy)
+                }.padding(15)
+                Line()
+            }
             Item("共享配置","七天有效；不授予 Tailnet 权限"){
                 Picker("角色",selection:$shareRole){
                     Text("团队成员").tag("team-member");Text("仅共享出口").tag("shared-exit")
@@ -353,19 +365,7 @@ struct GenericManagementAliases: View {
             }.value
             busy=false
             if let result{message="已核对受信 SSH 连接："+result.platform+" / "+result.architecture+" / "+(result.root ? "root":"普通用户")+"；主机指纹："+result.fingerprint}
-            else{message="SSH 只读探测失败：请核对别名、端口、密钥或登录权限。"}
-        }
-    }
-    private func save(){
-        guard s.genericProfile?.administrator == true,!busy,!s.preview else{return}
-        let request=["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit]
-        busy=true
-        Task{
-            let ok=await Task.detached(priority:.utility){
-                guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:15) else{return false};return rc==0
-            }.value
-            busy=false
-            if ok{oldRouter=router;oldExit=exit;s.refresh();message="本机管理引用已保存，不改变网络模式。"}else{message="未保存；请检查本机管理员身份或旧配置变化。"}
+            else{message="SSH 只读探测失败，请核对主机指纹、别名及登录权限。"}
         }
     }
     private func path(){
@@ -386,7 +386,7 @@ struct GenericManagementAliases: View {
         }
     }
     var body:some View{
-        BoxGroup("管理员管理连接",foot:"仅保留本机 SSH 别名；别名中的端口、身份路径和主机密钥仍由本机 SSH 管理。成员看不到管理引用。"){
+        BoxGroup("管理员管理连接",foot:"保存别名前会通过 SSH 重新核对主机指纹与入口证据。别名和认证信息只在本机使用。"){
             Item("OpenClash 管理设备"){
                 TextField("SSH 别名",text:$router).textFieldStyle(.roundedBorder).frame(width:185)
                 Button("只读探测"){verify(router)}.disabled(router.isEmpty || busy || s.preview)
@@ -398,11 +398,18 @@ struct GenericManagementAliases: View {
             }
             Line()
             Item("核对设备布局","仅观察默认网关和组件，不改变远端网络"){
-                Button("保存别名…"){s.confirm("保存管理员 SSH 引用？","仅更新本机管理别名，不改后台或网络模式。",action:"保存"){save()}}.disabled(busy || s.preview || (router==oldRouter && exit==oldExit))
                 Button("核对布局"){path()}.disabled(oldRouter.isEmpty || router != oldRouter || exit != oldExit || busy || s.preview)
             }
+            if router != oldRouter || exit != oldExit {
+                Line()
+                BaseIdentityReview(arguments:["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit], issue:GatewayDeploymentState.aliasIssue(router,exit), busy:$busy){
+                    oldRouter=router
+                    oldExit=exit
+                    message="管理别名已核对并保存。"
+                }
+            }
             if !message.isEmpty{Hint(message).padding(12)}
-        }.onAppear{
+        }.disabled(busy || s.preview).onAppear{
             if !loaded{oldRouter=s.genericProfile?.routerAlias ?? "";oldExit=s.genericProfile?.exitAlias ?? "";router=oldRouter;exit=oldExit;loaded=true}
         }
     }

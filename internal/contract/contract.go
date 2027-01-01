@@ -38,18 +38,22 @@ const (
 type NetworkSample struct {
 	Gateway string `json:"gateway"`
 	MAC     string `json:"mac"`
+	CIDR    string `json:"cidr,omitempty"`
+	Role    string `json:"role,omitempty"`
+	Source  string `json:"source,omitempty"`
 }
 
 type BaseNetwork struct {
-	Schema       int             `json:"schema"`
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Samples      []NetworkSample `json:"samples"`
-	ExitID       string          `json:"exitId"`
-	ExitIPv4     string          `json:"exitIPv4"`
-	Engine       string          `json:"engine"`
-	RuleEndpoint string          `json:"ruleEndpoint"`
-	LAN          []string        `json:"lan"`
+	Schema       int              `json:"schema"`
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Samples      []NetworkSample  `json:"samples"`
+	ExitID       string           `json:"exitId"`
+	ExitIPv4     string           `json:"exitIPv4"`
+	Engine       string           `json:"engine"`
+	RuleEndpoint string           `json:"ruleEndpoint"`
+	LAN          []string         `json:"lan"`
+	Identity     *NetworkIdentity `json:"identity,omitempty"`
 }
 
 type LocalBinding struct {
@@ -65,18 +69,19 @@ type LocalBinding struct {
 }
 
 type TeamProfile struct {
-	Schema       int             `json:"schema"`
-	BaseID       string          `json:"baseId"`
-	Name         string          `json:"name"`
-	Role         Role            `json:"role"`
-	Revision     uint64          `json:"revision"`
-	Issued       int64           `json:"issued"`
-	Expires      int64           `json:"expires"`
-	ExitID       string          `json:"exitId"`
-	ExitIPv4     string          `json:"exitIPv4"`
-	RuleEndpoint string          `json:"ruleEndpoint"`
-	LAN          []string        `json:"lan"`
-	Samples      []NetworkSample `json:"samples,omitempty"`
+	Schema       int              `json:"schema"`
+	BaseID       string           `json:"baseId"`
+	Name         string           `json:"name"`
+	Role         Role             `json:"role"`
+	Revision     uint64           `json:"revision"`
+	Issued       int64            `json:"issued"`
+	Expires      int64            `json:"expires"`
+	ExitID       string           `json:"exitId"`
+	ExitIPv4     string           `json:"exitIPv4"`
+	RuleEndpoint string           `json:"ruleEndpoint"`
+	LAN          []string         `json:"lan"`
+	Samples      []NetworkSample  `json:"samples,omitempty"`
+	Identity     *NetworkIdentity `json:"identity,omitempty"`
 }
 
 type RuleSnapshot struct {
@@ -128,7 +133,9 @@ func validExit(id, ip string) bool {
 	addr, e := netip.ParseAddr(ip)
 	return nodePattern.MatchString(id) && e == nil && tailPrefix.Contains(addr) && ip != "100.100.100.100"
 }
-func privatePrefix(p netip.Prefix) bool {
+
+// PrivatePrefix accepts canonical IPv4 networks entirely within RFC 1918.
+func PrivatePrefix(p netip.Prefix) bool {
 	if !p.IsValid() || !p.Addr().Is4() || p != p.Masked() {
 		return false
 	}
@@ -146,7 +153,7 @@ func validLAN(list []string) bool {
 	seen := map[string]bool{}
 	for _, s := range list {
 		p, e := netip.ParsePrefix(s)
-		if e != nil || !privatePrefix(p) || p.String() != s || seen[s] {
+		if e != nil || !PrivatePrefix(p) || p.String() != s || seen[s] {
 			return false
 		}
 		seen[s] = true
@@ -190,6 +197,9 @@ func (b BaseNetwork) Validate() error {
 		}
 		seen[s] = true
 	}
+	if e := b.validateIdentity(); e != nil {
+		return e
+	}
 	if b.RuleEndpoint != "" {
 		return ValidateRuleEndpoint(b.RuleEndpoint)
 	}
@@ -209,15 +219,23 @@ func (b LocalBinding) Validate(uid uint32, device, tailnet string) error {
 func validTimes(issued, expires int64, now time.Time, limit time.Duration) bool {
 	return issued > 0 && expires > issued && expires-issued <= int64(limit/time.Second) && issued <= now.Unix() && expires > now.Unix()
 }
+
+// MemberBase maps the signed scope to the local representation. Callers
+// accepting a document must authenticate it with VerifyTeam first.
+func (p TeamProfile) MemberBase() BaseNetwork {
+	return BaseNetwork{Schema: p.Schema, ID: p.BaseID, Name: p.Name, Samples: p.Samples, ExitID: p.ExitID, ExitIPv4: p.ExitIPv4,
+		Engine: "cidr-https", RuleEndpoint: p.RuleEndpoint, LAN: p.LAN, Identity: p.Identity}
+}
+
 func (p TeamProfile) Validate(now time.Time) error {
-	if p.Schema != Schema || !idPattern.MatchString(p.BaseID) || !validName(p.Name) || (p.Role != TeamMember && p.Role != SharedExit) || p.Revision == 0 || !validTimes(p.Issued, p.Expires, now, MaxProfileAge) || !validExit(p.ExitID, p.ExitIPv4) || !validLAN(p.LAN) || (p.Role == SharedExit && (len(p.LAN) != 0 || len(p.Samples) != 0)) {
+	if (p.Role != TeamMember && p.Role != SharedExit) || p.Revision == 0 || !validTimes(p.Issued, p.Expires, now, MaxProfileAge) ||
+		p.RuleEndpoint == "" || (p.Role == SharedExit && (len(p.LAN) != 0 || len(p.Samples) != 0)) {
 		return errors.New("invalid team profile")
 	}
-	base := BaseNetwork{Schema: Schema, ID: p.BaseID, Name: p.Name, Samples: p.Samples, ExitID: p.ExitID, ExitIPv4: p.ExitIPv4, Engine: "cidr-https", RuleEndpoint: p.RuleEndpoint, LAN: p.LAN}
-	if e := base.Validate(); e != nil {
-		return e
+	if p.Identity != nil && (p.Role != TeamMember || p.Identity.ObservedAt > p.Issued) {
+		return errors.New("invalid signed network identity")
 	}
-	return ValidateRuleEndpoint(p.RuleEndpoint)
+	return p.MemberBase().Validate()
 }
 func prefixList(list []string, emptyOK bool) error {
 	if list == nil || len(list) > 14000 || (!emptyOK && len(list) == 0) {

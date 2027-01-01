@@ -76,44 +76,152 @@ struct GenericRulesSync: View {
     }
 }
 
+struct BaseIdentityReview: View {
+    @EnvironmentObject private var s: Store
+    let arguments: [String]
+    var issue: String?
+    @Binding var busy: Bool
+    var saved: () -> Void = {}
+    @State private var evidence: BaseIdentityPreview?
+    @State private var acceptInterface = false
+    @State private var message = ""
+    @State private var generation = UUID()
+
+    private func reset() {
+        generation = UUID()
+        evidence = nil
+        acceptInterface = false
+        message = ""
+    }
+    private func request(_ args: [String], saving: Bool) {
+        guard !busy, !s.preview, issue == nil, s.canConfigureGateway else { return }
+        reset()
+        let token = generation
+        busy = true
+        Task {
+            let response = await Task.detached(priority: .utility) {
+                try? Local.call(Local.resource("roamfinctl").path, args, timeout: 45)
+            }.value
+            busy = false
+            // A field change, new observed link, or a changed deployment pin
+            // invalidates a preview even if the user later restores that field.
+            guard generation == token else { if saving { s.refresh() }; return }
+            guard let (code, text) = response, code == 0 else {
+                message = BaseIdentityPreview.failure(response?.1 ?? "")
+                return
+            }
+            let data = Data(text.utf8)
+            if saving {
+                guard let result = try? JSONDecoder().decode(BaseIdentityChange.self, from: data),
+                      let detail = result.message else {
+                    message = "未能核实保存结果，请先刷新本机状态。"
+                    s.refresh()
+                    return
+                }
+                message = detail
+                if result.status == "profile-saved" { saved() }
+                s.refresh()
+            } else if let value = try? JSONDecoder().decode(BaseIdentityPreview.self, from: data),
+                      value.status == "identity-preview", !value.confirmation.isEmpty {
+                evidence = value
+            } else { message = "未取得可核对的身份档案，请检查应用与命令行工具版本。" }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Text(issue ?? (message.isEmpty && evidence == nil ? "只读采集，核对后再保存。" : message)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Spacer()
+                Button(evidence == nil ? "采集并核对身份" : "重新采集") {
+                    request(arguments + ["--preview"], saving:false)
+                }.disabled(issue != nil)
+            }
+            if let value = evidence {
+                if arguments.contains("--replace-entrances") {
+                    Hint("确认后，所有旧入口将由下列入口替换。请核实没有遗漏其他内网。")
+                }
+                Text("拟确认的全部内网范围 · " + (value.lan.isEmpty ? "无" : value.lan.joined(separator:"、")))
+                    .font(.callout.weight(.medium)).textSelection(.enabled)
+                if let pin = value.routerPin { Text("管理主机 SHA-256 · " + pin).font(.caption.monospaced()).textSelection(.enabled) }
+                if let pin = value.exitPin { Text("出口主机 SHA-256 · " + pin).font(.caption.monospaced()).textSelection(.enabled) }
+                ForEach(Array((value.history ?? []).enumerated()), id: \.offset) { _, item in
+                    Text("历史入口 · \(item.cidr ?? "旧版未标网段") · \(item.gateway) · \(item.mac)").font(.caption).textSelection(.enabled)
+                }
+                ForEach(value.observations, id: \.self) { text in Hint(text) }
+                if let reason = value.blockingReason { Hint(reason) }
+                ForEach(Array((value.observed ?? []).enumerated()), id: \.offset) { _, item in
+                    Text("\(item.label) · \(item.cidr) · \(item.gateway) · \(item.mac)").font(.callout).textSelection(.enabled)
+                }
+                if value.lan.isEmpty {
+                    Hint("尚无可确认的 LAN 范围，无法保存。")
+                } else if !value.missing.isEmpty {
+                    Hint("本轮尚未证实的客户端网关：" + value.missing.joined(separator:"、") + "。可在这些内网中核对本机物理入口。")
+                }
+                if value.hasCandidates {
+                    ForEach(value.candidates.indices, id:\.self) { index in
+                        let item = value.candidates[index]
+                        Text("待确认接口 · \(item.cidr) · \(item.gateway) · \(item.mac)").font(.callout).textSelection(.enabled)
+                    }
+                    Toggle("我确认上述待确认接口都是客户端实际网关", isOn:$acceptInterface).toggleStyle(.checkbox)
+                    Hint("直连接口缺少 DHCP 网关证据。旁路由或仅提供出口的设备不能据此登记。缺少可信入口时，须确认真实网关或重新采集。")
+                }
+                if let target=value.probeRouter(acceptInterface:acceptInterface) {
+                    Hint("外部网络仅在授权子网路径核实后探测路由器 " + target + "。")
+                }
+                HStack {
+                    Text("请核对内网范围和入口。已安装的后台须重新授权后才能切换档案。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Spacer()
+                    Button("取消"){reset()}
+                    Button("确认范围并保存") {
+                        if let args = value.confirmed(arguments, acceptInterface:acceptInterface) {
+                            request(args, saving:true)
+                        }
+                    }.buttonStyle(.borderedProminent)
+                    .disabled(value.confirmed(arguments, acceptInterface:acceptInterface) == nil)
+                }
+            }
+        }.padding(15).disabled(busy || s.preview || !s.canConfigureGateway)
+         .onChange(of:arguments) { reset() }
+         .onChange(of:issue) { reset() }
+    }
+}
+
 struct AdminProfileSetup: View {
     @EnvironmentObject private var s: Store
     @State private var name=""
     @State private var deployment = GatewayDeploymentState()
+    @State private var keyPath=""
     @State private var target=""
     @State private var lan=""
     @State private var routerAlias=""
     @State private var exitAlias=""
     @State private var here=false
     @State private var busy=false
-    @State private var message=""
     private var candidates:[TailDevice] {s.last.tailnet.devices.filter{!$0.isLocal && $0.exitCapable && !$0.ipv4.isEmpty}}
     private var selected:TailDevice?{candidates.first{$0.id==target}}
     private var validationIssue:String?{
         if let issue=deployment.adminIssue(name:name,exit:selected.map{($0.id,$0.ipv4)},lan:lan,routerAlias:routerAlias,exitAlias:exitAlias){
             return issue
         }
+        if here && lan.isEmpty && routerAlias.isEmpty { return "登记本机入口时，请同时提供获批内网范围。" }
         return here && (s.last.mac.isEmpty || s.last.gateway == "—") ? "未取得可信入口，请刷新网关信息或取消登记。" : nil
     }
-    private func save(){
-        guard s.canConfigureGateway,let peer=selected,validationIssue == nil,!busy,!s.preview else{return}
+    private var arguments:[String] {
+        guard let peer=selected else{return []}
         var args=["init-admin","--base",deployment.inputs.baseID,"--name",name,"--publisher",deployment.publisher,"--exit-id",peer.id,
                   "--exit-ip",peer.ipv4,"--endpoint",deployment.inputs.endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
-        if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
-        let request=args
-        busy=true
-        Task{
-            let ok=await Task.detached(priority:.utility){
-                guard let (rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:15) else{return false}
-                return rc==0
-            }.value
-            busy=false
-            message=ok ? "管理员本机配置已保存 · 尚未部署或授权":"未保存，请检查字段和本机是否已有配置。"
-            if ok {s.refresh()}
+        if !deployment.inputs.pin.isEmpty {args += ["--router-pin",deployment.inputs.pin]}
+        if routerAlias.isEmpty,let plan=deployment.plan,plan.applied,plan.publisher != nil {
+            args += ["--proposal",plan.url.path,"--digest",plan.proposal.digest]
+            if !keyPath.isEmpty {args += ["--identity",keyPath]}
         }
+        if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
+        return args
     }
     var body:some View{
-        BoxGroup("初始化管理员配置",foot:"先在受信规则发布设备生成发布者公钥。本步骤只保存本机配置，不连接 SSH、安装服务或变更网络。若已有配置则拒绝覆盖。"){
+        BoxGroup("初始化管理员配置",foot:"保存前通过受信 SSH 只读采集网关证据。优先使用管理别名，未填写时可复用已核验的部署计划。已有配置不会被覆盖。"){
             Item("网络名称"){TextField("Base Network 名称",text:$name).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("网络 ID","32 位小写十六进制字符，用于发布和成员核对"){TextField("32 位 ID",text:$deployment.inputs.baseID).textFieldStyle(.roundedBorder).frame(width:230)}
@@ -129,7 +237,7 @@ struct AdminProfileSetup: View {
             Line()
             Item("规则服务 HTTPS 端点","使用 Tailscale IPv4 地址，路径为 /v1/rules"){TextField("https://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
-            Item("获批内网范围","可留空，多个 CIDR 用逗号分隔"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("获批内网范围","多个 CIDR 用英文逗号分隔。留空时可通过 SSH 尝试发现标准 LAN，需核对后批准。"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("本机 SSH 别名","选填；不含密码、私钥内容"){
                 VStack{TextField("管理设备别名",text:$routerAlias);TextField("独立出口别名",text:$exitAlias)}.textFieldStyle(.roundedBorder).frame(width:230)
@@ -139,17 +247,9 @@ struct AdminProfileSetup: View {
                 Toggle("我确认现在就在 Base Network",isOn:$here).toggleStyle(.checkbox)
             }
         }.disabled(busy || s.preview)
-        GatewayDeployment(deployment:$deployment,alias:$routerAlias)
-        BoxGroup("保存管理员配置",foot:"发布者可来自已有受信服务器，也可在新网关安装取得健康凭证后自动回填。本机保存不启用系统网络服务。"){
-            let issue=validationIssue
-            HStack{
-                if busy{ProgressView().controlSize(.small)}
-                Text(issue ?? (message.isEmpty ? "核对网络 ID、出口与发布者公钥":message)).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("保存管理员配置"){
-                    s.confirm("保存管理员本机配置？","请核对名称、公钥、出口及已批准的内网范围；不会启动网络服务。",action:"保存"){save()}
-                }.buttonStyle(.borderedProminent).disabled(issue != nil || busy || s.preview)
-            }.padding(15)
+        GatewayDeployment(deployment:$deployment,alias:$routerAlias,identity:$keyPath).disabled(busy)
+        BoxGroup("保存管理员配置",foot:"核对发布者公钥、出口和管理主机指纹。保存不会安装服务或改变网络。"){
+            BaseIdentityReview(arguments:arguments, issue:s.hasGeneric ? "已有配置，请在 Base Network 中更新身份。" : validationIssue, busy:$busy)
         }
     }
 }
@@ -157,27 +257,63 @@ struct AdminProfileSetup: View {
 struct GenericTrustEntrance: View {
     @EnvironmentObject private var s: Store
     @State private var busy=false
-    @State private var message=""
+    @State private var here=false
+    @State private var lan=""
+    @State private var replaceEntrances=false
+    private var needsLAN: Bool { s.genericProfile?.profileLan?.isEmpty ?? true }
+    private var arguments:[String] {
+        BaseIdentityPreview.refreshArguments(firstLAN:lan, physical:here ? (s.last.gateway,s.last.mac) : nil)
+            + (replaceEntrances ? ["--replace-entrances"] : [])
+    }
+    private var issue: String? {
+        if !here && !needsLAN && lan.isEmpty && s.genericProfile?.routerAlias == nil && s.genericProfile?.identityRevision != nil {
+            return "请填写下方管理别名，或到分流规则选择已绑定的部署计划。也可在 Base 内核对本机入口。"
+        }
+        if needsLAN || !lan.isEmpty {
+            if !GatewayDeploymentState.validLAN(lan) { return "请填写有效的私有 IPv4 网络 CIDR，多个范围用英文逗号分隔。" }
+            if lan.isEmpty && (here || s.genericProfile?.routerAlias?.isEmpty != false) { return "请先填写获批内网范围，或配置管理设备 SSH 以自动采集。" }
+        }
+        return here && (s.last.mac.isEmpty || s.last.gateway=="—") ? "请等待物理网关信息。" : nil
+    }
     var body:some View{
-        if s.genericProfile?.canTrustEntrance == true {
-            BoxGroup("通用配置可信入口",foot:"只在确定处于 Base Network 时登记 IP + MAC。已授权后台的策略变动需要重新核对，不会自动接管网络。"){
-                Item("当前物理网关",s.last.gateway+" · "+s.last.mac,"wifi.router"){
-                    Button("登记此入口"){
-                        let gateway=s.last.gateway, mac=s.last.mac
-                        s.confirm("登记当前物理网关？","请确认你确实处于需要作为 Base Network 的网络。变更将使旧特权授权失效；如已有通用后台，须在网络诊断重新授权。",action:"登记"){
-                            guard s.genericProfile?.canTrustEntrance == true else{return}
-                            busy=true
-                            Task{
-                                let ok=await Task.detached(priority:.utility){
-                                    guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["trust-sample","--gateway",gateway,"--mac",mac],timeout:15) else{return false}
-                                    return rc==0
-                                }.value
-                                busy=false;message=ok ? "已保存可信入口；已安装后台需生成通用重新授权候选。":"未保存，网络或身份可能变化。"
-                            }
-                        }
-                    }.disabled(busy || s.preview || s.last.mac.isEmpty || s.last.gateway=="—")
+        if let p=s.genericProfile, p.canTrustEntrance {
+            BoxGroup("Base Network 身份",foot:p.administrator ? "仅在设置或主动更新时读取管理设备。日常切网使用本机证据。" : "入口由管理员签名提供。如需更新，请在加入页面核验新文件。"){
+                Item("已确认入口",p.identityRevision.map{"身份版本 "+String($0)} ?? "旧版档案","wifi.router"){
+                    Tail(String(p.trustedSampleCount ?? 0)+" 个")
                 }
-                if !message.isEmpty{Hint(message).padding(12)}
+                if let missing=p.identityMissing,!missing.isEmpty{
+                    Hint("缺少客户端网关证据 · "+missing.joined(separator:"、")).padding(12)
+                }
+                if p.identityDigest != nil {
+                    Hint("有待切换的身份档案，请到网络诊断查看授权进度。").padding(12)
+                }
+                if p.administrator {
+                    if needsLAN {
+                        Line()
+                        Item("补充获批内网范围","多个 CIDR 用英文逗号分隔。留空时可从 SSH 发现标准 LAN，再核对范围。"){
+                            TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230).disabled(busy || s.preview)
+                        }
+                    }
+                    if !needsLAN {
+                        DisclosureGroup("新增获批内网") {
+                            Item("新增范围","仅填写新增 CIDR。每个新网段均需核对客户端网关。"){
+                                TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:210).disabled(busy || s.preview)
+                            }
+                        }.padding(.horizontal,15)
+                    }
+                    Line()
+                    Item("本机物理入口",s.last.gateway+" · "+s.last.mac){
+                        Toggle("我确认现在就在 Base Network",isOn:$here).toggleStyle(.checkbox)
+                            .disabled(busy || s.preview)
+                    }
+                    if (p.trustedSampleCount ?? 0)>0 {
+                        DisclosureGroup("更换网关或网卡") {
+                            Toggle("仅保留本次核对的入口，移除其余旧入口",isOn:$replaceEntrances)
+                                .toggleStyle(.checkbox).disabled(busy || s.preview)
+                        }.padding(.horizontal,15)
+                    }
+                    BaseIdentityReview(arguments:arguments, issue:issue, busy:$busy) {lan="";replaceEntrances=false;here=false}
+                }
             }
         }
     }
@@ -195,12 +331,14 @@ struct GenericInstallControls: View {
         let planDigest:String
         let helperBuild:String
     }
-    private func prepare(migration:Bool=false,upgrade:Bool=false,preserveExit:Bool=false){
+    private func prepare(migration:Bool=false,upgrade:Bool=false,preserveExit:Bool=false,identity:String?=nil){
+        guard !s.preview,!busy,identity == nil || (upgrade && s.genericProfile?.identityDigest == identity) else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue=upgrade ? "Roamfin-Generic-Upgrade.pkg" : migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;package=nil
-        let request=[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path]+(preserveExit ? ["--allow-preserved-exit"] : [])
+        let request=[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path]
+            + (preserveExit ? ["--allow-preserved-exit"] : []) + (identity.map{["--identity",$0]} ?? [])
         Task{
             let result=await Task.detached(priority:.utility){() -> Candidate? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:60),
@@ -210,7 +348,7 @@ struct GenericInstallControls: View {
             busy=false
             if let result,result.status=="package-prepared-not-installed"{
                 package=url;digest=result.packageSha256;message=migration ? "迁移候选已准备 · 尚未替换旧版":"候选安装包已准备 · 尚未安装"
-            }else{message="不能准备安装包。已有旧版本时须先走单独迁移流程。"}
+            }else{message=identity == nil ? "不能准备安装包。已有旧版本时须先走单独迁移流程。" : "未生成重新授权候选，请检查旧授权、待切换档案和组件版本。"}
         }
     }
     private func activate(){
@@ -220,13 +358,27 @@ struct GenericInstallControls: View {
                 guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["activate-agent"],timeout:60) else{return false}
                 return rc==0
             }.value
-            busy=false;message=ok ? "本机后台已响应":"后台未验证，未完成激活。请检查安装及迁移状态。"
+            busy=false;message=ok ? "本机后台已响应。如保留了手动出口，请在网络模式中确认接管。" : "后台未验证，未完成激活。请检查安装及迁移状态。"
             s.refresh()
         }
     }
     var body:some View{
-        if let status=s.genericProfile, status.saved {
+        if let status=s.genericProfile, status.saved || (status.profileStatus == "identity-renewal-pending" && status.identityDigest != nil) {
             BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
+                if let identity=status.identityDigest, let proposed=status.proposedBase {
+                    DisclosureGroup("核对待授权范围与入口") {
+                        Text(proposed.details).font(.callout).textSelection(.enabled)
+                            .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                    }.padding(15)
+                    Item(status.saved ? "待切换的身份档案" : "旧授权已过期，等待更新","在下方选择「仅停用，保留出口」。生成并安装已授权候选后，刷新后台并激活用户代理。","checkmark.shield"){
+                        Button("生成重新授权候选…"){
+                            s.confirm("为已核对的身份档案重新授权？","请核对待授权范围与入口。沿用已批准的出口权限，绑定下一个策略版本。档案摘要："+identity,action:"生成"){
+                                prepare(upgrade:true,identity:identity)
+                            }
+                        }.disabled(busy || s.preview)
+                    }
+                    Line()
+                }
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
                         Button("干净安装"){prepare()}
@@ -242,14 +394,14 @@ struct GenericInstallControls: View {
                         Button("迁移旧版站点安装"){
                             s.confirm("创建旧版迁移候选？","固定当前旧版组件摘要；必须先在原版中停用并移除旧用户代理，确认活动路由已恢复。生成包本身不改系统。",action:"生成"){prepare(migration:true)}
                         }
-                    }.disabled(busy || s.preview)
+                    }.disabled(busy || s.preview || status.identityDigest != nil)
                 }
                 Line()
                 Item("激活用户代理", status.agentState ?? status.runtimeState ?? "尚未验证","person.badge.shield.checkmark"){
                     Button("检查后台"){s.refresh()}.disabled(busy || s.loading || s.preview)
                     Button("激活…"){
                         s.confirm("激活通用用户代理？","将注册当前用户的后台服务；只使用已授权的通用配置，网络模式可能生效。",action:"激活"){activate()}
-                    }.disabled(busy || s.preview || !status.workerFresh() || status.runtimeState == "not-activated" || status.runtimeState == nil)
+                    }.disabled(busy || s.preview || !status.saved || !status.workerFresh() || status.runtimeState == "not-activated" || status.runtimeState == nil)
                 }
                 if let package{
                     Line()

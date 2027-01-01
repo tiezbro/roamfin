@@ -147,7 +147,9 @@ enum Sheet:Identifiable {
     private var refreshPending=false
     var preview=false
     var readOnly:Bool { !preview && !ServiceController.canManage }
-    var hasGeneric:Bool {genericProfile?.saved == true}
+    var hasGeneric:Bool {
+        genericProfile?.saved == true || genericProfile?.profileStatus == "location-only" || genericProfile?.profileStatus == "identity-renewal-pending"
+    }
     var canConfigureGateway:Bool {
         guard let profile=genericProfile, profile.protocolVersion == 1 else{return false}
         return (profile.profileStatus == "unbound" && profile.profileRole == nil) || profile.administrator
@@ -267,24 +269,49 @@ enum Sheet:Identifiable {
             }catch{fail(error.localizedDescription)}
         }
     }
+    #if RENDER
+    private(set) var submittedModes=[[String]]()
+    #endif
     func chooseMode(_ card:NetMode) {
         guard !busy,!preview else{return}
         let model=ModePresentation(reading:last)
         do {
             let args=try model.request(card)
-            let title=args.contains("--resume") ? "恢复 Roamfin 管理？":"选择「"+card.title+"」？"
-            let details=ModePresentation(reading:last,hover:card).rows
-            confirm(title,details[3].detail+" "+details[4].detail+" 切换可能短暂中断连接。",action:"确认选择"){
+            let title,message,action:String
+            if args.contains("--takeover") {
+                title="接管现有出口？"
+                let base=last.genericProfile?.profileName ?? "Base"
+                let ip=last.genericProfile?.profileExitIPv4 ?? ""
+                message="允许 Roamfin 管理「"+base+"」的出口（"+ip+"）？核验后，在外部使用智能分流，在 Base 内释放出口并直连。手动更改出口后停止管理。"
+                action="确认接管"
+            }else if args.contains("--cancel-takeover") {
+                title="撤销接管授权？"
+                message="保留当前手动出口，停止等待接管。"
+                action="撤销授权"
+            }else{
+                title=args.contains("--resume") ? "恢复 Roamfin 管理？":"选择「"+card.title+"」？"
+                let details=ModePresentation(reading:last,hover:card).rows
+                message=details[3].detail+" "+details[4].detail+" 切换可能短暂中断连接。"
+                action="确认选择"
+            }
+            confirm(title,message,action:action){
                 guard !self.busy, (try? ModePresentation(reading:self.last).request(card))==args else{return self.fail("网络或配置已变化，请重新选择。")}
+                #if RENDER
+                self.submittedModes.append(args)
+                #else
                 self.busy=true
                 Task {
                     let ok=await Task.detached(priority:.userInitiated){
                         (try? Local.call(Local.resource("roamfinctl").path,args,timeout:18).0)==0
                     }.value
                     self.busy=false
-                    if ok {self.invalidateNetwork()} else {self.fail("未保存。请核对身份、网络和后台版本。")}
+                    if ok {self.invalidateNetwork()}
+                    else if args.contains("--cancel-takeover") {self.fail("接管状态已变化，未撤销。请核对当前模式和出口归属。")}
+                    else if args.contains("--takeover") {self.fail("未授权接管。请等待出口、身份和后台状态更新后重新选择智能分流。")}
+                    else {self.fail("未保存。请核对身份、网络和后台版本。")}
                     self.refresh()
                 }
+                #endif
             }
         }catch{fail(error.localizedDescription)}
     }

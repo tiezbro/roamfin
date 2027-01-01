@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -35,59 +36,70 @@ type localUser = identity.User
 type identityProbe func() (localUser, identity.Observation, error)
 
 type inspector struct {
-	Protocol           int      `json:"protocol"`
-	UID                int      `json:"uid,omitempty"`
-	Identity           string   `json:"identity"`
-	DeviceID           string   `json:"deviceId,omitempty"`
-	TailnetBinding     string   `json:"tailnetBinding,omitempty"`
-	IPv4               string   `json:"ipv4,omitempty"`
-	LocalFingerprint   string   `json:"localFingerprint,omitempty"`
-	ProfileStatus      string   `json:"profileStatus,omitempty"`
-	ProfileName        string   `json:"profileName,omitempty"`
-	ProfileMode        string   `json:"profileMode,omitempty"`
-	ProfileRole        string   `json:"profileRole,omitempty"`
-	ProfileRevision    uint64   `json:"profileRevision,omitempty"`
-	ProfileFallback    bool     `json:"profileFallback"`
-	RuntimeState       string   `json:"runtimeState,omitempty"`
-	AgentState         string   `json:"agentState,omitempty"`
-	AgentBuild         string   `json:"agentBuild,omitempty"`
-	ExitID             string   `json:"profileExitId,omitempty"`
-	ExitIP             string   `json:"profileExitIPv4,omitempty"`
-	LAN                []string `json:"profileLan,omitempty"`
-	Location           string   `json:"profileLocation,omitempty"`
-	RuleRevision       uint64   `json:"ruleRevision,omitempty"`
-	RuleCount          int      `json:"ruleCount,omitempty"`
-	RuleExpires        int64    `json:"ruleExpires,omitempty"`
-	RuleSample         string   `json:"ruleSample,omitempty"`
-	Enrollment         string   `json:"enrollmentStatus,omitempty"`
-	AllowPreservedExit bool     `json:"allowPreservedExit,omitempty"`
-	EnrollmentExpires  int64    `json:"enrollmentExpires,omitempty"`
-	WorkerObserved     int64    `json:"workerObservedAt,omitempty"`
-	AgentObserved      int64    `json:"agentObservedAt,omitempty"`
-	ObservedGateway    string   `json:"profileObservedGateway,omitempty"`
-	ObservedMAC        string   `json:"profileObservedMac,omitempty"`
-	ObservedInterface  string   `json:"observedInterface,omitempty"`
-	ObservedSource     string   `json:"observedSource,omitempty"`
-	Generation         uint64   `json:"networkGeneration,omitempty"`
-	RoutesCleared      bool     `json:"routesCleared,omitempty"`
-	RulesApplied       bool     `json:"rulesApplied,omitempty"`
-	Owned              bool     `json:"ownedExit,omitempty"`
-	Scoped             bool     `json:"networkPolicy,omitempty"`
-	Router             string   `json:"trustedRouter,omitempty"`
-	RouterLAN          string   `json:"routerLan,omitempty"`
-	RouterAlias        string   `json:"routerAlias,omitempty"`
-	ExitAlias          string   `json:"exitAlias,omitempty"`
+	Protocol           int                   `json:"protocol"`
+	UID                int                   `json:"uid,omitempty"`
+	Identity           string                `json:"identity"`
+	DeviceID           string                `json:"deviceId,omitempty"`
+	TailnetBinding     string                `json:"tailnetBinding,omitempty"`
+	IPv4               string                `json:"ipv4,omitempty"`
+	LocalFingerprint   string                `json:"localFingerprint,omitempty"`
+	ProfileStatus      string                `json:"profileStatus,omitempty"`
+	ProfileName        string                `json:"profileName,omitempty"`
+	ProfileMode        string                `json:"profileMode,omitempty"`
+	ProfileRole        string                `json:"profileRole,omitempty"`
+	ProfileRevision    uint64                `json:"profileRevision,omitempty"`
+	ProfileFallback    bool                  `json:"profileFallback"`
+	RuntimeState       string                `json:"runtimeState,omitempty"`
+	AgentState         string                `json:"agentState,omitempty"`
+	AgentBuild         string                `json:"agentBuild,omitempty"`
+	ExitID             string                `json:"profileExitId,omitempty"`
+	ExitIP             string                `json:"profileExitIPv4,omitempty"`
+	LAN                []string              `json:"profileLan,omitempty"`
+	TrustedSampleCount *int                  `json:"trustedSampleCount,omitempty"`
+	Location           string                `json:"profileLocation,omitempty"`
+	LocationObserved   int64                 `json:"locationObservedAt,omitempty"`
+	LocationReason     string                `json:"locationReason,omitempty"`
+	ProposedBase       *contract.BaseNetwork `json:"proposedBase,omitempty"`
+	IdentityDigest     string                `json:"identityDigest,omitempty"`
+	IdentityRevision   uint64                `json:"identityRevision,omitempty"`
+	IdentityMissing    []string              `json:"identityMissing,omitempty"`
+	ObservedPrefix     string                `json:"observedPrefix,omitempty"`
+	RuleRevision       uint64                `json:"ruleRevision,omitempty"`
+	RuleCount          int                   `json:"ruleCount,omitempty"`
+	RuleExpires        int64                 `json:"ruleExpires,omitempty"`
+	RuleSample         string                `json:"ruleSample,omitempty"`
+	Enrollment         string                `json:"enrollmentStatus,omitempty"`
+	AllowPreservedExit bool                  `json:"allowPreservedExit,omitempty"`
+	EnrollmentExpires  int64                 `json:"enrollmentExpires,omitempty"`
+	WorkerObserved     int64                 `json:"workerObservedAt,omitempty"`
+	AgentObserved      int64                 `json:"agentObservedAt,omitempty"`
+	ObservedGateway    string                `json:"profileObservedGateway,omitempty"`
+	ObservedMAC        string                `json:"profileObservedMac,omitempty"`
+	ObservedInterface  string                `json:"observedInterface,omitempty"`
+	ObservedSource     string                `json:"observedSource,omitempty"`
+	Generation         uint64                `json:"networkGeneration,omitempty"`
+	RoutesCleared      bool                  `json:"routesCleared,omitempty"`
+	RulesApplied       bool                  `json:"rulesApplied,omitempty"`
+	TakeoverOffer      string                `json:"takeoverOffer,omitempty"`
+	PendingTakeover    string                `json:"pendingTakeover,omitempty"`
+	Owned              bool                  `json:"ownedExit,omitempty"`
+	Scoped             bool                  `json:"networkPolicy,omitempty"`
+	Router             string                `json:"trustedRouter,omitempty"`
+	RouterLAN          string                `json:"routerLan,omitempty"`
+	RouterAlias        string                `json:"routerAlias,omitempty"`
+	ExitAlias          string                `json:"exitAlias,omitempty"`
 
 	Coverage       *rt.RouteCoverage `json:"routeCoverage,omitempty"`
 	DirectPrefixes []string          `json:"directPrefixes,omitempty"`
 }
 
-func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string) {
+func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string, takeover bool) {
 	v.RuntimeState = worker.State
 	if worker.State != "route-active" && worker.State != "route-partial" {
 		return
 	}
-	if worker.RoutesCleared || digest == "" || worker.ActiveDigest != digest || worker.ActiveRevision != v.RuleRevision ||
+	stalePreference := (takeover || worker.ActivePreferenceRevision != 0) && worker.ActivePreferenceRevision != v.ProfileRevision
+	if stalePreference || worker.RoutesCleared || digest == "" || worker.ActiveDigest != digest || worker.ActiveRevision != v.RuleRevision ||
 		worker.Coverage == nil || !worker.Coverage.Valid(v.RuleCount) {
 		v.RuntimeState = "route-unconfirmed"
 		return
@@ -123,25 +135,34 @@ func safeRead(path string) ([]byte, error) {
 }
 
 type verification struct {
-	Protocol       int                      `json:"protocol"`
-	Kind           string                   `json:"kind"`
-	Status         string                   `json:"status"`
-	BaseID         string                   `json:"baseId"`
-	Revision       uint64                   `json:"revision"`
-	Expires        int64                    `json:"expires"`
-	Role           contract.Role            `json:"role,omitempty"`
-	Name           string                   `json:"name,omitempty"`
-	ExitID         string                   `json:"exitId,omitempty"`
-	ExitIPv4       string                   `json:"exitIPv4,omitempty"`
-	RuleEndpoint   string                   `json:"ruleEndpoint,omitempty"`
-	LAN            []string                 `json:"lan,omitempty"`
-	Samples        []contract.NetworkSample `json:"samples,omitempty"`
-	DocumentDigest string                   `json:"documentDigest"`
+	Protocol       int                       `json:"protocol"`
+	Kind           string                    `json:"kind"`
+	Status         string                    `json:"status"`
+	BaseID         string                    `json:"baseId"`
+	Revision       uint64                    `json:"revision"`
+	Expires        int64                     `json:"expires"`
+	Role           contract.Role             `json:"role,omitempty"`
+	Name           string                    `json:"name,omitempty"`
+	ExitID         string                    `json:"exitId,omitempty"`
+	ExitIPv4       string                    `json:"exitIPv4,omitempty"`
+	RuleEndpoint   string                    `json:"ruleEndpoint,omitempty"`
+	LAN            []string                  `json:"lan,omitempty"`
+	Samples        []contract.NetworkSample  `json:"samples,omitempty"`
+	IdentityDigest string                    `json:"identityDigest,omitempty"`
+	Identity       *contract.NetworkIdentity `json:"identity,omitempty"`
+	DocumentDigest string                    `json:"documentDigest"`
 }
 
 type modeObservations struct {
-	worker   func(time.Time) (rt.WorkerStatus, error)
-	physical func() (physicalObservation, error)
+	inventory pinnedProbe
+	transport func(context.Context, gateway.PinnedHost, string) (gateway.RemoteCommand, func(), error)
+	directLAN func(context.Context, gateway.PinnedHost, string, []string) (gateway.LANReport, error)
+	lan       func(context.Context, string, []string, string) (gateway.LANReport, error)
+	host      func(context.Context, string) (string, error)
+	installed func() bool
+	worker    func(time.Time) (rt.WorkerStatus, error)
+	physical  func() (physicalObservation, error)
+	session   func(localUser, string, string) (identity.Session, error)
 }
 
 func (observations modeObservations) run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
@@ -187,6 +208,14 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 						v.ExitID = p.Base.ExitID
 						v.ExitIP = p.Base.ExitIPv4
 						v.LAN = p.Base.LAN
+						if p.Binding.Role != contract.SharedExit {
+							v.IdentityMissing = missingLAN(p.Base)
+							if p.Base.Identity != nil {
+								v.IdentityRevision = p.Base.Identity.Revision
+							}
+							count := len(p.Base.Samples)
+							v.TrustedSampleCount = &count
+						}
 						v.Location = "waiting"
 						v.Enrollment, v.EnrollmentExpires = ruleservice.LocalEnrollmentStatus(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 						cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: ed25519.PublicKey(p.Binding.PublisherKey)}
@@ -207,7 +236,15 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 						v.RuntimeState = "not-activated"
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
 							if worker, e := observations.worker(now); e == nil && worker.BindingFingerprint == fp {
-								v.inspectCoverage(worker, digest)
+								v.inspectCoverage(worker, digest, p.Preferences.Takeover != "")
+								if b, d, e := store.IdentityProposal(uint32(u.UID), o, now, worker.Epoch); e == nil {
+									v.ProposedBase, v.IdentityDigest = &b, d
+								}
+								if token := p.Preferences.Takeover; token != "" {
+									if r, err := store.ReadOwnership(uint32(u.UID)); err == nil && r.BindingFingerprint == fp && r.TakeoverKey(p, worker.Epoch, v.ProfileRevision) == token {
+										v.PendingTakeover = token
+									}
+								}
 								v.RoutesCleared = worker.RoutesCleared
 								if worker.ModePolicy {
 									v.Generation = worker.Generation
@@ -216,6 +253,9 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 								v.WorkerObserved = worker.ObservedAt.Unix()
 								if agent, e := store.AgentStatus(uint32(u.UID), fp, now); e == nil && agent.Build == worker.Build {
 									v.AgentState = agent.State
+									if agent.TakeoverOffer != "" && takeoverReady(agent, worker, v.ProfileRevision, now) && v.PendingTakeover == "" {
+										v.TakeoverOffer = agent.TakeoverOffer
+									}
 									v.ObservedInterface = agent.PhysicalInterface
 									v.ObservedSource = agent.PhysicalSource
 									v.Owned = agent.Owned
@@ -223,46 +263,65 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 									v.AgentBuild = agent.Build
 									if agent.Revision != v.ProfileRevision || agent.Generation != 0 && (agent.Epoch != worker.Epoch || agent.Generation != worker.Generation) {
 										v.AgentState = "awaiting current observation"
-									} else if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
-										v.Router, v.RouterLAN = trustedRouter(p, agent)
-										v.Location = agent.Location
-										v.ObservedGateway = agent.PhysicalGateway
-										v.ObservedMAC = agent.PhysicalMAC
+										v.Owned = false
+									} else if agent.Generation == 0 && agent.Epoch == worker.Epoch && agent.Location == "waiting" && now.Sub(agent.ObservedAt) <= rt.EvidenceLifetime {
+										v.LocationReason = agent.LocationReason
+									} else if agent.Generation > 0 && now.Sub(agent.ObservedAt) <= rt.EvidenceLifetime {
+										v.LocationReason = agent.LocationReason
+										v.ObservedPrefix = agent.PhysicalPrefix
+										if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
+											v.Router, v.RouterLAN = trustedRouter(p, agent)
+											v.Location = agent.Location
+											v.ObservedGateway = agent.PhysicalGateway
+											v.ObservedMAC = agent.PhysicalMAC
+										}
 									}
 								}
 							}
 						}
 					} else if !os.IsNotExist(e) {
 						v.ProfileStatus = "identity-or-profile-invalid"
+						if prior, e := store.RenewalSource(uint32(u.UID), o, now); e == nil && prior.Binding.Role == contract.TeamMember && prior.TeamExpires <= now.Unix() {
+							if epoch, e := observations.priorEpoch(prior, now); e == nil && epoch > 0 {
+								if b, pending, e := store.IdentityProposal(uint32(u.UID), o, now, epoch); e == nil {
+									v.ProposedBase = &b
+									v.ProfileStatus, v.IdentityDigest = "identity-renewal-pending", pending
+								}
+							}
+						}
 					}
 				} else if !os.IsNotExist(e) {
 					v.ProfileStatus = "identity-or-profile-invalid"
 				}
 			}
 		}
+		if v.Identity == "unavailable" && u.Home != "" {
+			observations.inspectPhysical(&v, u, now)
+		}
 		return json.NewEncoder(out).Encode(v)
+	case "export-base":
+		return observations.exportBase(args[1:], out, probe, now)
 	case "gateway-share", "gateway-grant", "gateway-revoke":
-		return remoteAdminCommand(args[0], args[1:], out, probe, now)
+		return observations.remoteAdminCommand(args[0], args[1:], out, probe, now)
 	case "gateway-prepare", "gateway-apply", "gateway-status", "gateway-account", "inspect-gateway":
-		if !canConfigureGateway(probe, now) {
-			return errors.New("gateway setup requires an unbound login or verified administrator")
+		p, err := observations.gatewayAuthority(probe, now, true)
+		if err != nil {
+			return err
 		}
 		if args[0] == "inspect-gateway" {
-			return inspectGateway(args[1:], out, gateway.Probe)
+			return inspectGateway(args[1:], out, pinnedInventory(p, observations.inventory))
 		}
-		return remoteCommand(args[0], args[1:], out, now)
-	case "management-aliases":
-		return managementAliases(args[1:], out, probe, now)
+		return observations.remoteCommand(args[0], args[1:], out, now, p.Base)
 	case "gateway-path":
 		if len(args) != 1 {
 			return errors.New("unexpected gateway path arguments")
 		}
-		return gatewayPath(out, probe, gateway.Probe, now)
+		return observations.gatewayPath(out, probe, observations.inventory, now)
 	case "gateway-inventory":
 		if len(args) != 1 {
 			return errors.New("unexpected inventory arguments")
 		}
-		return gatewayInventory(out, probe, gateway.Probe, now)
+		return observations.gatewayInventory(out, probe, observations.inventory, now)
 	case "migration-preview":
 		flags := flag.NewFlagSet("migration-preview", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -312,7 +371,7 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 		return prepareInstall(args[1:], out, probe, now, "upgrade-generic")
 	case "prepare-migration":
 		return prepareInstall(args[1:], out, probe, now, "migrate-site")
-	case "init-admin", "mode", "trust-sample":
+	case "init-admin", "mode", "trust-sample", "refresh-identity", "management-aliases":
 		return observations.profileCommand(args[0], args[1:], out, probe, now)
 	case "new-id":
 		if len(args) != 1 {
@@ -435,8 +494,11 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 			}
 			result.Revision, result.Expires, result.Role = p.Revision, p.Expires, p.Role
 			result.Name, result.ExitID, result.ExitIPv4, result.RuleEndpoint, result.LAN = p.Name, p.ExitID, p.ExitIPv4, p.RuleEndpoint, p.LAN
-			result.Samples = p.Samples
+			result.Samples, result.Identity = p.Samples, p.Identity
 			if args[0] == "join" {
+				if p.Role != contract.SharedExit && len(p.Samples) == 0 {
+					return errors.New("team profile requires a confirmed LAN entrance")
+				}
 				u, o, e := probe()
 				if e != nil || !o.Online || u.UID != os.Getuid() || u.UID < 501 {
 					return errors.New("local identity not observed")
@@ -448,10 +510,10 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 				if e != nil {
 					return e
 				}
-				if _, e = store.AcceptTeam(raw, ed25519.PublicKey(pub), *base, uint32(u.UID), o, now); e != nil {
+				result.Status, result.IdentityDigest, e = observations.acceptTeam(store, raw, pub, *base, uint32(u.UID), o, now)
+				if e != nil {
 					return e
 				}
-				result.Status = "profile-saved-not-authorized"
 			}
 		case "rules":
 			s, e := contract.VerifyRules(raw, ed25519.PublicKey(pub), *base, *after, now)
@@ -468,37 +530,33 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 	}
 }
 func main() {
-	if e := (modeObservations{rt.ReadSystemStatus, observePhysical}).run(os.Args[1:], os.Stdout, localStatus, time.Now()); e != nil {
+	if e := (modeObservations{inventory: gateway.ProbePinned, transport: gateway.OpenPinnedTransport, directLAN: gateway.ProbeDirectLAN, lan: gateway.ProbePinnedLAN, host: gateway.ProbeHost, installed: installationPresent, worker: rt.ReadSystemStatus, physical: observePhysical, session: identity.ReadSession}).run(os.Args[1:], os.Stdout, localStatus, time.Now()); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}
 }
 
-// Only registered physical routers can be measured. Never synthesize
-// a host from a LAN prefix or substitute a Tailscale exit address.
+// Address history is not proof of a reachable router. At Base use the
+// current stable default. Away require a separately authorized SSH target.
+// Swift independently checks the actual winning route before and after I/O.
 func trustedRouter(p config.Profile, a config.AgentStatus) (string, string) {
-	if p.Binding.Role == contract.SharedExit || (a.Location != "base" && a.Location != "away") {
+	if p.Binding.Role == contract.SharedExit || p.Base.Validate() != nil {
 		return "", ""
 	}
-	router, lan := "", ""
-	for _, sample := range p.Base.Samples {
-		if a.Location == "base" && (sample.Gateway != a.PhysicalGateway || sample.MAC != a.PhysicalMAC) {
-			continue
-		}
-		ip, err := netip.ParseAddr(sample.Gateway)
-		if err != nil || !ip.Is4() || !ip.IsPrivate() {
-			continue
-		}
-		for _, cidr := range p.Base.LAN {
-			prefix, e := netip.ParsePrefix(cidr)
-			if e != nil || !prefix.Contains(ip) || ip == prefix.Addr() || !prefix.Contains(ip.Next()) {
-				continue
+	link := rt.LinkEvidence{Gateway: a.PhysicalGateway, MAC: a.PhysicalMAC, Source: a.PhysicalSource, Interface: a.PhysicalInterface, Prefix: a.PhysicalPrefix, ObservedAt: a.ObservedAt, Generation: a.Generation, Stable: true}
+	result := rt.ResolveLocation(p.Base, p.Binding.Role, link, a.ObservedAt)
+	if string(result.Location) != a.Location {
+		return "", ""
+	}
+	if result.Location == rt.AtBase && slices.Contains(p.Base.LAN, link.Prefix) {
+		return link.Gateway, link.Prefix
+	}
+	if result.Location == rt.Away && !a.RouterDisputed && p.Base.Identity != nil && p.Base.Identity.ProbeRouter != "" {
+		for _, s := range p.Base.Samples {
+			if s.Gateway == p.Base.Identity.ProbeRouter && (s.Source == "dhcp" || s.Source == "interface") {
+				return s.Gateway, s.CIDR
 			}
-			if router != "" && (router != sample.Gateway || lan != cidr) {
-				return "", ""
-			}
-			router, lan = sample.Gateway, cidr
 		}
 	}
-	return router, lan
+	return "", ""
 }

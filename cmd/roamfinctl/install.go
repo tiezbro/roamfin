@@ -20,9 +20,13 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	f := flag.NewFlagSet("prepare-install", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	output := f.String("output", "", "new local installer package")
+	change := f.String("identity", "", "confirmed staged identity digest for an installed Base")
 	allowPreserve := f.Bool("allow-preserved-exit", false, "explicitly authorize limited split of an existing selected exit; never select or release it")
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || *output == "" {
 		return errors.New("output package path required")
+	}
+	if *change != "" && operation != "upgrade-generic" {
+		return errors.New("staged identities require prepare-upgrade")
 	}
 	u, o, e := probe()
 	if e != nil || !o.Online || u.UID != os.Getuid() {
@@ -32,9 +36,12 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 	if e != nil {
 		return e
 	}
-	profile, e := store.Load(uint32(u.UID), o, now)
-	if e != nil {
-		return e
+	var profile config.Profile
+	if *change == "" {
+		profile, e = store.Load(uint32(u.UID), o, now)
+		if e != nil {
+			return e
+		}
 	}
 	// The bundled package is clean-install only. Existing installations
 	// require a separate migration plan; do not generate a deceptive upgrade.
@@ -86,6 +93,19 @@ func prepareInstall(args []string, out io.Writer, probe identityProbe, now time.
 		oldGeneric.Fingerprint = w.BindingFingerprint
 		oldGeneric.Epoch = w.Epoch
 		epoch = w.Epoch + 1
+		if *change != "" {
+			profile, e = store.PreparedIdentity(uint32(u.UID), o, w.BindingFingerprint, w.Epoch, *change, now)
+			if e != nil {
+				return e
+			}
+			oldGeneric.IdentityDigest = *change
+			if *allowPreserve && !w.AllowPreservedExit {
+				return errors.New("identity refresh cannot add preserved-exit permission")
+			}
+			*allowPreserve = w.AllowPreservedExit
+		} else if fp, err := rt.ProfileFingerprint(profile.Base, profile.Binding); err != nil || fp != w.BindingFingerprint {
+			return errors.New("active profile differs from installed authority; restore the previous profile and review the identity change")
+		}
 	}
 	p, e := installplan.Build(profile, o, uint32(u.UID), epoch, a, now)
 	if e != nil {

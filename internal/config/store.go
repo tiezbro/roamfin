@@ -5,11 +5,14 @@ package config
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 	"time"
 
@@ -188,6 +191,12 @@ func (s Store) AcceptTeam(raw []byte, pinned ed25519.PublicKey, expectedBase str
 	if e != nil {
 		return Profile{}, e
 	}
+	if p.Binding.Role != contract.SharedExit && len(p.Base.Samples) == 0 {
+		return Profile{}, errors.New("team profile requires a confirmed LAN entrance")
+	}
+	if current != nil && !reflect.DeepEqual(current.Base, p.Base) {
+		return Profile{}, errors.New("changed team identity requires a reviewed replacement")
+	}
 	if e = s.save(p, uid, fi); e != nil {
 		return Profile{}, e
 	}
@@ -207,19 +216,31 @@ func (s Store) SetPreferences(uid uint32, o identity.Observation, mode string, f
 // expiration of an external-network override. Only explicit resume advances
 // the consent marker. A background expiration must never advance it.
 func (s Store) ChooseMode(uid uint32, o identity.Observation, mode, network string, resume bool, expectedRevision uint64, now time.Time) (Profile, error) {
+	return s.changePreferences(uid, o, expectedRevision, now, func(p Profile) (Preferences, error) {
+		if mode == "split" {
+			mode = "auto"
+		}
+		if resume && mode == "preserve-exit" {
+			return Preferences{}, errors.New("preservation cannot grant exit management")
+		}
+		next := Preferences{Mode: mode, Revision: expectedRevision + 1, NetworkPolicy: true, DirectNetwork: network, ResumeRevision: p.Preferences.ResumeRevision}
+		if resume {
+			next.ResumeRevision = next.Revision
+		}
+		return next, nil
+	})
+}
+
+func (s Store) changePreferences(uid uint32, o identity.Observation, expectedRevision uint64, now time.Time, change func(Profile) (Preferences, error)) (Profile, error) {
 	fi, e := s.dir(uid)
 	if e != nil {
 		return Profile{}, e
 	}
-	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	lock, e := s.lockPreferences(uid)
 	if e != nil {
 		return Profile{}, e
 	}
 	defer lock.Close()
-	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return Profile{}, errors.New("profile store busy")
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	p, e := s.Load(uid, o, now)
 	if e != nil {
 		return Profile{}, e
@@ -227,15 +248,9 @@ func (s Store) ChooseMode(uid uint32, o identity.Observation, mode, network stri
 	if p.Preferences.Revision != expectedRevision || expectedRevision == ^uint64(0) {
 		return Profile{}, errors.New("preferences changed")
 	}
-	if mode == "split" {
-		mode = "auto"
-	}
-	if resume && mode == "preserve-exit" {
-		return Profile{}, errors.New("preservation cannot grant exit management")
-	}
-	next := Preferences{Mode: mode, Revision: expectedRevision + 1, NetworkPolicy: true, DirectNetwork: network, ResumeRevision: p.Preferences.ResumeRevision}
-	if resume {
-		next.ResumeRevision = next.Revision
+	next, e := change(p)
+	if e != nil {
+		return Profile{}, e
 	}
 	p.Preferences = next
 	if e = p.Validate(uid, o, now); e != nil {
@@ -247,12 +262,27 @@ func (s Store) ChooseMode(uid uint32, o identity.Observation, mode, network stri
 	return p, nil
 }
 
+func (s Store) lockPreferences(uid uint32) (*os.File, error) {
+	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
+	if e != nil {
+		return nil, e
+	}
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		lock.Close()
+		return nil, errors.New("profile store busy")
+	}
+	return lock, nil
+}
+
 type Ownership struct {
+	PolicyEpoch        uint64 `json:"policyEpoch,omitempty"`
+	OtherSelected      bool   `json:"otherSelected,omitempty"`
 	BindingFingerprint string `json:"bindingFingerprint"`
 	ExitID             string `json:"exitId"`
 	PreferenceRevision uint64 `json:"preferenceRevision"`
 	Phase              string `json:"phase"`
 	SelectionObserved  bool   `json:"selectionObserved,omitempty"`
+	SelectionNonce     string `json:"selectionNonce,omitempty"`
 }
 
 func (s Store) ReadOwnership(uid uint32) (Ownership, error) {
@@ -273,7 +303,75 @@ func (s Store) ReadOwnership(uid uint32) (Ownership, error) {
 	}
 	return o, nil
 }
+func validToken(token string) bool {
+	b, e := hex.DecodeString(token)
+	return e == nil && len(b) == sha256.Size && hex.EncodeToString(b) == token
+}
+
+// A hold nonce lasts only as long as the same selection. No consent can be
+// inferred from an old profile, resume flag, missing record or matching ID.
+func (r Ownership) TakeoverKey(p Profile, epoch, revision uint64) string {
+	if r.Phase != "manual-hold" || r.SelectionNonce == "" || r.ExitID != p.Base.ExitID || epoch == 0 || revision <= r.PreferenceRevision {
+		return ""
+	}
+	raw, _ := json.Marshal([]any{r, p.Base, p.Binding, p.TeamRevision, epoch, revision})
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
+func (s Store) ConfirmTakeover(uid uint32, o identity.Observation, expected uint64, offer string, epoch uint64, now time.Time) (Profile, error) {
+	return s.changePreferences(uid, o, expected, now, func(p Profile) (Preferences, error) {
+		r, e := s.ReadOwnership(uid)
+		if e != nil || offer == "" || r.TakeoverKey(p, epoch, expected+1) != offer || p.Preferences.Mode == "preserve-exit" {
+			return Preferences{}, errors.New("manual selection changed")
+		}
+		return Preferences{Mode: "auto", NetworkPolicy: true, Revision: expected + 1, Takeover: offer}, nil
+	})
+}
+
+func (s Store) CancelTakeover(uid uint32, o identity.Observation, expected uint64, offer string, now time.Time) (Profile, error) {
+	return s.changePreferences(uid, o, expected, now, func(p Profile) (Preferences, error) {
+		r, e := s.ReadOwnership(uid)
+		if e != nil || r.Phase != "manual-hold" || offer == "" || p.Preferences.Takeover != offer {
+			return Preferences{}, errors.New("takeover no longer pending")
+		}
+		return Preferences{Mode: "auto", NetworkPolicy: true, Revision: expected + 1}, nil
+	})
+}
+
+// Serialize the final claim with mode changes (including cancellation).
+// The agent is the sole live ownership writer. Never issue a network command here.
+func (s Store) ClaimTakeover(uid uint32, o identity.Observation, expected Ownership, epoch uint64, now time.Time) error {
+	if _, e := s.dir(uid); e != nil {
+		return e
+	}
+	lock, e := s.lockPreferences(uid)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	p, e := s.Load(uid, o, now)
+	if e != nil {
+		return e
+	}
+	r, e := s.ReadOwnership(uid)
+	if e != nil || r != expected || p.Preferences.Takeover == "" || p.Preferences.Takeover != r.TakeoverKey(p, epoch, p.Preferences.Revision) {
+		return errors.New("takeover authorization changed")
+	}
+	r.PolicyEpoch = epoch
+	r.Phase = "owned"
+	r.SelectionNonce = ""
+	r.PreferenceRevision = p.Preferences.Revision
+	return s.WriteOwnership(uid, r)
+}
+
 func validOwnership(o Ownership) bool {
+	if o.OtherSelected && (o.Phase != "manual-hold" || o.SelectionNonce != "") {
+		return false
+	}
+	if o.SelectionNonce != "" && (o.Phase != "manual-hold" || !validToken(o.SelectionNonce)) {
+		return false
+	}
 	return len(o.BindingFingerprint) == 64 && o.ExitID != "" && (!o.SelectionObserved || o.Phase == "pending") && (o.Phase == "releasing" || o.Phase == "pending" || o.Phase == "owned" || o.Phase == "manual-hold")
 }
 func (s Store) WriteOwnership(uid uint32, o Ownership) error {
@@ -338,7 +436,7 @@ func (s Store) LockUserAgent(uid uint32) (*os.File, error) {
 // obtained publisher public key and explicit network data. It never grants
 // privileged access or overwrites a previously saved profile.
 func (s Store) CreateAdmin(p Profile, uid uint32, o identity.Observation, now time.Time) error {
-	if p.Binding.Role != contract.Administrator || p.Validate(uid, o, now) != nil {
+	if p.Binding.Role != contract.Administrator || p.Validate(uid, o, now) != nil || p.Base.Identity != nil && len(p.Base.Samples) == 0 {
 		return errors.New("invalid administrator profile")
 	}
 	fi, e := s.dir(uid)
@@ -359,57 +457,16 @@ func (s Store) CreateAdmin(p Profile, uid uint32, o identity.Observation, now ti
 	}
 	return s.save(p, uid, fi)
 }
-func (s Store) AddTrustedSample(uid uint32, o identity.Observation, sample contract.NetworkSample, now time.Time) (Profile, error) {
-	fi, e := s.dir(uid)
-	if e != nil {
-		return Profile{}, e
-	}
-	lock, e := s.open("profile-v1.lock", os.O_CREATE|os.O_RDWR, uid)
-	if e != nil {
-		return Profile{}, e
-	}
-	defer lock.Close()
-	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return Profile{}, errors.New("profile store busy")
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	p, e := s.Load(uid, o, now)
-	if e != nil {
-		return Profile{}, e
-	}
-	if p.Binding.Role == contract.SharedExit {
-		return Profile{}, errors.New("shared exit does not register Base Network entrances")
-	}
-	for _, v := range p.Base.Samples {
-		if v == sample {
-			return p, nil
-		}
-	}
-	if p.Binding.Role == contract.TeamMember {
-		signed, e := contract.VerifyTeam(p.TeamDocument, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, 0, now)
-		if e != nil {
-			return Profile{}, e
-		}
-		p.LocalSamples = append(append([]contract.NetworkSample(nil), p.localSamples(signed.Samples)...), sample)
-		p.Base.Samples = mergeSamples(signed.Samples, p.LocalSamples)
-	} else {
-		p.Base.Samples = append(p.Base.Samples, sample)
-	}
-	if e = p.Validate(uid, o, now); e != nil {
-		return Profile{}, e
-	}
-	if e = s.save(p, uid, fi); e != nil {
-		return Profile{}, e
-	}
-	return p, nil
-}
 
 type AgentStatus struct {
+	RouterDisputed     bool      `json:"routerDisputed,omitempty"`
 	Protocol           int       `json:"protocol"`
 	Build              string    `json:"build"`
 	BindingFingerprint string    `json:"bindingFingerprint"`
 	State              string    `json:"state"`
 	Location           string    `json:"location,omitempty"`
+	LocationReason     string    `json:"locationReason,omitempty"`
+	PhysicalPrefix     string    `json:"physicalPrefix,omitempty"`
 	PhysicalGateway    string    `json:"physicalGateway,omitempty"`
 	PhysicalMAC        string    `json:"physicalMac,omitempty"`
 	PhysicalInterface  string    `json:"physicalInterface,omitempty"`
@@ -418,6 +475,7 @@ type AgentStatus struct {
 	Epoch              uint64    `json:"epoch,omitempty"`
 	Revision           uint64    `json:"revision,omitempty"`
 	Owned              bool      `json:"owned,omitempty"`
+	TakeoverOffer      string    `json:"takeoverOffer,omitempty"`
 	PID                int       `json:"pid"`
 	ObservedAt         time.Time `json:"observedAt"`
 }
@@ -429,6 +487,15 @@ func (s Store) PublishAgentStatus(uid uint32, v AgentStatus) error {
 	fi, e := s.dir(uid)
 	if e != nil {
 		return e
+	}
+	// Carry only negative probe evidence across restart. A prior report
+	// cannot grant a target or authorize an action. A fresh identity has
+	// a different root fingerprint and must nominate its own router.
+	if raw, err := readUserBytes(s, "agent-status-v1.json", 16384, uid); err == nil {
+		var prior AgentStatus
+		if json.Unmarshal(raw, &prior) == nil && prior.BindingFingerprint == v.BindingFingerprint && prior.RouterDisputed {
+			v.RouterDisputed = true
+		}
 	}
 	raw, e := json.Marshal(v)
 	if e != nil {
@@ -558,4 +625,57 @@ func (s Store) UpdateManagement(uid uint32, o identity.Observation, oldRouter, o
 		return e
 	}
 	return s.save(p, uid, fi)
+}
+
+// RenewalSource permits verification of a newer grant after expiry. Never use
+// this historical snapshot for routing or as an active profile.
+func (s Store) RenewalSource(uid uint32, o identity.Observation, now time.Time) (Profile, error) {
+	if _, err := s.dir(uid); err != nil {
+		return Profile{}, err
+	}
+	p, err := s.read(uid)
+	if err != nil {
+		return Profile{}, err
+	}
+	if err = p.validateStructure(uid, o, now, true); err != nil {
+		return Profile{}, err
+	}
+	return p, nil
+}
+
+// ReplaceUninstalled is a compare-and-swap for reviewed edits before the
+// first install. Recheck absence while holding the ordinary profile lock.
+func (s Store) ReplaceUninstalled(uid uint32, o identity.Observation, prior, next Profile, now time.Time, installed func() bool) error {
+	fi, err := s.dir(uid)
+	if err != nil {
+		return err
+	}
+	lock, err := s.lockPreferences(uid)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	current, err := s.RenewalSource(uid, o, now)
+	if err != nil || !reflect.DeepEqual(current, prior) || checkChange(uid, o, prior, next, now) != nil || installed == nil || installed() {
+		return errors.New("profile or worker changed")
+	}
+	return s.save(next, uid, fi)
+}
+
+// LocationScope returns display-only evidence during an account outage.
+// The caller must match the root worker fingerprint. This never constructs
+// an online account observation or returns an actionable profile.
+func (s Store) LocationScope(uid uint32, now time.Time) (contract.BaseNetwork, contract.LocalBinding, error) {
+	var base contract.BaseNetwork
+	var binding contract.LocalBinding
+	if _, err := s.dir(uid); err != nil {
+		return base, binding, err
+	}
+	p, err := s.read(uid)
+	if err != nil || p.Schema != Schema || p.Base.Validate() != nil || p.Binding.BaseID != p.Base.ID ||
+		p.Binding.Validate(uid, p.Binding.DeviceID, p.Binding.TailnetID) != nil || p.Binding.Role == contract.SharedExit ||
+		p.validateGrant(now, false) != nil {
+		return base, binding, errors.New("offline location scope unavailable")
+	}
+	return p.Base, p.Binding, nil
 }

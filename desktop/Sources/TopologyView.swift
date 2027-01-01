@@ -108,16 +108,36 @@ private struct OverviewVisibility:NSViewRepresentable {
     func updateNSView(_ nsView:Observer,context:Context){}
 }
 
+#if RENDER
+extension EnvironmentValues {
+    private enum FixtureKey:EnvironmentKey {static let defaultValue=[PathSample]()}
+    var topologyFixture:[PathSample] {
+        get {self[FixtureKey.self]}
+        set {self[FixtureKey.self]=newValue}
+    }
+}
+#endif
+
 struct TopologyView:View {
     typealias Point=RouteMap.Point
     @EnvironmentObject var s:Store
     @Environment(\.scenePhase) private var phase
     @State private var selected:Point = .base
+    #if RENDER
+    @Environment(\.topologyFixture) private var samples
+    #else
     @State private var samples=[PathSample]()
+    #endif
     @State private var visible=false
     private var r:Reading{s.last}
     private var active:Bool {visible && phase == .active && s.page == .overview && !s.preview}
-    private var plan:ProbePlan? {active ? ProbePlan(r,epoch:s.networkEpoch):nil}
+    private var plan:ProbePlan? {
+        #if RENDER
+        return ProbePlan(r,epoch:s.networkEpoch)
+        #else
+        return active ? ProbePlan(r,epoch:s.networkEpoch):nil
+        #endif
+    }
     private func title(_ point:Point)->String {
         switch point {
         case .mac:"这台 Mac"
@@ -128,51 +148,69 @@ struct TopologyView:View {
         case .lan:"内网访问"
         }
     }
-    private func status(_ point:Point,_ map:RouteMap)->String {
-        if point == .mac {return r.here}
-        if point == .link {return r.device}
-        if point == .lan && r.lanConflict {return "地址冲突"}
-        switch map.links.first(where:{$0.to==point})?.kind {
-        case .local:return "本地链路"
-        case .tunnel:return "经隧道"
-        default:return "未确认"
+    private func status(_ point:Point,_ map:RouteMap,_ sample:PathSample?)->String {
+        switch point {
+        case .mac:return r.here=="—" ? "地址待确认":r.here
+        case .link:return r.device=="—" ? "接口待确认":r.device
+        case .lan:
+            if r.lanConflict {return "地址冲突"}
+            if r.genericProfile?.profileRole=="shared-exit" {return "仅共享出口"}
+            if sample?.milliseconds != nil {return "路由器可达"}
+            if map.subnet == .tunnel {return "已接收子网路由"}
+            if map.subnet == .local {return "Base 本地网络"}
+            return r.genericProfile?.profileLan?.isEmpty == false ? "已授权 · 待确认":"内网未确认"
+        case .base:
+            return map.base == .local ? "本地网关":map.base == .tunnel ? "经隧道":"路径待确认"
+        case .china,.internet:
+            guard let edge=map.links.first(where:{$0.to==point}),edge.kind != .unknown else{return "路径待确认"}
+            if edge.kind == .local {return point == .china && r.split ? "IPv4 本地直连":"本地直连"}
+            return edge.from == .base ? "经 Base 出口":"经隧道"
         }
+    }
+    private func timing(_ point:Point,_ sample:PathSample?)->String? {
+        guard point != .mac && point != .link else{return nil}
+        if let sample {return sample.label}
+        if plan?.target(point) != nil {return "等待采样"}
+        return ProbePlan.reason(for:point,in:r)
     }
     private func targetName(_ point:Point)->String {
         switch point {
         case .mac:return r.tsIP
         case .link:return r.gateway
         case .china:return "Baidu"
-        case .base,.lan:return r.genericProfile?.trustedRouter ?? "路由器待确认"
+        case .base:return r.genericProfile?.trustedRouter ?? ""
+        case .lan:return r.genericProfile?.routerLan ?? r.receivedLAN.first ?? ""
         case .internet:return "Google"
         }
     }
     private func node(_ item:Point,_ width:CGFloat,_ map:RouteMap,_ sample:PathSample?)->some View{
         let selectedHere=selected==item
-        let failed=sample != nil && sample?.milliseconds == nil
-        let label=status(item,map)
-        let latency=sample?.label ?? "—"
+        let failed=sample?.failed==true
+        let label=status(item,map,sample)
+        let latency=timing(item,sample)
         return Button{selected=item} label:{
             VStack(spacing:3) {
                 Image(systemName:item.icon).font(.system(size:17)).frame(height:21)
                 Text(title(item)).font(.system(size:12.5,weight:.medium))
-                Text(item == .mac || item == .link ? label:latency)
-                    .font(.system(size:11.5)).monospacedDigit().foregroundStyle(failed ? Color.red:.secondary)
+                Text(label).font(.system(size:11.5)).foregroundStyle(.secondary)
+                if let latency {
+                    Text(latency).font(.system(size:11)).monospacedDigit().foregroundStyle(failed ? Color.red:.secondary)
+                }
             }.lineLimit(1).minimumScaleFactor(0.8)
-                .frame(width:min(118,width*0.205),height:72)
+                .frame(width:min(118,width*0.205),height:latency==nil ? 72:82)
                 .background(Color.pane,in:RoundedRectangle(cornerRadius:14))
                 .shadow(color:.black.opacity(0.04),radius:4,y:2)
                 .overlay(RoundedRectangle(cornerRadius:14).fill(selectedHere ? Color.accentColor.opacity(0.07) : .clear))
                 .overlay(RoundedRectangle(cornerRadius:14).stroke(failed ? Color.red:selectedHere ? .accentColor:.hair,lineWidth:selectedHere ? 1.3:0.7))
-        }.buttonStyle(.plain).help(targetName(item)+" · "+label+" · "+latency)
-            .accessibilityLabel(title(item)+"，"+label+"，"+latency)
+        }.buttonStyle(.plain).help([targetName(item),label,latency].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
+            .accessibilityLabel([title(item),label,latency].compactMap{$0}.joined(separator:"，"))
             .accessibilityAddTraits(selectedHere ? .isSelected:[])
     }
     private func legend(_ name:String,_ color:Color)->some View {
         HStack(spacing:5){Capsule().fill(color).frame(width:14,height:2);Text(name)}
     }
     private func detail(_ map:RouteMap,_ sample:PathSample?)->some View {
-        let failed=sample != nil && sample?.milliseconds == nil
+        let failed=sample?.failed==true
         let nodes=map.path(to:selected)
         let path=nodes.first == .mac ? nodes.map(title).joined(separator:" → "):"路径待确认"
         return HStack(spacing:12){
@@ -181,14 +219,16 @@ struct TopologyView:View {
             VStack(alignment:.leading,spacing:5){
                 HStack{
                     Text(title(selected)).fontWeight(.semibold)
-                    Text(targetName(selected)).foregroundStyle(.secondary)
-                    Text(failed ? "探测失败":status(selected,map)).foregroundStyle(failed ? Color.red:.secondary)
+                    if !targetName(selected).isEmpty {Text(targetName(selected)).foregroundStyle(.secondary)}
+                    Text(status(selected,map,sample)).foregroundStyle(.secondary)
                 }
                 Text(path).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Spacer(minLength:0)
             VStack(alignment:.trailing,spacing:5){
-                Text(sample?.label ?? "—").monospacedDigit().fontWeight(.medium)
+                if let latency=timing(selected,sample) {
+                    Text(latency).monospacedDigit().fontWeight(.medium).foregroundStyle(failed ? Color.red:.primary)
+                }
                 Button(selected.page.rawValue+" ›"){s.page=selected.page}.buttonStyle(.link).font(.callout)
             }
         }.padding(.horizontal,16).padding(.vertical,12)
@@ -201,7 +241,7 @@ struct TopologyView:View {
             }
         }
         let map=RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound,now:now,samples:byPoint)
-        let failures=Set(byPoint.filter{$0.value.milliseconds==nil}.keys)
+        let failures=Set(byPoint.filter{$0.value.failed}.keys)
         return BoxGroup("网络拓扑"){
             GeometryReader { geo in
                 LinkArt(map:map,selection:selected,failures:failures,visible:active)
@@ -224,10 +264,15 @@ struct TopologyView:View {
     var body:some View {
         TimelineView(.animation(minimumInterval:1,paused:!active)){tick in content(tick.date)}
             .background(OverviewVisibility(visible:$visible))
-            .onDisappear{visible=false;samples=[]}
+            .onDisappear{
+                visible=false
+                #if !RENDER
+                samples=[]
+                #endif
+            }
+            #if !RENDER
             .task(id:plan){
                 samples=[]
-                #if !RENDER
                 guard let key=plan,ProcessInfo.processInfo.environment["CI"]==nil else{return}
                 let commands=ProbeCommands()
                 let probe=PathProbe(run:{commands.run($0,$1,$2)},onMismatch:{ observed in
@@ -238,13 +283,13 @@ struct TopologyView:View {
                 await withTaskCancellationHandler {
                     while !Task.isCancelled && key==plan {
                         let start=Date()
-                        let values=await ProbeScheduler.shared.collect(key,using:probe)
+                        let values=await ProbeScheduler.shared.collect(key,using:probe,includeSkipped:true)
                         guard !Task.isCancelled,key==plan else{return}
                         samples=values
                         do {try await Task.sleep(for:.seconds(max(1,17-Date().timeIntervalSince(start))))} catch{return}
                     }
                 } onCancel: {commands.cancel()}
-                #endif
             }
+            #endif
     }
 }

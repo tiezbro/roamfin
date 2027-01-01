@@ -239,3 +239,59 @@ func TestPublicOverlapRequiresIndependentEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestDisjointLANWithoutEntrance(t *testing.T) {
+	f := setup(t)
+	f.base.Samples = nil
+	for _, role := range []contract.Role{contract.Administrator, contract.TeamMember} {
+		if got := MatchProfileLocation(f.base, role, f.l, f.now); got != Away {
+			t.Errorf("stable disjoint LAN for %s: got %s, want away", role, got)
+		}
+	}
+	for _, role := range []contract.Role{contract.SharedExit, "other"} {
+		if got := MatchProfileLocation(f.base, role, f.l, f.now); got != Waiting {
+			t.Errorf("unauthorized LAN role %s: %s", role, got)
+		}
+	}
+	for name, mutate := range map[string]func(*fixture){
+		"empty":             func(x *fixture) { x.base.LAN = []string{} },
+		"host only":         func(x *fixture) { x.base.LAN = []string{"192.168.50.2/32"} },
+		"public":            func(x *fixture) { x.base.LAN = []string{"1.1.1.0/24"} },
+		"invalid":           func(x *fixture) { x.base.LAN = []string{"192.168.50.0/24", "bad"} },
+		"noncanonical":      func(x *fixture) { x.base.LAN = []string{"192.168.50.1/24"} },
+		"overlap":           func(x *fixture) { x.base.LAN = []string{"192.168.50.0/24", "192.168.77.128/25"} },
+		"contains physical": func(x *fixture) { x.base.LAN = []string{"192.168.0.0/16"} },
+		"same network":      func(x *fixture) { x.base.LAN = []string{x.l.Prefix} },
+		"unstable":          func(x *fixture) { x.l.Stable = false },
+		"stale":             func(x *fixture) { x.l.ObservedAt = f.now.Add(-EvidenceLifetime - time.Second) },
+		"virtual":           func(x *fixture) { x.l.Interface = "utun7" },
+		"missing MAC":       func(x *fixture) { x.l.MAC = "" },
+		"outside gateway":   func(x *fixture) { x.l.Gateway = "192.168.50.2" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := f
+			mutate(&x)
+			if got := MatchProfileLocation(x.base, x.b.Role, x.l, x.now); got != Waiting {
+				t.Errorf("insufficient evidence classified as %s", got)
+			}
+			x.a.BaseDigest, _ = BaseDigest(x.base)
+			for _, overlap := range []bool{false, true} {
+				x.lease.PublicOverlap = overlap
+				if _, err := x.authorize(&Gate{Epoch: 2}); err == nil {
+					t.Fatalf("authorized weak evidence, PublicOverlap=%t", overlap)
+				}
+			}
+		})
+	}
+	if _, err := f.authorize(&Gate{Epoch: 2}); err == nil {
+		t.Fatal("accepted changed base without attestation")
+	}
+	f.a.BaseDigest, _ = BaseDigest(f.base)
+	if _, err := f.authorize(&Gate{Epoch: 2}); err != nil {
+		t.Fatal("attested disjoint LAN rejected", err)
+	}
+	f.base.LAN = []string{}
+	if got := MatchProfileLocation(f.base, contract.SharedExit, f.l, f.now); got != Away {
+		t.Fatal("shared exit without LAN", got)
+	}
+}

@@ -107,6 +107,17 @@ if present "$source_dir/owner-helper"; then
     verify owner-helper
     owner_helper="$source_dir/owner-helper"
 fi
+identity_change=""
+if present "$source_dir/identity-change"; then
+    [ "$operation" = upgrade-generic ] || die 'identity change requires a generic upgrade'
+    verify identity-change
+    identity_change=$(cat "$source_dir/identity-change")
+    if [ "$identity_change" = rollback ]; then
+        [ "$owner_helper" = "$source_dir/owner-helper" ] || die 'identity rollback requires the verified current helper'
+    else
+        [[ "$identity_change" =~ ^[0-9a-f]{64}$ ]] || die 'invalid identity digest'
+    fi
+fi
 # Read only the exact verified candidate executable. Old archive workers lack
 # statusLayout and can only be restored on a trusted old run directory.
 protocol_json=$("$source_dir/worker" protocol-v1) || die 'candidate protocol unavailable'
@@ -149,10 +160,29 @@ release_locks(){ match_owner; [ "$(cat "$lock/owner")" = "$owner_receipt" ] || d
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
 legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no
 stop_uncertain=no
+commit_pin=""
 cleanup(){
     rc=$?
     if [ "$stop_uncertain" = yes ]; then printf '%s\n' 'Roamfin: worker stop uncertain; installation guard retained' >&2; return "$rc"; fi
     if [ "$committed" = yes ]; then release_locks || true; return; fi
+    # Decide using the locked user files while both root attestations still
+    # exist. Never infer which rename completed from the helper's exit code.
+    if [ -n "$commit_pin" ]; then
+        trusted_file "$legacy_backup/identity-commit.sha256"
+        [ "$(cat "$legacy_backup/identity-commit.sha256")" = "$commit_pin" ] || die 'identity receipt changed; guard retained'
+        outcome=$("$owner_helper" recover-identity-v1 "$legacy_backup/state/attestation-v1.json" "$identity_change" "$commit_pin") || {
+            echo 'Roamfin: identity recovery unresolved; backup and guard retained' >&2; return 1
+        }
+        case "$outcome" in
+            next)
+                worker_running || { echo 'Roamfin: committed identity, worker uncertain; guard retained' >&2; return 1; }
+                echo 'Roamfin: verified committed identity after interrupted activation'
+                release_locks || return 1
+                exit 0;;
+            prior) ;;
+            *) echo 'Roamfin: ambiguous identity recovery; guard retained' >&2; return 1;;
+        esac
+    fi
     if [ "$attempted_bootstrap" = yes ]; then
         stop_worker >/dev/null 2>&1 || { printf '%s\n' 'Roamfin: unresolved worker; installation guard retained' >&2; return; }
     fi
@@ -179,7 +209,7 @@ cleanup(){
     fi
     if [ "$legacy_stopped" = yes ] && [ "$restore_ok" = yes ]; then launchctl bootstrap system "$plist" >/dev/null 2>&1 || restore_ok=no; fi
     if [ "$restore_ok" = yes ]; then
-        if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running" "$legacy_backup/old-fingerprint" "$legacy_backup/old-epoch"; rmdir "$legacy_backup" 2>/dev/null || true; fi
+        if [ -n "$legacy_backup" ]; then rm -f -- "$legacy_backup/identity-commit.sha256" "$legacy_backup/baseline.sha256" "$legacy_backup/login-uid" "$legacy_backup/was-running" "$legacy_backup/old-fingerprint" "$legacy_backup/old-epoch"; rmdir "$legacy_backup" 2>/dev/null || true; fi
         release_locks || true
     else
         printf '%s\n' 'Roamfin: migration recovery incomplete; backup and guard retained' >&2
@@ -189,7 +219,10 @@ cleanup(){
 trap cleanup EXIT
 # The candidate helper independently observes the active login and reads only
 # that user's canonical profile before any root-owned installation is made.
-"$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
+# A staged identity is verified against BOTH attestations by check_upgrade.
+if [ -z "$identity_change" ]; then
+    "$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
+fi
 job_absent "gui/$uid/io.github.tiezbro.roamfin.agent" || die 'existing user agent running or state unknown'
 if [ "$operation" = clean-install ]; then
     for target in "$base" "$db" "$db_status" "$run_status" "$plist"; do
@@ -260,7 +293,11 @@ else
         prior_protocol=$("$base/roamfin" protocol-v1) || die 'prior protocol unavailable'
         prior_layout=$(printf '%s' "$prior_protocol" | plutil -extract statusLayout raw -o - - 2>/dev/null || true)
         case "$prior_layout" in db-v1) [ "$prior_status" = "$db_status" ] || die 'prior status layout mismatch';; ""|run-v1) [ "$prior_status" = "$run_status" ] || die 'prior status layout mismatch';; *) die 'unknown prior layout';; esac
-        "$source_dir/worker" verify-upgrade-v1 "$source_dir/attestation.json" "$old_fingerprint" "$old_epoch" || die 'generic binding or epoch changed'
+        if [ -n "$identity_change" ]; then
+            "$owner_helper" verify-identity-v1 "$source_dir/attestation.json" "$old_fingerprint" "$old_epoch" "$identity_change" || die 'identity proposal or authority changed'
+        else
+            "$source_dir/worker" verify-upgrade-v1 "$source_dir/attestation.json" "$old_fingerprint" "$old_epoch" || die 'generic binding or epoch changed'
+        fi
         "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'user agent still configured or active'
     }
     check_upgrade
@@ -316,6 +353,14 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
         expected_build=$(cat "$source_dir/helper-build")
         if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && [ "$observed_epoch" = "$expected_epoch" ] && [ "$observed_build" = "$expected_build" ] &&
            [ -n "$observed_state" ] && [ "$observed_state" != stopped ] && [ "$observed_state" != attestation-changed ] && worker_running; then
+            if [ -n "$identity_change" ]; then
+                receipt=$("$owner_helper" prepare-identity-commit-v1 "$legacy_backup/state/attestation-v1.json" "$identity_change") || die 'identity preparation failed'
+                [[ "$receipt" =~ ^[0-9a-f]{64}$ ]] || die 'invalid identity receipt'
+                printf '%s' "$receipt" > "$legacy_backup/identity-commit.sha256"
+                trusted_file "$legacy_backup/identity-commit.sha256"
+                commit_pin=$receipt
+                "$owner_helper" commit-identity-v1 "$legacy_backup/state/attestation-v1.json" "$identity_change" "$commit_pin" || die 'identity helper interrupted; checking commit point'
+            fi
             committed=yes
             printf '%s\n' 'Roamfin: attested worker responded; user agent is not started by this package'
             if [ -n "$legacy_backup" ]; then printf '%s\n' "Roamfin: previous installation backup: $(basename "$legacy_backup")"; fi

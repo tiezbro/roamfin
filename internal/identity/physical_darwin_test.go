@@ -21,3 +21,51 @@ func TestFullPublicRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestPhysicalDefaultRejectsAmbiguity(t *testing.T) {
+	for _, table := range []string{
+		"default 192.168.50.1 UGR en0",
+		"default 192.168.50.1 UGB en0",
+		"default 192.168.50.1 U en0",
+		"default 192.168.50.1 UG en-invalid",
+		"default 192.168.50.1 UG en1\ndefault link#2 U en0",
+	} {
+		if _, _, err := ParsePhysicalDefaults(table); err == nil {
+			t.Errorf("trusted invalid or ambiguous physical route: %s", table)
+		}
+	}
+}
+
+func TestPhysicalGatewayMAC(t *testing.T) {
+	const row = "? (192.168.50.1) at 2:0:0:0:50:1 on en0 ifscope [ethernet]\n"
+	const other = "? (192.168.50.1) at 02:00:00:00:50:02 on en1 ifscope [ethernet]\n"
+	if got, err := physicalGatewayMAC(row+row+other, "192.168.50.1", "en0"); err != nil || got != "02:00:00:00:50:01" {
+		t.Fatalf("physical MAC = %q, err = %v", got, err)
+	}
+	for _, text := range []string{
+		other,
+		row + "? (192.168.50.1) at 02:00:00:00:50:02 on en0",
+		row + "? (192.168.50.1) at (incomplete) on en0",
+		"? (192.168.50.1) at 01:00:00:00:00:00 on en0",
+		"? (192.168.50.1) at 0:0:0:0:0:0 on en0",
+	} {
+		if _, err := physicalGatewayMAC(text, "192.168.50.1", "en0"); err == nil {
+			t.Errorf("accepted ambiguous or invalid gateway MAC: %s", text)
+		}
+	}
+}
+
+func TestGatewayRouteRejectsStaleARPAndForwarding(t *testing.T) {
+	p := PhysicalPath{Interface: "en0", MAC: "02:00:00:00:50:01"}
+	const direct = "interface: en0\nflags: <UP,HOST,LLINFO>\n"
+	for _, hop := range []string{"", "gateway: link#8", "gateway: 2:0:0:0:50:1"} {
+		if !directGateway(direct+hop, p) {
+			t.Fatal(hop)
+		}
+	}
+	for _, bad := range []string{direct + "gateway: 192.168.50.9", direct + "gateway: 2:0:0:0:50:2", direct + "interface: en1", "interface: en0\nflags: <UP,GATEWAY>", "interface: en0", "interface: en1\nflags: <UP>"} {
+		if directGateway(bad, p) {
+			t.Fatal(bad)
+		}
+	}
+}

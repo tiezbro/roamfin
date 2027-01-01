@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.3 — Base Network Identity (controlled preview)
+
+- Identify Base by the verified physical gateway MAC on its exact authorized CIDR. Keep a scoped direct choice through client and gateway address changes on that network. Recheck direct neighbors and remote router paths before and after measurement.
+- Require a confirmed entrance outside shared-exit mode. Separate missing or contradictory DHCP observations from historical registrations and check installed administrator authority before remote operations.
+- Allow deliberate release of a verified owned offline exit. Bind ownership to the policy epoch, invalidate stale resume consent and recover interrupted identity commits against both attestations.
+- Capture scoped LAN evidence through trusted, read-only SSH during administrator setup and explicit refresh. Review unproven interfaces before registering them.
+- Sign versioned entrances for team members. Keep shared exits free of LAN evidence and management references.
+- Compare stable local observations independently in both background components. Show missing and conflicting evidence separately from route health.
+- Stage identity changes against the installed binding and next policy epoch. Retain administrator recovery data and preserve the selected exit during reauthorization.
+- Give each mode a distinct native illustration. Allow explicit takeover of a matching Base exit from Smart split after verification, without disconnecting first. Keep the overview tied to observed paths.
+
 ## v0.2.2 — Network modes and overview (controlled preview)
 
 - Default new authorized profiles to automatic local access at Base and signed IPv4 split routing away. Scope manual local access to the observed gateway pair and keep full exit across network changes.

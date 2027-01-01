@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/gateway"
 	gs "github.com/tiezbro/roamfin/internal/gatewayservice"
 )
@@ -51,7 +52,14 @@ func writeProposal(path string, raw []byte) error {
 	}
 	return f.Close()
 }
-func remoteCommand(command string, args []string, out io.Writer, now time.Time) error {
+func (ops modeObservations) remoteCommand(command string, args []string, out io.Writer, now time.Time, bound contract.BaseNetwork) error {
+	var routerPin string
+	if bound.Identity != nil {
+		routerPin = bound.Identity.RouterPin
+	}
+	inScope := func(c gs.Config) bool {
+		return bound.ID == "" || c.Base == bound.ID && c.Endpoint == bound.RuleEndpoint
+	}
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	host := f.String("host", "", "direct management IPv4")
@@ -70,6 +78,9 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 	if e := f.Parse(args); e != nil || f.NArg() != 0 || (*proposal == "" && command != "gateway-account") {
 		return errors.New("invalid gateway deployment arguments")
 	}
+	if routerPin != "" && (command == "gateway-prepare" || command == "gateway-account") && routerPin != *pin {
+		return errors.New("management SSH pin changed")
+	}
 	ctx := context.Background()
 	switch command {
 	case "gateway-account":
@@ -81,7 +92,7 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 			return e
 		}
 		h := gateway.PinnedHost{Address: *host, Port: *port, Fingerprint: *pin}
-		run, close, e := gateway.OpenPinnedTransport(ctx, h, *identity)
+		run, close, e := ops.transport(ctx, h, *identity)
 		if e != nil {
 			return e
 		}
@@ -123,12 +134,15 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 				return e
 			}
 		}
+		if !inScope(c) {
+			return errors.New("gateway outside authorized Base")
+		}
 		image, e := localArtifact(*artifact)
 		if e != nil {
 			return e
 		}
 		h := gateway.PinnedHost{Address: *host, Port: *port, Fingerprint: *pin}
-		run, close, e := gateway.OpenPinnedTransport(ctx, h, *identity)
+		run, close, e := ops.transport(ctx, h, *identity)
 		if e != nil {
 			return e
 		}
@@ -165,10 +179,16 @@ func remoteCommand(command string, args []string, out io.Writer, now time.Time) 
 		if e != nil || d != *digest {
 			return errors.New("proposal digest changed")
 		}
+		if !inScope(p.Plan.Config) {
+			return errors.New("gateway outside authorized Base")
+		}
+		if routerPin != "" && routerPin != p.Host.Fingerprint {
+			return errors.New("management SSH pin changed")
+		}
 		if command == "gateway-apply" && (now.Unix() < p.Plan.Issued || now.Unix() >= p.Plan.Expires) {
 			return errors.New("proposal expired")
 		}
-		run, close, e := gateway.OpenPinnedTransport(ctx, p.Host, *identity)
+		run, close, e := ops.transport(ctx, p.Host, *identity)
 		if e != nil {
 			return e
 		}

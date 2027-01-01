@@ -140,13 +140,14 @@ struct Overview:View {
                             .frame(maxWidth:.infinity,alignment:.trailing)
                     }
                     VStack(alignment:.leading,spacing:7){
-                        StatusText(r.locationSummary,r.good ? .green:r.runtime == .degraded ? .red:.secondary)
+                        StatusText(r.overviewLocation,r.good ? .green:r.runtime == .degraded ? .red:.secondary)
                         Button {s.page = .mode} label:{
-                            HStack(spacing:8){
-                                Text(r.headline).font(.system(size:29,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.72)
-                                Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
+                            Text(r.overviewTitle).font(.system(size:29,weight:.bold,design:.rounded))
+                                .lineLimit(1).minimumScaleFactor(0.72).contentShape(Rectangle())
                         }.buttonStyle(.plain).help("查看网络模式").accessibilityIdentifier("overview.mode")
+                        if let status=r.overviewStatus {
+                            Text(status).font(.system(size:13,weight:.medium)).lineLimit(1).minimumScaleFactor(0.85)
+                        }
                         Text(r.exitSummary).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                     }.frame(maxWidth:285,alignment:.leading).padding(.leading,23)
                 }.frame(height:146)

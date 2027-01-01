@@ -22,8 +22,11 @@ import (
 
 func run(args []string, out io.Writer, probe identityProbe, now time.Time) error {
 	return (modeObservations{
-		worker:   func(time.Time) (rt.WorkerStatus, error) { return rt.WorkerStatus{}, os.ErrNotExist },
-		physical: func() (physicalObservation, error) { return physicalObservation{}, os.ErrNotExist },
+		installed: func() bool { return false },
+		worker:    func(time.Time) (rt.WorkerStatus, error) { return rt.WorkerStatus{}, os.ErrNotExist },
+		physical: func() (physicalObservation, error) {
+			return physicalObservation{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01", Source: "192.168.50.8", Prefix: "192.168.50.0/24", Interface: "en0"}, nil
+		},
 	}).run(args, out, probe, now)
 }
 
@@ -36,7 +39,7 @@ func TestInspect(t *testing.T) {
 		t.Fatal(e)
 	}
 	var got inspector
-	if e := json.Unmarshal(b.Bytes(), &got); e != nil || got.UID != 503 || got.Identity != "observed" || bytes.Contains(b.Bytes(), []byte("/Users/")) {
+	if e := json.Unmarshal(b.Bytes(), &got); e != nil || got.UID != 503 || got.Identity != "observed" || bytes.Contains(b.Bytes(), []byte("trustedSampleCount")) || bytes.Contains(b.Bytes(), []byte("/Users/")) {
 		t.Fatal("unsafe or missing result", e)
 	}
 	b.Reset()
@@ -158,7 +161,7 @@ func TestAdminInitializationAndPreferenceRevision(t *testing.T) {
 	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
 	var b bytes.Buffer
 	now := time.Now()
-	args := []string{"init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--endpoint", "https://100.101.102.1/v1/rules", "--ssh-router", "studio-router"}
+	args := []string{"init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--endpoint", "https://100.101.102.1/v1/rules", "--lan", "192.168.50.0/24", "--gateway", "192.168.50.2", "--mac", "02:00:00:00:50:01"}
 	if e := run(args, &b, probe, now); e != nil {
 		t.Fatal(e)
 	}
@@ -187,9 +190,16 @@ func TestModeAndInspectEntryPoints(t *testing.T) {
 	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "fixture", Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
 	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
 	pub, key, _ := ed25519.GenerateKey(nil)
-	path := physicalObservation{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}
+	path := physicalObservation{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01", Interface: "en0", Source: "192.168.50.9", Prefix: "192.168.50.0/24"}
 	worker := rt.WorkerStatus{Build: "fixture", Epoch: 1, Generation: 3, ModePolicy: true, RoutesCleared: true, State: "profile-or-lease-unavailable", ObservedAt: now}
-	ops := modeObservations{func(time.Time) (rt.WorkerStatus, error) { return worker, nil }, func() (physicalObservation, error) { return path, nil }}
+	ops := modeObservations{installed: func() bool { return worker.BindingFingerprint != "" }, worker: func(time.Time) (rt.WorkerStatus, error) {
+		if worker.BindingFingerprint == "" {
+			return rt.WorkerStatus{}, os.ErrNotExist
+		}
+		return worker, nil
+	}, physical: func() (physicalObservation, error) { return path, nil }, session: func(localUser, string, string) (identity.Session, error) {
+		return identity.Session{Observation: o}, nil
+	}}
 	var b bytes.Buffer
 	invoke := func(args ...string) error { b.Reset(); return ops.run(args, &b, probe, now) }
 	if e := invoke("init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--gateway", path.Gateway, "--mac", path.MAC, "--lan", "192.168.50.0/24"); e != nil {
@@ -211,14 +221,15 @@ func TestModeAndInspectEntryPoints(t *testing.T) {
 		t.Fatal(p.Preferences)
 	}
 	worker.BindingFingerprint, _ = rt.ProfileFingerprint(p.Base, p.Binding)
-	a := config.AgentStatus{Protocol: 1, Build: worker.Build, BindingFingerprint: worker.BindingFingerprint, ObservedAt: now, State: "wait", Location: "base", PhysicalGateway: path.Gateway, PhysicalMAC: path.MAC, PhysicalInterface: "en0", PhysicalSource: "192.168.50.9", PID: os.Getpid(), Generation: 3, Epoch: 1, Revision: 1}
+	a := config.AgentStatus{Protocol: 1, Build: worker.Build, BindingFingerprint: worker.BindingFingerprint, ObservedAt: now, State: "wait", Location: "base", PhysicalPrefix: path.Prefix, PhysicalGateway: path.Gateway, PhysicalMAC: path.MAC, PhysicalInterface: "en0", PhysicalSource: "192.168.50.9", PID: os.Getpid(), Generation: 3, Epoch: 1, Revision: 1}
 	publish := func() {
 		if e := store.PublishAgentStatus(uid, a); e != nil {
 			t.Fatal(e)
 		}
 	}
 	publish()
-	if e := invoke("inspect"); e != nil || !bytes.Contains(b.Bytes(), []byte(`"trustedRouter":"192.168.50.2"`)) {
+	if e := invoke("inspect"); e != nil || !bytes.Contains(b.Bytes(), []byte(`"trustedRouter":"192.168.50.2"`)) ||
+		!bytes.Contains(b.Bytes(), []byte(`"trustedSampleCount":1`)) {
 		t.Fatal(e, b.String())
 	}
 	if invoke("mode", "--mode", "full", "--fallback=true", "--expected-revision", "1") == nil {
@@ -241,7 +252,7 @@ func TestModeAndInspectEntryPoints(t *testing.T) {
 		t.Fatal("overlapping router exposed")
 	}
 	path.MAC = a.PhysicalMAC
-	if e := direct("2"); e != nil || get().Preferences.DirectNetwork != rt.NetworkKey(path.Gateway, path.MAC) {
+	if e := direct("2"); e != nil || get().Preferences.DirectNetwork != rt.NetworkKey(path.Prefix, path.MAC) {
 		t.Fatal("external direct", e)
 	}
 	if e := invoke("mode", "--mode", "split", "--resume", "--expected-revision", "3"); e != nil || get().Preferences.ResumeRevision != 4 || get().Preferences.DirectNetwork != "" {
@@ -295,4 +306,176 @@ func TestModeAndInspectEntryPoints(t *testing.T) {
 		t.Fatal(err, b.String())
 	}
 
+}
+
+func TestInspectManualExitWithoutEntrance(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("requires ordinary login")
+	}
+	u := localUser{UID: os.Getuid(), Home: t.TempDir()}
+	uid := uint32(u.UID)
+	now := time.Now()
+	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "fixture", Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
+	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
+	pub, _, _ := ed25519.GenerateKey(nil)
+	args := []string{"init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--lan", "192.168.50.0/24"}
+	if err := run(args, io.Discard, probe, now); err == nil {
+		t.Fatal("created empty profile")
+	}
+	// A historical zero-entrance installation remains readable for repair.
+	store, err := config.UserStore(u.Home, uid, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := config.Profile{Schema: 1, Base: contract.BaseNetwork{Schema: 1, ID: exampleBase, Name: "Example", Engine: "openclash", ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", LAN: []string{"192.168.50.0/24"}, Identity: &contract.NetworkIdentity{Version: 1, Revision: 1, ObservedAt: now.Unix(), Complete: true}},
+		Binding: contract.LocalBinding{Schema: 1, BaseID: exampleBase, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, PublisherKey: pub}, Preferences: config.Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}}
+	if err = store.CreateAdmin(legacy, uid, o, now); err == nil {
+		t.Fatal("accepted new identity without entrance")
+	}
+	raw, _ := json.Marshal(legacy)
+	if err = os.WriteFile(filepath.Join(store.Dir, "profile-v1.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.Load(uid, o, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := rt.ProfileFingerprint(p.Base, p.Binding)
+	worker := rt.WorkerStatus{Build: "fixture", Epoch: 1, Generation: 3, ModePolicy: true, RoutesCleared: true, State: "profile-or-lease-unavailable", ObservedAt: now, BindingFingerprint: fp}
+	ops := modeObservations{worker: func(time.Time) (rt.WorkerStatus, error) { return worker, nil }}
+	a := config.AgentStatus{Protocol: 1, Build: worker.Build, BindingFingerprint: fp, ObservedAt: now, State: "respect-manual", Location: "away", PhysicalGateway: "192.168.77.1", PhysicalMAC: "02:00:00:00:77:01", PhysicalInterface: "en0", PhysicalSource: "192.168.77.2", PID: os.Getpid(), Generation: 3, Epoch: 1, Revision: 1}
+	if err := store.PublishAgentStatus(uid, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, matching := range []bool{true, false} {
+		if !matching {
+			worker.BindingFingerprint = "different"
+		}
+		var b bytes.Buffer
+		if err := ops.run([]string{"inspect", "--include-rules"}, &b, probe, now); err != nil {
+			t.Fatal(err)
+		}
+		var got inspector
+		if err := json.Unmarshal(b.Bytes(), &got); err != nil || got.TrustedSampleCount == nil || *got.TrustedSampleCount != 0 || got.Router != "" || got.RouterLAN != "" || got.Owned {
+			t.Fatal(err, b.String())
+		}
+		if matching {
+			if got.Location != "away" || got.ObservedGateway != a.PhysicalGateway || got.AgentState != "respect-manual" || !got.RoutesCleared {
+				t.Fatal("lost independent observation", b.String())
+			}
+		} else if got.Location != "waiting" || got.ObservedGateway != "" || got.Generation != 0 {
+			t.Fatal("trusted a different worker binding", b.String())
+		}
+	}
+}
+
+func TestExplicitTakeoverEntry(t *testing.T) {
+	if os.Getuid() < 501 {
+		t.Skip("requires ordinary login")
+	}
+	u := localUser{UID: os.Getuid(), Home: t.TempDir()}
+	uid := uint32(u.UID)
+	now := time.Now()
+	o := identity.Observation{DeviceID: "nExampleLocal", TailnetID: "fixture", Online: true, IPv4: netip.MustParseAddr("100.101.102.10")}
+	probe := func() (localUser, identity.Observation, error) { return u, o, nil }
+	pub, _, _ := ed25519.GenerateKey(nil)
+	if err := run([]string{"init-admin", "--base", "00000000000000000000000000000001", "--name", "Example", "--publisher", hex.EncodeToString(pub), "--exit-id", "nExampleGateway", "--exit-ip", "100.101.102.1", "--lan", "192.168.50.0/24", "--gateway", "192.168.50.2", "--mac", "02:00:00:00:50:01"}, io.Discard, probe, now); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.UserStore(u.Home, uid, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.Load(uid, o, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := rt.ProfileFingerprint(p.Base, p.Binding)
+	worker := rt.WorkerStatus{Protocol: 1, Build: "fixture", Epoch: 1, Generation: 3, ModePolicy: true, RoutesCleared: true, State: "profile-or-lease-unavailable", ObservedAt: now, BindingFingerprint: fp}
+	hold := config.Ownership{BindingFingerprint: fp, ExitID: p.Base.ExitID, Phase: "manual-hold", PreferenceRevision: 1, SelectionNonce: hex.EncodeToString(pub)}
+	if err = store.WriteOwnership(uid, hold); err != nil {
+		t.Fatal(err)
+	}
+	a := config.AgentStatus{Protocol: 1, Build: worker.Build, BindingFingerprint: fp, ObservedAt: now, State: "respect-manual", Location: "waiting", PID: os.Getpid(), Generation: 3, Epoch: 1, Revision: 1, TakeoverOffer: hold.TakeoverKey(p, 1, 2)}
+	if err = store.PublishAgentStatus(uid, a); err != nil {
+		t.Fatal(err)
+	}
+	session := identity.Session{Observation: o, SelectedID: p.Base.ExitID, TargetOnline: true, TargetConfirmed: true, TargetOffered: true, DNSReady: true}
+	ops := modeObservations{worker: func(time.Time) (rt.WorkerStatus, error) { return worker, nil }, session: func(user localUser, id, ip string) (identity.Session, error) {
+		if user != u || id != p.Base.ExitID || ip != p.Base.ExitIPv4 {
+			t.Fatal("wrong session target")
+		}
+		return session, nil
+	}}
+	inspect := func() inspector {
+		var b bytes.Buffer
+		var v inspector
+		if e := ops.run([]string{"inspect"}, &b, probe, now); e != nil || json.Unmarshal(b.Bytes(), &v) != nil {
+			t.Fatal(e, b.String())
+		}
+		return v
+	}
+	if v := inspect(); v.TakeoverOffer != a.TakeoverOffer || v.Owned || v.RulesApplied {
+		t.Fatal("no safe offer", v)
+	}
+	invoke := func(args ...string) error { return ops.run(append([]string{"mode"}, args...), io.Discard, probe, now) }
+	args := []string{"--mode", "auto", "--expected-revision", "1", "--takeover", a.TakeoverOffer}
+	reject := func(why string) {
+		t.Helper()
+		if invoke(args...) == nil {
+			t.Fatal("accepted", why)
+		}
+	}
+	session.SelectedID = "nOther"
+	reject("different exit")
+	session.SelectedID = p.Base.ExitID
+	session.TargetConfirmed = false
+	reject("unconfirmed peer")
+	session.TargetConfirmed = true
+	session.Observation.DeviceID = "nOther"
+	reject("different device")
+	session.Observation = o
+	worker.Generation++
+	reject("different generation")
+	worker.Generation--
+	worker.State = "stopped"
+	reject("stopped worker")
+	worker.State = "observing"
+	worker.BindingFingerprint = "other"
+	reject("wrong binding")
+	worker.BindingFingerprint = fp
+	args[1] = "full"
+	reject("full mode")
+	args[1] = "auto"
+	if invoke(append(args, "--resume")...) == nil {
+		t.Fatal("mixed resume and takeover")
+	}
+	if err := invoke(args...); err != nil {
+		t.Fatal(err)
+	}
+	reject("replay")
+	if v := inspect(); v.PendingTakeover != a.TakeoverOffer || v.Owned || v.RulesApplied || v.TakeoverOffer != "" {
+		t.Fatal("approval claimed active", v)
+	}
+	if err := invoke("--mode", "auto", "--expected-revision", "2", "--cancel-takeover", a.TakeoverOffer); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Load(uid, o, now)
+	if err != nil || after.Preferences.Takeover != "" || after.Preferences.Revision != 3 || after.Preferences.ResumeRevision != 0 {
+		t.Fatal(after.Preferences, err)
+	}
+	if err := store.ClaimTakeover(uid, o, hold, worker.Epoch, now); err == nil {
+		t.Fatal("claimed after cancellation")
+	}
+}
+
+func TestTakeoverCoverageMustMatchPreference(t *testing.T) {
+	for _, rev := range []uint64{0, 3, 4, 5} {
+		v := inspector{ProfileRevision: 4, RuleRevision: 7, RuleCount: 1}
+		w := rt.WorkerStatus{State: "route-active", ActivePreferenceRevision: rev, ActiveDigest: "fixture", ActiveRevision: 7, Coverage: &rt.RouteCoverage{Covered: 1}}
+		v.inspectCoverage(w, "fixture", true)
+		if v.RulesApplied != (rev == 4) || (v.Coverage != nil) != (rev == 4) {
+			t.Fatal("stale coverage", rev)
+		}
+	}
 }

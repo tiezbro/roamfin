@@ -18,8 +18,9 @@ struct Dashboard:View{
     }
     private func service(_ name:String,_ health:ServiceHealth)->some View {
         StatusText(name,health == .normal ? .green:health == .failed ? .red:.gray)
-            .fixedSize().help(name+" · "+health.rawValue)
+            .fixedSize().help(name+" · "+health.rawValue+"。仅表示服务状态，实际模式见概览。")
             .accessibilityLabel(name+"，"+health.rawValue)
+            .accessibilityIdentifier("overview.service."+name)
     }
     var sidebar:some View{
         VStack(alignment:.leading,spacing:0){
@@ -70,13 +71,16 @@ struct Dashboard:View{
             detail.frame(maxWidth:.infinity,maxHeight:.infinity)
                 .navigationTitle((s.page ?? .overview).rawValue)
                 .toolbar{
-                    ToolbarItemGroup(placement:.primaryAction){
-                        if s.page == .overview {
+                    if s.page == .overview {
+                        ToolbarItem(placement:.primaryAction){
                             HStack(spacing:13){
                                 service("自动切换服务",s.last.agentHealth)
                                 service("分流服务",s.last.workerHealth)
                             }
-                        }
+                        }.sharedBackgroundVisibility(.hidden)
+                        ToolbarSpacer(.fixed,placement:.primaryAction)
+                    }
+                    ToolbarItemGroup(placement:.primaryAction){
                         if s.preview && s.page != .overview {Text("示例数据").font(.callout).foregroundStyle(.secondary)}
                         if s.loading || s.busy{ProgressView().controlSize(.small)}
                         Button{ s.refresh() }label:{Image(systemName:"arrow.clockwise")}

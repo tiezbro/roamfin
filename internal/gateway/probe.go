@@ -20,7 +20,7 @@ import (
 )
 
 var aliasPattern = regexp.MustCompile(`^[A-Za-z0-9_][-A-Za-z0-9_.]{0,252}$`)
-var keyPattern = regexp.MustCompile(`(?m)Server host key: [^ \r\n]+ SHA256:([A-Za-z0-9+/=]+)`)
+var keyPattern = regexp.MustCompile(`(?m)^debug1: Server host key: [^ \r\n]+ SHA256:([A-Za-z0-9+/]{43})=?\r?$`)
 
 // A device-only default also makes the physical upstream ambiguous.
 const defaultGatewayFilter = `$1=="default" {count++; if ($2=="via") gw=$3} END {if(count==1 && gw!="") print gw}`
@@ -72,24 +72,23 @@ type Report struct {
 }
 
 func HostFingerprint(debug []byte) (string, error) {
-	matches := keyPattern.FindAllSubmatch(debug, -1)
-	var result string
-	for _, m := range matches {
-		encoded := strings.TrimRight(string(m[1]), "=")
-		raw, e := base64.RawStdEncoding.DecodeString(encoded)
-		if e != nil || len(raw) != 32 {
-			return "", errors.New("invalid SSH host key evidence")
-		}
-		d := hex.EncodeToString(raw)
-		if result != "" && result != d {
-			return "", errors.New("ambiguous SSH host key evidence")
-		}
-		result = d
+	if len(debug) > 65536 {
+		return "", errors.New("SSH diagnostics too large")
 	}
-	if result == "" {
+	// Reject duplicate diagnostics, even identical ones. A host certificate
+	// is a different trust mechanism and cannot stand in for a public key pin.
+	if bytes.Count(debug, []byte("Server host key:")) != 1 || bytes.Contains(debug, []byte("Server host certificate:")) {
+		return "", errors.New("SSH host key missing or ambiguous")
+	}
+	match := keyPattern.FindSubmatch(debug)
+	if match == nil {
 		return "", errors.New("SSH host key not observed")
 	}
-	return result, nil
+	raw, e := base64.RawStdEncoding.Strict().DecodeString(string(match[1]))
+	if e != nil || len(raw) != 32 {
+		return "", errors.New("invalid SSH host key evidence")
+	}
+	return hex.EncodeToString(raw), nil
 }
 func ParseReport(raw, debug []byte) (Report, error) {
 	var out Report
@@ -165,35 +164,57 @@ func Arguments(alias string) ([]string, error) {
 	if !aliasPattern.MatchString(alias) {
 		return nil, errors.New("invalid local SSH alias")
 	}
-	return []string{"-T", "-v", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oControlMaster=no", "-oControlPath=none", "-oConnectTimeout=5", "-oConnectionAttempts=1", "--", alias, "sh -s"}, nil
+	return []string{"-T", "-v", "-oBatchMode=yes", "-oFingerprintHash=sha256", "-oVerifyHostKeyDNS=no", "-oForwardX11=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oPermitLocalCommand=no", "-oControlMaster=no", "-oControlPath=none", "-oConnectTimeout=5", "-oConnectionAttempts=1", "--", alias, "sh -s"}, nil
 }
 
-type limited struct{ bytes.Buffer }
+// Keep the io.Writer limit on every copy path (including io.ReaderFrom).
+type limited []byte
+
+func (b *limited) Bytes() []byte { return *b }
 
 func (b *limited) Write(p []byte) (int, error) {
-	if len(p) > 65536-b.Len() {
+	if len(p) > 65536-len(*b) {
 		return 0, fmt.Errorf("gateway observation too large")
 	}
-	return b.Buffer.Write(p)
+	*b = append(*b, p...)
+	return len(p), nil
 }
 func Probe(ctx context.Context, alias string) (Report, error) {
+	return ProbePinned(ctx, alias, "")
+}
+func ProbePinned(ctx context.Context, alias, expected string) (Report, error) {
 	args, e := Arguments(alias)
 	if e != nil {
 		return Report{}, e
 	}
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(c, "/usr/bin/ssh", args...)
+	raw, debug, e := runPinnedLAN(sshCommand(c, args), probeScript, expected)
+	if e != nil {
+		return Report{}, e
+	}
+	return ParseReport(raw, debug)
+}
+
+func sshCommand(ctx context.Context, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/usr/bin/ssh", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "HOME=" + os.Getenv("HOME"), "SSH_AUTH_SOCK=" + os.Getenv("SSH_AUTH_SOCK")}
-	cmd.Stdin = strings.NewReader(probeScript)
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func readSSH(ctx context.Context, args []string, script string) ([]byte, []byte, error) {
+	c, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := sshCommand(c, args)
+	cmd.Stdin = strings.NewReader(script)
 	var out, debug limited
 	cmd.Stdout = &out
 	cmd.Stderr = &debug
-	cmd.WaitDelay = time.Second
-	if e = cmd.Run(); e != nil {
-		return Report{}, errors.New("SSH connection or read-only gateway probe failed")
+	if e := cmd.Run(); e != nil {
+		return nil, nil, errors.New("SSH connection or read-only gateway probe failed")
 	}
-	return ParseReport(out.Bytes(), debug.Bytes())
+	return out.Bytes(), debug.Bytes(), nil
 }
 
 // SeparateForwardingCandidate checks only the independently observed Linux
