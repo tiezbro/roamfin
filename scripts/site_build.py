@@ -42,7 +42,8 @@ FILES = (
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
     "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",
-    "desktop/Sources/FinScene.swift", "desktop/Sources/GenericProfile.swift", "desktop/Sources/GatewayDeployment.swift",
+    "desktop/Sources/FinPlayback.swift", "desktop/Sources/FinScene.swift",
+    "desktop/Sources/GenericProfile.swift", "desktop/Sources/GatewayDeployment.swift",
     "desktop/Sources/GatewayDeploymentState.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",
 )
 # Match the address exclusions in desktop/Agent/feed.go and route/msroute.c.

@@ -78,7 +78,8 @@ func configuredService(ctx context.Context, args []string, out io.Writer) error 
 		if e != nil {
 			return e
 		}
-		return serve(ctx, gatewayservice.StateDir, bind, cfg.Base, pub)
+		poll := publisherPoll(time.Duration(cfg.TTLSeconds)*time.Second, time.Duration(cfg.IntervalSeconds)*time.Second)
+		return serve(ctx, gatewayservice.StateDir, bind, cfg.Base, pub, poll)
 	default:
 		return errors.New("unsupported service component")
 	}

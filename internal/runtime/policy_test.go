@@ -193,3 +193,22 @@ func TestGateExplicitPreservedExit(t *testing.T) {
 		})
 	}
 }
+
+func TestPhysicalEvidenceRejectsUnusableHosts(t *testing.T) {
+	f := setup(t)
+	for _, tc := range []struct{ gateway, source, prefix string }{
+		{"198.18.0.1", "198.18.0.2", "198.18.0.0/24"},
+		{"100.64.0.1", "100.64.0.2", "100.64.0.0/24"},
+		{"192.168.77.255", "192.168.77.2", "192.168.77.0/24"},
+		{"192.168.77.1", "192.168.77.0", "192.168.77.0/24"},
+		{"192.168.77.1", "192.168.77.2", "0.0.0.0/0"},
+	} {
+		f.l.Gateway, f.l.Source, f.l.Prefix = tc.gateway, tc.source, tc.prefix
+		if got := MatchLocation(f.base, f.l, f.now); got != Waiting {
+			t.Errorf("%v classified as %s", tc, got)
+		}
+		if _, e := f.authorize(&Gate{Epoch: 2}); e == nil {
+			t.Errorf("%v authorized routes", tc)
+		}
+	}
+}

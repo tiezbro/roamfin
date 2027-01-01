@@ -96,3 +96,25 @@ func TestSessionManualTarget(t *testing.T) {
 		t.Fatal(s, e)
 	}
 }
+
+func TestSessionRejectsConflictingSelectionAndAmbiguousTarget(t *testing.T) {
+	const target, ip = "nExampleGateway", "100.101.102.1"
+	m := makeStatus(1, "100.101.102.10")
+	peer := func(id, address string, offered bool) any {
+		return map[string]any{"ID": id, "TailscaleIPs": []string{address}, "Online": true, "ExitNodeOption": offered}
+	}
+	peers := map[string]any{"one": peer(target, ip, true)}
+	m["Peer"] = peers
+	check := func(prefs string) {
+		t.Helper()
+		raw, _ := json.Marshal(m)
+		if _, e := ParseSession(raw, []byte(prefs), target, ip); e == nil {
+			t.Error("ambiguous exit accepted")
+		}
+	}
+	check(`{"WantRunning":true,"ExitNodeID":"nExampleGateway","ExitNodeIP":"100.101.102.25"}`)
+	for _, other := range []any{peer("nOther", ip, true), peer(target, "100.101.102.25", true), peer(target, ip, false)} {
+		peers["two"] = other
+		check(`{"WantRunning":true,"CorpDNS":true}`)
+	}
+}

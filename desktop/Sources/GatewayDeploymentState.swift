@@ -115,15 +115,17 @@ struct GatewayDeploymentState {
         let url: URL
         let artifact: String
         var applied = false
+        var statusOnly = false
         var repairStatus: String?
         var publisher: String?
-        var canApply: Bool { !applied && proposal.expires > Int64(Date().timeIntervalSince1970) }
+        var canApply: Bool { !applied && !statusOnly && proposal.expires > Int64(Date().timeIntervalSince1970) }
     }
 
     var inputs = Inputs() {
         didSet { if inputs != oldValue { clearPlan() } }
     }
     private(set) var plan: Selection?
+    private var checkedDigests = Set<String>()
     var message = ""
     // A manual edit detaches the key from the receipt, even if the text is identical.
     private var manualPublisher = ""
@@ -149,8 +151,8 @@ struct GatewayDeploymentState {
         inputs = Inputs(baseID:value.plan.config.baseId, endpoint:value.plan.config.endpoint, host:value.host.address,
                         port:String(value.host.port), pin:value.host.hostKeySHA256, architecture:value.plan.architecture)
         manualPublisher = ""
-        plan = Selection(proposal:proposal, url:url, artifact:value.plan.artifactSHA256)
-        message = "已打开本机计划，尚未执行。CLI 会重新验证计划摘要；可核查历史事务。"
+        plan = Selection(proposal:proposal, url:url, artifact:value.plan.artifactSHA256, statusOnly:checkedDigests.contains(digest))
+        message = plan?.statusOnly == true ? "此计划已提交或核查过。请核查事务，勿重复安装。" : "已打开本机计划。CLI 会重新验证计划摘要；可核查历史事务。"
     }
 
     mutating func beginPreparation() -> UUID {
@@ -166,12 +168,18 @@ struct GatewayDeploymentState {
             message = "预检或暂存失败。检查账号、SSH 主机指纹、规则端点及网关存储；没有授权安装。"
             return
         }
-        plan = Selection(proposal:result, url:url, artifact:artifact)
+        plan = Selection(proposal:result, url:url, artifact:artifact, statusOnly:checkedDigests.contains(result.digest))
         message = "已暂存制品和计划；尚未安装任何服务。"
     }
 
     mutating func beginVerification() -> UUID {
         generation = UUID()
+        // A lost response cannot distinguish a failed request from a committed install.
+        // Keep status lookup available even if the same proposal is reopened mid-flight.
+        if let digest = plan?.proposal.digest {
+            checkedDigests.insert(digest)
+            plan?.statusOnly = true
+        }
         plan?.publisher = nil
         plan?.repairStatus = nil
         message = ""

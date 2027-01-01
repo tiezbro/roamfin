@@ -335,7 +335,7 @@ private struct SignedMemberSetup: View {
             if let checked, checked.status == (saving ? "profile-saved-not-authorized" : "signature-verified") {
                 result = checked
                 message = saving ? "已保存本机配置 · 仍需授权和部署" : "签名通过 · 尚未保存或授权"
-                if saving { sourceChecked = false }
+                if saving { sourceChecked = false; s.refresh() }
             } else {
                 result = nil; sourceChecked = false
                 message = "未通过。请核对文件、独立来源、有效期、现有配置及本机身份。"
@@ -401,14 +401,17 @@ private struct SignedMemberSetup: View {
 }
 
 struct BaseSetupPage:View {
+    @EnvironmentObject private var s:Store
     let joining:Bool
     var body:some View {
         Detail{
             IdentityPreflight()
-            if joining {SignedMemberSetup()} else {
+            if joining {SignedMemberSetup()} else if s.canConfigureGateway {
                 LegacyMigrationPreview()
                 AdminProfileSetup()
                 DisclosureGroup("旧版预检草稿（可选）"){AdminFields(creating:true)}.padding(.vertical,8)
+            } else {
+                Hint(s.hasGeneric ? "成员配置不提供管理员设置或网关部署。" : "等待核实本机身份及配置。请连接 Tailscale 后刷新。","lock")
             }
         }
     }

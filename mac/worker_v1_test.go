@@ -59,7 +59,10 @@ func TestWorkerV1RechecksNetwork(t *testing.T) {
 	want := workerNetworkFixture()
 	start := time.Unix(1000, 0)
 	now := start.Add(5 * time.Second)
-	c := rt.Candidate{Gateway: want.path.Gateway, Interface: want.path.Interface, Source: want.path.Source, ExpiresAt: start.Add(rt.EvidenceLifetime)}
+	c := rt.Candidate{Gateway: want.path.Gateway, Interface: want.path.Interface, Source: want.path.Source, AuthorizedAt: start, ExpiresAt: start.Add(rt.EvidenceLifetime)}
+	if want.matchesCandidate(c, want, start.Add(-time.Second)) {
+		t.Fatal("clock rollback during apply extended route authority")
+	}
 	if !want.matchesCandidate(c, want, now) || want.matchesCandidate(c, want, c.ExpiresAt) {
 		t.Fatal("unchanged evidence must be accepted only before expiry")
 	}

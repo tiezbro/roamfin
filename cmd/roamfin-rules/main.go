@@ -24,7 +24,13 @@ import (
 	"github.com/tiezbro/roamfin/internal/ruleservice"
 )
 
-func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey) error {
+// Leave time for both the next observation and the independent serve poll.
+// A capture may already be one observation interval old when watch reads it.
+func publisherPoll(ttl, interval time.Duration) time.Duration {
+	return min(30*time.Second, ttl/6, ttl/2-interval)
+}
+
+func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey, poll time.Duration) error {
 	if e := ruleservice.ValidateBind(bind); e != nil {
 		return e
 	}
@@ -50,7 +56,7 @@ func serve(ctx context.Context, dir, bind, base string, key ed25519.PublicKey) e
 	// Explicit private IP binding and required verified client certificate,
 	// even when the underlying Tailnet sharing policy is broader.
 	go func() { result <- s.Serve(tls.NewListener(listener, tlsConfig)) }()
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
 		select {
@@ -151,7 +157,9 @@ func main() {
 		}
 		return
 	}
-	if e := run(os.Args[1:], os.Stdout, func(dir, bind, base string, key ed25519.PublicKey) error { return serve(ctx, dir, bind, base, key) }); e != nil {
+	if e := run(os.Args[1:], os.Stdout, func(dir, bind, base string, key ed25519.PublicKey) error {
+		return serve(ctx, dir, bind, base, key, 10*time.Second)
+	}); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}

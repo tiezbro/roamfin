@@ -13,7 +13,7 @@ struct RouteMap {
     let links:[Edge]
 
     init(_ r:Reading,profile:Profile,bound:Bool=true,now:Date=Date()) {
-        let ready=r.stamp.map{ now.timeIntervalSince($0) >= 0 && now.timeIntervalSince($0) <= 90 } == true && r.device != "—"
+        let ready=r.fresh(at:now) && r.device != "—"
         let attached=ready && bound && r.isOffice
         let active=ready && r.usingExit
         let usesBase=active && bound && r.exit == profile.exitID && r.tailnet.exit?.ipv4 == profile.exitIP

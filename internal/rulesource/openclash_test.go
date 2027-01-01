@@ -72,3 +72,19 @@ func TestActiveOpenClashEvidence(t *testing.T) {
 		t.Fatal("unverified additional predicate accepted")
 	}
 }
+
+func TestNoDirectEvidenceAfterTerminalVerdict(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	raw := string(activeFixture(t, true, false))
+	for _, chain := range []string{"base", "openclash"} {
+		start := `{"rule":{"chain":"` + chain + `","expr":[`
+		terminal := start + `{"counter":{}},{"return":null}],"family":"inet","table":"fw4"}},`
+		input := strings.Replace(raw, start, terminal+start, 1)
+		if input == raw {
+			t.Fatal("fixture did not contain chain")
+		}
+		if _, err := ActiveOpenClash("00000000000000000000000000000001", 1, now, time.Hour, []byte(input)); err == nil {
+			t.Errorf("accepted unreachable direct rule in %s", chain)
+		}
+	}
+}

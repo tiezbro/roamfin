@@ -124,8 +124,8 @@ enum Sheet:Identifiable {
 @MainActor final class Store:ObservableObject {
     @Published var page:Page? = .overview
     @Published var incomingProfileURL: URL?
-    @Published var genericProfile: GenericProfileStatus?
     @Published var last=Reading()
+    var genericProfile:GenericProfileStatus? {last.genericProfile}
     @Published var settings=Profile()
     @Published var loading=false
     @Published var busy=false
@@ -144,9 +144,14 @@ enum Sheet:Identifiable {
     @Published var logType=0
     private let pathMonitor=NWPathMonitor()
     private var pathUpdate:Task<Void,Never>?
+    private var refreshPending=false
     var preview=false
     var readOnly:Bool { !preview && !ServiceController.canManage }
-    var hasGeneric:Bool {genericProfile?.profileStatus=="profile-saved"}
+    var hasGeneric:Bool {genericProfile?.saved == true}
+    var canConfigureGateway:Bool {
+        guard let profile=genericProfile, profile.protocolVersion == 1 else{return false}
+        return (profile.profileStatus == "unbound" && profile.profileRole == nil) || profile.administrator
+    }
     var evidenceProfile:Profile {
         var p=settings
         if hasGeneric{
@@ -160,7 +165,7 @@ enum Sheet:Identifiable {
     var displayMode:NetMode {hasGeneric ? (genericProfile?.profileMode=="preserve-exit" ? .split : NetMode(rawValue:genericProfile?.profileMode ?? "direct") ?? .direct) : settings.mode}
     var selectedNode:Node? {evidenceBound ? last.nodes.first{$0.id==evidenceProfile.exitID && $0.ip==evidenceProfile.exitIP}:nil}
     var diagnosticKeys:[String] {hasGeneric && !evidenceProfile.exitIP.isEmpty ? ["网关连接","DNS 解析","百度","Google","ChatGPT"] : Probe.keys}
-    var genericRuntimeReady:Bool {hasGeneric && genericProfile?.workerFresh()==true && genericProfile?.agentFresh()==true && genericProfile?.runtimeState != "stopped" && genericProfile?.runtimeState != "identity-unavailable"}
+    var genericRuntimeReady:Bool {hasGeneric && last.good}
     var suspended:Bool {last.paused || !last.running}
     init(){
         #if RENDER
@@ -188,11 +193,12 @@ enum Sheet:Identifiable {
         }
     }
     func refresh(){
-        guard !loading && !preview else{return}
+        guard !preview else{return}
+        guard !loading else{refreshPending=true;return}
         loading=true
         uiLogin=SMAppService.mainApp.status == .enabled
         Task {
-            let (profile,reading,logs,generic)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[RuntimeLogRow],GenericProfileStatus?) in
+            let (profile,reading,logs)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[RuntimeLogRow]) in
                 let conf=Local.path("settings.json")
                 var cfg=Profile(), bad=false
                 if ServiceController.canManage && Local.exists(conf){
@@ -206,9 +212,10 @@ enum Sheet:Identifiable {
                     .installation:Local.lastLines(Local.path("install-verify.log")),
                     .worker:Local.lastLines(URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log"))
                 ])
-                return (cfg,r,logs,generic)
+                return (cfg,r,logs)
             }.value
-            last=reading;settings=profile;logRows=logs;genericProfile=generic;loading=false
+            last=reading;settings=profile;logRows=logs;loading=false
+            if refreshPending {refreshPending=false;refresh()}
         }
     }
     func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){

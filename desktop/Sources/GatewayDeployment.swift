@@ -25,7 +25,7 @@ struct GatewayDeployment: View {
     }
     struct Observation: Decodable { let fingerprint: String; let platform: String; let architecture: String }
     private func probe() {
-        guard !s.preview, !alias.isEmpty, !busy else{return}
+        guard s.canConfigureGateway, !s.preview, !alias.isEmpty, !busy else{return}
         let generation=deployment.generation, requestedAlias=alias
         let args=["inspect-gateway","--alias",requestedAlias]
         busy=true
@@ -54,7 +54,7 @@ struct GatewayDeployment: View {
         let request=args
         let generation=deployment.generation
         s.confirm("创建专用网关服务账号？","目标 "+inputs.host+":"+inputs.port+"；仅创建非登录 roamfin 用户及组，复用已有匹配账号，不安装服务、不修改网络。制品 SHA-256："+entry.sha256,action:"创建并核验"){
-            guard generation==deployment.generation,!busy else{return}
+            guard s.canConfigureGateway,generation==deployment.generation,!busy else{return}
             busy=true
             Task{
                 let ok=await Task.detached(priority:.utility){
@@ -69,7 +69,7 @@ struct GatewayDeployment: View {
     private func prepare() {
         guard inputs.preparationIssue == nil,!busy,!s.preview else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Gateway-Proposal.json"
-        guard panel.runModal() == .OK,let url=panel.url else{deployment.clearPlan();return}
+        guard panel.runModal() == .OK,s.canConfigureGateway,let url=panel.url else{deployment.clearPlan();return}
         let generation=deployment.beginPreparation()
         guard let data=try? Data(contentsOf:Local.resource("gateway/manifest.json")),
               let manifest=try? JSONDecoder().decode(Manifest.self,from:data),manifest.schema==1,
@@ -95,7 +95,7 @@ struct GatewayDeployment: View {
         }
     }
     private func apply(_ confirmed: UUID) {
-        guard !s.preview,!busy,deployment.generation==confirmed,let plan=deployment.plan,plan.canApply else{return}
+        guard s.canConfigureGateway,!s.preview,!busy,deployment.generation==confirmed,let plan=deployment.plan,plan.canApply else{return}
         var args=["gateway-apply","--proposal",plan.url.path,"--digest",plan.proposal.digest]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
@@ -111,7 +111,7 @@ struct GatewayDeployment: View {
         }
     }
     private func status(_ selected: UUID) {
-        guard !s.preview,!busy,deployment.generation==selected,let plan=deployment.plan else{return}
+        guard s.canConfigureGateway,!s.preview,!busy,deployment.generation==selected,let plan=deployment.plan else{return}
         var args=["gateway-status","--proposal",plan.url.path,"--digest",plan.proposal.digest]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
@@ -223,7 +223,7 @@ struct RuleEnrollmentControls: View {
                     return rc==0
                 }.value
                 busy=false;message=ok ? "设备签名证书已验证并保存；可同步规则。" : "证书未保存：签名、权限、有效期或设备绑定不一致。"
-                if ok { s.genericProfile=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value }
+                if ok { s.refresh() }
             }
         }
     }
@@ -254,7 +254,7 @@ struct GatewayAdminControls: View {
         proposalURL=url;digest=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
     }
     private func perform(_ action:String,extra:[String]){
-        guard !busy,!s.preview,let file=proposalURL,!digest.isEmpty else{return}
+        guard s.genericProfile?.administrator == true,!busy,!s.preview,let file=proposalURL,!digest.isEmpty else{return}
         var args=[action,"--proposal",file.path,"--digest",digest]+extra
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
@@ -344,7 +344,7 @@ struct GenericManagementAliases: View {
     @State private var message=""
     struct Observation:Decodable{let platform:String;let architecture:String;let fingerprint:String;let root:Bool;let serviceManager:String}
     private func verify(_ alias:String){
-        guard !alias.isEmpty,!busy,!s.preview else{return}
+        guard s.genericProfile?.administrator == true,!alias.isEmpty,!busy,!s.preview else{return}
         busy=true
         Task{
             let result=await Task.detached(priority:.utility){() -> Observation? in
@@ -357,7 +357,7 @@ struct GenericManagementAliases: View {
         }
     }
     private func save(){
-        guard !busy,!s.preview else{return}
+        guard s.genericProfile?.administrator == true,!busy,!s.preview else{return}
         let request=["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit]
         busy=true
         Task{
@@ -369,7 +369,7 @@ struct GenericManagementAliases: View {
         }
     }
     private func path(){
-        guard !busy,!s.preview else{return}
+        guard s.genericProfile?.administrator == true,!busy,!s.preview else{return}
         busy=true
         Task{
             let state=await Task.detached(priority:.utility){() -> String? in

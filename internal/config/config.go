@@ -52,7 +52,7 @@ func (p Profile) localSamples(signed []contract.NetworkSample) []contract.Networ
 	return p.LocalSamples
 }
 func (p Profile) validateStructure(uid uint32, observed identity.Observation, now time.Time, historic bool) error {
-	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitIPv4 == observed.IPv4.String() {
+	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitID == observed.DeviceID || p.Base.ExitIPv4 == observed.IPv4.String() {
 		return errors.New("profile or local identity invalid")
 	}
 	switch p.Preferences.Mode {
@@ -69,6 +69,9 @@ func (p Profile) validateStructure(uid uint32, observed identity.Observation, no
 			return errors.New("administrator must not use member document")
 		}
 		return nil
+	}
+	if p.Binding.Role == contract.SharedExit && (len(p.Base.Samples) != 0 || len(p.LocalSamples) != 0) {
+		return errors.New("shared exit cannot register trusted entrances")
 	}
 	if p.TeamRevision == 0 || len(p.TeamDocument) == 0 || p.TeamExpires == 0 {
 		return errors.New("member document missing")

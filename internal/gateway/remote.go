@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -215,16 +214,19 @@ func ApplyRemote(ctx context.Context, p RemoteProposal, approved string, now tim
 	if e != nil {
 		return nil, e
 	}
-	// The root installer returns real mTLS receipt, not just a process status.
+	if !validHealthReceipt(raw, p.Plan.Config.Source) {
+		return nil, errors.New("gateway apply returned no verified health receipt")
+	}
+	return raw, nil
+}
+
+func validHealthReceipt(raw []byte, source string) bool {
 	var health struct {
 		Revision  uint64 `json:"revision"`
 		Source    string `json:"source"`
 		Publisher string `json:"publisherPublicKey"`
 	}
-	if json.Unmarshal(raw, &health) != nil || health.Revision == 0 || health.Source != p.Plan.Config.Source || !lowerSHA.MatchString(health.Publisher) {
-		return nil, fmt.Errorf("gateway apply returned no verified health receipt")
-	}
-	return raw, nil
+	return json.Unmarshal(raw, &health) == nil && health.Revision > 0 && health.Source == source && lowerSHA.MatchString(health.Publisher)
 }
 
 func RemoteStatus(ctx context.Context, p RemoteProposal, approved string, run RemoteCommand) ([]byte, error) {
@@ -242,14 +244,23 @@ func RemoteStatus(ctx context.Context, p RemoteProposal, approved string, run Re
 		return nil, e
 	}
 	var v struct {
-		Status string `json:"status"`
-		Task   string `json:"taskId"`
+		Status string          `json:"status"`
+		Task   string          `json:"taskId"`
+		Health json.RawMessage `json:"health"`
 	}
 	if json.Unmarshal(raw, &v) != nil || v.Task != p.Plan.Task {
 		return nil, errors.New("unexpected transaction status")
 	}
 	switch v.Status {
-	case "guard-not-acknowledged", "pending-recovery-or-install", "rolled-back", "committed":
+	case "committed":
+		if !validHealthReceipt(v.Health, p.Plan.Config.Source) {
+			return nil, errors.New("invalid committed gateway health receipt")
+		}
+		return raw, nil
+	case "guard-not-acknowledged", "pending-recovery-or-install", "rolled-back":
+		if v.Health != nil {
+			return nil, errors.New("unexpected health receipt for uncommitted gateway")
+		}
 		return raw, nil
 	}
 	return nil, errors.New("unknown gateway transaction status")

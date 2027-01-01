@@ -132,20 +132,28 @@ func ReadSession(u User, targetID, targetIP string) (Session, error) {
 // narrow official option. No DNS, route-acceptance, auth or unrelated prefs
 // are changed.
 func ChangeExit(u User, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool) error {
+	return ChangeExitChecked(u, expected, targetID, targetIP, expectedSelection, selectTarget, func() bool { return true })
+}
+
+// ChangeExitChecked also verifies the caller's time-sensitive policy after
+// reading status and preferences, immediately before invoking set.
+func ChangeExitChecked(u User, expected Observation, targetID, targetIP, expectedSelection string, selectTarget bool, ready func() bool) error {
 	s, e := ReadSession(u, targetID, targetIP)
-	if e != nil || s.Observation.DeviceID != expected.DeviceID || s.Observation.TailnetID != expected.TailnetID || s.SelectedID != expectedSelection {
+	if e != nil || s.Observation != expected || s.SelectedID != expectedSelection {
 		return errors.New("exit selection or identity changed")
 	}
+	option := "--exit-node="
 	if selectTarget {
 		if expectedSelection != "" || !s.TargetOffered || !s.TargetOnline || !s.DNSReady {
 			return errors.New("exit not verified")
 		}
-		_, e = userCommand(u, "set", "--exit-node="+targetIP)
-	} else {
-		if expectedSelection != targetID {
-			return errors.New("cannot release unrelated exit")
-		}
-		_, e = userCommand(u, "set", "--exit-node=")
+		option += targetIP
+	} else if expectedSelection != targetID {
+		return errors.New("cannot release unrelated exit")
 	}
+	if ready == nil || !ready() {
+		return errors.New("exit policy changed")
+	}
+	_, e = userCommand(u, "set", option)
 	return e
 }

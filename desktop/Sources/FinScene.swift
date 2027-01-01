@@ -5,19 +5,18 @@ struct FinScene: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.colorScheme) private var scheme
     @AppStorage("reduceMotion") private var reduceMotion = false
-    @State private var start: Date?
+    @State private var playback = FinPlayback()
 
-    private var still: Bool { systemReduceMotion || reduceMotion }
+    private var still: Bool { FinPlayback.reduced(system:systemReduceMotion, app:reduceMotion) }
 
     private func play() {
-        guard !still, start == nil else { return }
-        start = Date()
+        playback.play(reduced:still)
     }
 
     var body: some View {
         Button(action: play) {
-            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: start == nil || still)) { tick in
-                let elapsed = still ? 0 : start.map { tick.date.timeIntervalSince($0) } ?? 0
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: playback.start == nil || still)) { tick in
+                let elapsed = playback.elapsed(at:tick.date, reduced:still)
                 Canvas { context, size in
                     FinArt(dark: scheme == .dark).draw(context, size: size, time: elapsed)
                 }
@@ -30,6 +29,7 @@ struct FinScene: View {
         .buttonStyle(.plain)
         .accessibilityLabel("播放 Roamfin 鱼鳍动效")
         .accessibilityHidden(still)
+        .disabled(still)
         .allowsHitTesting(!still)
         .onHover { inside in if inside { play() } }
         .onKeyPress(keys: [.return, .space], phases: .down) { _ in
@@ -38,12 +38,12 @@ struct FinScene: View {
             return .handled
         }
         .onAppear { play() }
-        .onChange(of: still) { if still { start = nil } }
-        .onDisappear { start = nil }
-        .task(id: start) {
-            guard let stamp = start else { return }
-            try? await Task.sleep(for: .milliseconds(1390))
-            if !Task.isCancelled, start == stamp { start = nil }
+        .onChange(of: still) { if still { playback.stop() } }
+        .onDisappear { playback.stop() }
+        .task(id: playback.start) {
+            guard let stamp = playback.start else { return }
+            try? await Task.sleep(for: .milliseconds(FinPlayback.milliseconds))
+            if !Task.isCancelled { playback.finish(stamp) }
         }
     }
 }
@@ -156,7 +156,7 @@ private struct FinArt {
         mid.closeSubpath()
         swell(mid, progress: time/1.18, thickness: 3)
 
-        let t = time/1.39
+        let t = time/FinPlayback.duration
         if t > 0.4 && t < 0.94 {
             var splash = ctx
             let u = (t-0.4)/0.54

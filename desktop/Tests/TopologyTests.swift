@@ -27,12 +27,23 @@ import Foundation
         r.internet="utun7"; r.subnet="utun7"
         precondition(map().egress == .tunnel && map().subnet == .tunnel && map().base == .tunnel)
         precondition(map().domestic == .local && r.headline=="智能分流")
-        r.genericSplitActive=false
+        r.gateway=profile.officeGateway; r.mac=profile.officeMAC
+        let now=Int64(Date().timeIntervalSince1970)
+        var evidence:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileRole":"team-member",
+            "profileMode":"split","profileExitId":profile.exitID,"profileExitIPv4":profile.exitIP,
+            "profileLocation":"away","profileObservedGateway":r.gateway,"profileObservedMac":r.mac,
+            "workerObservedAt":now,"agentObservedAt":now,"agentState":"split lease published",
+            "ruleSample":"1.1.1.0","ruleExpires":now+3600,"ruleRevision":7,"ruleCount":1]
+        func generic() throws -> GenericProfileStatus {
+            try JSONDecoder().decode(GenericProfileStatus.self,from:JSONSerialization.data(withJSONObject:evidence))
+        }
+        r.genericProfile=try generic()
         precondition(!r.split,"legacy route count must not activate generic split")
-        r.genericSplitActive=true;r.managed=0
+        evidence["runtimeState"]="route-active"
+        r.genericProfile=try generic();r.managed=0
         precondition(r.split,"fresh generic worker and sample route establish split display")
         r.branch="—";precondition(!r.split && map().domestic == .unknown)
-        r.branch="en0";r.genericSplitActive=nil;r.managed=4302
+        r.branch="en0";r.genericProfile=nil;r.managed=4302
         r.tailnet=try ts(online:true,accept:false)
         precondition(map().subnet == .unknown)
         r.exit="different-node";r.tailnet=try ts(online:true,accept:true,other:true)

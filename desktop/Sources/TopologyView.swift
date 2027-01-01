@@ -41,7 +41,7 @@ private struct LinkArt:View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("reduceMotion") private var still=false
     var body:some View {
-        let staticOnly=systemReduce || still || phase != .active || edges.allSatisfy{$0.kind == .unknown}
+        let staticOnly=FinPlayback.reduced(system:systemReduce,app:still) || phase != .active || edges.allSatisfy{$0.kind == .unknown}
         TimelineView(.animation(minimumInterval:1.0/18,paused:staticOnly)){ tick in
             Canvas { c,size in
                 let step=tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:2.25)

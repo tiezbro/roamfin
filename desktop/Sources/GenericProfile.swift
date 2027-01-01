@@ -5,20 +5,10 @@ import UniformTypeIdentifiers
 // legacy service protection; the attested v1 worker has its own status.
 struct GenericModeControls: View {
     @EnvironmentObject private var s: Store
-    @State private var status: GenericProfileStatus?
     @State private var busy = false
     @State private var message = ""
-    private func refresh() {
-        guard !s.preview, !busy else { return }
-        busy = true
-        Task {
-            status = await Task.detached(priority: .utility) { GenericProfileStatus.read() }.value
-            s.genericProfile=status
-            busy = false
-        }
-    }
     private func change(_ mode: String, fallback: Bool) {
-        guard let revision = (s.genericProfile ?? status)?.profileRevision, !busy, !s.preview else { return }
+        guard s.hasGeneric, let revision = s.genericProfile?.profileRevision, !busy, !s.preview else { return }
         let actions = ["mode","--mode",mode,"--expected-revision",String(revision),"--fallback="+String(fallback)]
         busy = true
         Task {
@@ -28,14 +18,14 @@ struct GenericModeControls: View {
             }.value
             message = ok ? "偏好已保存；只有获准运行的后台才能应用。" : "未保存，配置或身份可能已变化。"
             busy = false
-            refresh()
+            s.refresh()
         }
     }
     var body: some View {
-        if let value = s.genericProfile ?? status, value.profileStatus == "profile-saved" {
+        if let value = s.genericProfile, value.saved {
             BoxGroup("通用 Base Network 模式", foot:"设置保存至本机通用配置。路由启用仍需要已授权的 v1 后台；旧版站点服务不受这些偏好影响。"){
                 Item(value.profileName ?? "Base Network", value.runtimeState == "not-activated" ? "尚未激活后台" : "需以实际运行状态为准","network"){
-                    Button("刷新"){refresh()}.disabled(busy)
+                    Button("刷新"){s.refresh()}.disabled(busy || s.loading || s.preview)
                 }
                 Line()
                 ForEach(NetMode.allCases){mode in
@@ -67,14 +57,11 @@ struct GenericModeControls: View {
         } else if busy {
             ProgressView().controlSize(.small).padding(6)
         }
-        // No production access in RENDER previews.
-        Color.clear.frame(height:0).onAppear{refresh()}
     }
 }
 
 struct GenericRulesSync: View {
     @EnvironmentObject private var s: Store
-    @State private var status: GenericProfileStatus?
     @State private var busy = false
     @State private var message = ""
     private struct RuleProbe: Decodable {
@@ -119,7 +106,7 @@ struct GenericRulesSync: View {
         }
     }
     var body: some View {
-        if let value=s.genericProfile ?? status, value.profileStatus == "profile-saved" {
+        if let value=s.genericProfile, value.saved {
             BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
                 Item("规则证书", enrollmentDetail(value)){Tail(enrollmentLabel(value))}
                 Line()
@@ -137,18 +124,14 @@ struct GenericRulesSync: View {
                                 return rc==0
                             }.value
                             message=ok ? "已核实签名规则；未更改路由":"同步未完成，请检查证书、权限与服务。"
-                            status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status
+                            s.refresh()
                             busy=false
                         }
                     }.disabled(busy || s.preview)
                 }
             }
         }
-        if (s.genericProfile ?? status)?.profileRole=="administrator"{GatewayAdminControls()}
-        Color.clear.frame(height:0).onAppear{
-            guard !s.preview else{return}
-            Task{ status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value; s.genericProfile=status }
-        }
+        if s.genericProfile?.administrator == true {GatewayAdminControls()}
     }
 }
 
@@ -172,7 +155,7 @@ struct AdminProfileSetup: View {
         return here && (s.last.mac.isEmpty || s.last.gateway == "—") ? "未取得可信入口，请刷新网关信息或取消登记。" : nil
     }
     private func save(){
-        guard let peer=selected,validationIssue == nil,!busy,!s.preview else{return}
+        guard s.canConfigureGateway,let peer=selected,validationIssue == nil,!busy,!s.preview else{return}
         var args=["init-admin","--base",deployment.inputs.baseID,"--name",name,"--publisher",deployment.publisher,"--exit-id",peer.id,
                   "--exit-ip",peer.ipv4,"--endpoint",deployment.inputs.endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
         if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
@@ -185,6 +168,7 @@ struct AdminProfileSetup: View {
             }.value
             busy=false
             message=ok ? "管理员本机配置已保存 · 尚未部署或授权":"未保存，请检查字段和本机是否已有配置。"
+            if ok {s.refresh()}
         }
     }
     var body:some View{
@@ -231,16 +215,16 @@ struct AdminProfileSetup: View {
 
 struct GenericTrustEntrance: View {
     @EnvironmentObject private var s: Store
-    @State private var status:GenericProfileStatus?
     @State private var busy=false
     @State private var message=""
     var body:some View{
-        if status?.profileStatus=="profile-saved" && status?.profileRole != "shared-exit" {
+        if s.genericProfile?.canTrustEntrance == true {
             BoxGroup("通用配置可信入口",foot:"只在确定处于 Base Network 时登记 IP + MAC。已授权后台的策略变动需要重新核对，不会自动接管网络。"){
                 Item("当前物理网关",s.last.gateway+" · "+s.last.mac,"wifi.router"){
                     Button("登记此入口"){
                         let gateway=s.last.gateway, mac=s.last.mac
                         s.confirm("登记当前物理网关？","请确认你确实处于需要作为 Base Network 的网络。变更将使旧特权授权失效；如已有通用后台，须在网络诊断重新授权。",action:"登记"){
+                            guard s.genericProfile?.canTrustEntrance == true else{return}
                             busy=true
                             Task{
                                 let ok=await Task.detached(priority:.utility){
@@ -255,16 +239,11 @@ struct GenericTrustEntrance: View {
                 if !message.isEmpty{Hint(message).padding(12)}
             }
         }
-        Color.clear.frame(height:0).onAppear{
-            guard !s.preview else{return}
-            Task { status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value }
-        }
     }
 }
 
 struct GenericInstallControls: View {
     @EnvironmentObject private var s: Store
-    @State private var status:GenericProfileStatus?
     @State private var package:URL?
     @State private var digest=""
     @State private var busy=false
@@ -293,10 +272,6 @@ struct GenericInstallControls: View {
             }else{message="不能准备安装包。已有旧版本时须先走单独迁移流程。"}
         }
     }
-    private func refresh(){
-        guard !s.preview else{return}
-        Task{status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value}
-    }
     private func activate(){
         busy=true
         Task{
@@ -305,11 +280,11 @@ struct GenericInstallControls: View {
                 return rc==0
             }.value
             busy=false;message=ok ? "本机后台已响应":"后台未验证，未完成激活。请检查安装及迁移状态。"
-            refresh()
+            s.refresh()
         }
     }
     var body:some View{
-        if (s.genericProfile ?? status)?.profileStatus=="profile-saved"{
+        if let status=s.genericProfile, status.saved {
             BoxGroup("通用后台安装",foot:"先生成仅适用于本机配置的安装候选。干净安装不会覆盖既有站点版本；实际安装需在系统安装器中由管理员授权。"){
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
@@ -329,11 +304,11 @@ struct GenericInstallControls: View {
                     }.disabled(busy || s.preview)
                 }
                 Line()
-                Item("激活用户代理", status?.agentState ?? status?.runtimeState ?? "尚未验证","person.badge.shield.checkmark"){
-                    Button("检查后台"){refresh()}.disabled(busy || s.preview)
+                Item("激活用户代理", status.agentState ?? status.runtimeState ?? "尚未验证","person.badge.shield.checkmark"){
+                    Button("检查后台"){s.refresh()}.disabled(busy || s.loading || s.preview)
                     Button("激活…"){
                         s.confirm("激活通用用户代理？","将注册当前用户的后台服务；只使用已授权的通用配置，网络模式可能生效。",action:"激活"){activate()}
-                    }.disabled(busy || s.preview || status?.runtimeState == "not-activated" || status?.runtimeState == nil)
+                    }.disabled(busy || s.preview || !status.workerFresh() || status.runtimeState == "not-activated" || status.runtimeState == nil)
                 }
                 if let package{
                     Line()
@@ -342,10 +317,6 @@ struct GenericInstallControls: View {
                     }
                 }
             }
-        }
-        Color.clear.frame(height:0).onAppear{
-            guard !s.preview else{return}
-            Task{status=await Task.detached(priority:.utility){GenericProfileStatus.read()}.value}
         }
     }
 }

@@ -29,6 +29,7 @@ import SwiftUI
         r.here="192.168.50.23"; r.gateway=profile.officeGateway; r.mac=profile.officeMAC
         r.nodes=[Node(id:profile.exitID,name:"Studio Gateway",ip:profile.exitIP,online:true,
                       isExit:true,offers:[profile.officeCIDR],path:"在线 · 空闲")]
+        r.genericProfile = try! JSONDecoder().decode(GenericProfileStatus.self,from:Data(#"{"protocol":1,"profileStatus":"unbound"}"#.utf8))
         store.last=r
         store.page = .overview
     }
@@ -38,8 +39,7 @@ import SwiftUI
     populatePreview(store)
     let now=Int64(Date().timeIntervalSince1970)
     let data:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileName":"Example Studio","profileMode":"auto","profileRole":administrator ? "administrator":"shared-exit","profileRevision":1,"profileFallback":false,"runtimeState":"route-active","agentState":"split lease published","agentBuild":"fixture","profileExitId":Profile().exitID,"profileExitIPv4":Profile().exitIP,"profileLan":administrator ? [Profile().officeCIDR]:[],"profileLocation":administrator ? "base":"away","profileObservedGateway":store.last.gateway,"profileObservedMac":store.last.mac,"workerObservedAt":now,"agentObservedAt":now,"ruleRevision":7,"ruleCount":4302,"ruleExpires":now+3600,"ruleSample":"1.1.1.0","enrollmentStatus":"locally-verified"]
-    store.genericProfile=try! JSONDecoder().decode(GenericProfileStatus.self,from:JSONSerialization.data(withJSONObject:data))
-    store.last.genericSplitActive=true
+    store.last.genericProfile=try! JSONDecoder().decode(GenericProfileStatus.self,from:JSONSerialization.data(withJSONObject:data))
     store.last.total=4302
     store.last.managed=0
 }

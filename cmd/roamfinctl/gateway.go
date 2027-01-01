@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/config"
@@ -16,6 +17,19 @@ import (
 )
 
 type gatewayProbe func(context.Context, string) (gateway.Report, error)
+
+// Clean setup precedes the first publisher pin. Once a profile exists,
+// require its verified administrator role even for direct CLI invocations.
+func canConfigureGateway(probe identityProbe, now time.Time) bool {
+	u, o, probeErr := probe()
+	uid := uint32(u.UID)
+	st, err := config.UserStore(u.Home, uid, false)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	p, err := st.Load(uid, o, now)
+	return os.IsNotExist(err) || (probeErr == nil && err == nil && p.Binding.Role == contract.Administrator)
+}
 
 func inspectGateway(args []string, out io.Writer, probe gatewayProbe) error {
 	f := flag.NewFlagSet("inspect-gateway", flag.ContinueOnError)

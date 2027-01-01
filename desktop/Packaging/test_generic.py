@@ -58,6 +58,7 @@ ps(){
   elif [ "$*" = "-p $$ -o command=" ];then echo '/bin/bash fixture'
   elif [ "$*" = "-p 424242 -o uid=,comm=" ];then
     if [ -f "$TESTDIR/stop-pending" ] || [ ! -f "$TESTDIR/job" ];then return 1;fi
+    if [ -f "$TESTDIR/foreign-process" ];then echo '0 /unrelated';return 0;fi
     printf '0 %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
   else return 2;fi
 }
@@ -74,7 +75,7 @@ launchctl(){
       fi
       if [ -f "$TESTDIR/job" ];then
         printf 'program = %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
-        if [ -f "$TESTDIR/pid-lingers" ];then printf 'pid = 424242\n';fi
+        if [ ! -f "$TESTDIR/no-pid" ] && [ ! -f "$TESTDIR/old-no-pid-active" ] && { [ ! -f "$TESTDIR/stop-pending" ] || [ -f "$TESTDIR/pid-lingers" ]; };then printf 'pid = 424242\n';fi
       else return 113;fi;;
     bootstrap)
       if grep -q worker-v1 "$3"; then
@@ -82,10 +83,17 @@ launchctl(){
       if [ -f "$owner" ];then cp "$owner" "$TESTDIR/owner-observed";fi
       [ ! -f "$TESTDIR/deny" ] || return 1
       touch "$TESTDIR/job"
+      rm -f "$TESTDIR/old-no-pid-active"
       status_dir="$TESTDIR/private/var/db/roamfin-status"
       if [ ! -d "$status_dir" ]; then status_dir="$TESTDIR/private/var/run/roamfin"; fi
-      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" > "$status_dir/worker-status-v1.json"; fi
-      else [ ! -f "$TESTDIR/deny-old" ] || return 1; touch "$TESTDIR/job"; fi
+      state=observing
+      if [ -f "$TESTDIR/stopped" ]; then state=stopped; fi
+      if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s","state":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" "$state" > "$status_dir/worker-status-v1.json"; fi
+      else
+        [ ! -f "$TESTDIR/deny-old" ] || return 1
+        touch "$TESTDIR/job"
+        if [ -f "$TESTDIR/old-no-pid" ]; then touch "$TESTDIR/old-no-pid-active"; fi
+      fi
       ;;
     bootout) if [ -f "$TESTDIR/delay-stop" ] || [ -f "$TESTDIR/stop-stuck" ];then echo 3 > "$TESTDIR/stop-pending";else rm -f "$TESTDIR/job";fi;;
     *) exit 77;;
@@ -113,6 +121,12 @@ launchctl(){
         self.assertEqual(owner["operation"],"clean-install")
         self.assertEqual(owner["binding"],"a"*64)
         self.assertEqual(owner["build"],"fixture-build")
+    def test_clean_refuses_configured_but_unloaded_agent(self):
+        (self.fs/"legacy-busy").touch()
+        self.run_fixture(False)
+        self.assert_clean()
+        self.assertNotIn("bootstrap",(self.fs/"jobs").read_text())
+        self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
     def test_clean_install_with_group_writable_run_dir(self):
         (self.fs/"private/var/run").chmod(0o775)
         self.run_fixture(True)
@@ -146,6 +160,20 @@ launchctl(){
         for marker in ("deny","no-status"):
             flag=self.fs/marker;flag.touch()
             self.run_fixture(False);self.assert_clean();flag.unlink()
+    def test_registered_worker_without_pid_rolls_back(self):
+        (self.fs/"no-pid").touch()
+        self.run_fixture(False)
+        self.assert_clean()
+    def test_stopped_worker_status_rolls_back(self):
+        (self.fs/"stopped").touch()
+        self.run_fixture(False)
+        self.assert_clean()
+    def test_replaced_process_never_commits_or_stops_other_job(self):
+        (self.fs/"foreign-process").touch()
+        self.run_fixture(False)
+        self.assertNotIn("bootout",(self.fs/"jobs").read_text())
+        self.assertTrue((self.fs/"job").exists())
+        self.assertTrue((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
     def test_legacy_preserved_and_identity_failure(self):
         self.base.mkdir();sentinel=self.base/"do-not-touch";sentinel.write_text("legacy")
         self.run_fixture(False)
@@ -281,6 +309,15 @@ launchctl(){
         self.assertFalse(archive.exists())
         self.assertTrue(list((self.fs/"private/var/backups").glob("roamfin-v1.rollback.*")))
         self.assertTrue((self.fs/"job").exists())
+
+    def test_registered_but_not_running_legacy_rollback_reinstates_generic(self):
+        archive=self.migrated()
+        (self.fs/"old-no-pid").touch()
+        self.run_fixture(False,"rollback")
+        self.assertTrue((self.db/"attestation-v1.json").exists())
+        self.assertTrue((archive/"tools/roamfin").exists())
+        self.assertTrue((self.fs/"job").exists())
+        self.assertFalse((self.fs/"old-no-pid-active").exists())
 
     def test_post_success_rollback_failure_reinstates_generic(self):
         archive=self.migrated()

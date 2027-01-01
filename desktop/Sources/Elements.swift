@@ -106,7 +106,7 @@ struct Integration:View{
     @EnvironmentObject var s:Store
     var body:some View{
         if s.hasGeneric{
-            if !s.genericRuntimeReady {Hint("已保存通用配置；请在网络诊断中完成明确授权的后台安装与激活。","lock")}
+            if !s.genericRuntimeReady {Hint("请在网络诊断中核对通用后台状态与实际路由。","lock")}
         }else if s.readOnly{
             Hint("当前为只读版本，可查看本机与 Tailscale 状态。自动切换与路由管理需要使用本机配置重新构建。","lock")
         }else if s.last.version=="legacy" || s.last.version=="missing"{
@@ -147,7 +147,7 @@ struct Overview:View {
                             .frame(maxWidth:.infinity,alignment:.trailing)
                     }
                     VStack(alignment:.leading,spacing:7){
-                        StatusText(s.hasGeneric ? (s.genericRuntimeReady ? "通用后台已观察到":"通用配置 · 后台未激活") : r.autoStatus,s.hasGeneric ? (s.genericRuntimeReady ? .green:.orange) : (r.good ? .green:.orange))
+                        StatusText(r.autoStatus,r.good ? .green:.orange)
                         Text(r.headline).font(.system(size:30,weight:.bold,design:.rounded)).lineLimit(1).minimumScaleFactor(0.75)
                         Text(subtitle).font(.system(size:13)).foregroundStyle(.secondary).lineLimit(2)
                         HStack(spacing:9){

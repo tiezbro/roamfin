@@ -239,3 +239,43 @@ func TestAdministratorAliasesPreservePolicyRevision(t *testing.T) {
 		t.Fatal("unsafe alias")
 	}
 }
+
+func TestSharedProfileRejectsLocalEntrance(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	p := demo(now)
+	p.Role, p.LAN = contract.SharedExit, []string{}
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	raw, err := contract.SignTeam(p, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := identityFixture()
+	got, err := Join(raw, pub, demoID, 503, o, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.LocalSamples = nil
+	got.Base.Samples = []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01"}}
+	if got.Validate(503, o, now) == nil {
+		t.Error("legacy entrance bypassed shared grant")
+	}
+	got.LocalSamples = got.Base.Samples
+	if got.Validate(503, o, now) == nil {
+		t.Error("local entrance bypassed shared grant")
+	}
+}
+
+func TestJoinCannotTargetLocalNodeWithDifferentAddress(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	p := demo(now)
+	o := identityFixture()
+	p.ExitID = o.DeviceID
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	raw, err := contract.SignTeam(p, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Join(raw, pub, p.BaseID, 503, o, nil, now); err == nil {
+		t.Fatal("accepted the local node as its own exit")
+	}
+}

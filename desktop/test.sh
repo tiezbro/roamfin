@@ -27,6 +27,8 @@ swiftc -swift-version 5 -warnings-as-errors Sources/GatewayDeploymentState.swift
 "$tmp/gateway"
 swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,Topology}.swift Tests/TopologyTests.swift -o "$tmp/topology"
 "$tmp/topology"
+swiftc -swift-version 5 -warnings-as-errors -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,FinPlayback}.swift Tests/PresentationTests.swift -o "$tmp/presentation"
+"$tmp/presentation"
 python3 -IB Packaging/test_packages.py -v
 python3 -IB Packaging/test_generic.py -v
 codesign --verify --deep --strict --verbose=2 "$app"

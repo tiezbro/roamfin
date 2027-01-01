@@ -47,7 +47,20 @@ struct Node: Identifiable, Equatable {
 struct Reading {
     var tailnet=Tailnet()
     var localLink=LocalLink()
-    var link = "等待网络"
+    private var siteLink = "等待网络"
+    var link:String {
+        get {
+            guard let profile=genericProfile, profile.saved else{return siteLink}
+            guard profile.matchesNetwork(self) else{return "识别中"}
+            switch profile.profileLocation {
+            case "base" where profile.canTrustEntrance:return "Base Network"
+            case "away":return "外部网络"
+            case "conflict":return "网段或网关冲突"
+            default:return "识别中"
+            }
+        }
+        set {siteLink=newValue}
+    }
     var device = "—"
     var gateway = "—"
     var mac = ""
@@ -76,8 +89,11 @@ struct Reading {
     var testTime: Date?
     var testing = false
     var configProblem = false
-    var genericSplitActive:Bool?
-    var split: Bool { !exit.isEmpty && (genericSplitActive ?? (managed > 0)) && branch == device && usingExit }
+    var genericProfile:GenericProfileStatus?
+    var split: Bool {
+        if let profile=genericProfile, profile.saved {return profile.runtime(in:self) == .split}
+        return !exit.isEmpty && managed > 0 && branch == device && usingExit
+    }
     var isOffice: Bool { link == "Base Network" }
     // A configured gateway can be online without carrying this Mac's traffic.
     func exitPeer(_ profile:Profile) -> TailDevice? {
@@ -85,10 +101,14 @@ struct Reading {
         let candidates=tailnet.devices.filter{!$0.isLocal && $0.exitCapable}
         return candidates.first{$0.id==profile.exitID && $0.ipv4==profile.exitIP} ?? candidates.first
     }
+    func fresh(at now:Date=Date())->Bool {
+        stamp.map{(0...90).contains(now.timeIntervalSince($0))} == true
+    }
     var usingExit:Bool {
-        tailnet.exitState == .active && internet.hasPrefix("utun") && internet == tailnet.tunnel
+        fresh() && tailnet.exitState == .active && internet.hasPrefix("utun") && internet == tailnet.tunnel
     }
     var exitDisplay:String {
+        if stamp != nil && !fresh() {return "状态待刷新"}
         switch tailnet.exitState {
         case .inactive:return "未启用"
         case .active:return usingExit ? "使用中":"已选择"
@@ -109,6 +129,7 @@ struct Reading {
     }
     var headline: String {
         guard stamp != nil else { return "正在读取网络" }
+        guard fresh() else {return "网络状态待刷新"}
         if device == "—" {return "等待网络连接"}
         if !exit.isEmpty {
             if tailnet.exitState == .unreachable {return "出口节点离线"}
@@ -119,6 +140,7 @@ struct Reading {
         return "其他网络路径"
     }
     var autoStatus: String {
+        if let profile=genericProfile, profile.saved {return profile.runtime(in:self).rawValue}
         if stamp == nil { return "正在读取" }
         if version=="readonly" { return "只读模式" }
         if testing { return "验收中" }
@@ -129,7 +151,10 @@ struct Reading {
         if !exit.isEmpty && !usingExit {return "正在确认出口"}
         return "已连接"
     }
-    var good: Bool { stamp.map{Date().timeIntervalSince($0) >= 0 && Date().timeIntervalSince($0) <= 90} == true && running && online && !paused && !testing && device != "—" && (exit.isEmpty || usingExit) }
+    var good: Bool {
+        if let profile=genericProfile, profile.saved {return profile.runtime(in:self).ready}
+        return fresh() && running && online && !paused && !testing && device != "—" && (exit.isEmpty || usingExit)
+    }
 }
 
 struct Notice: LocalizedError {
@@ -263,6 +288,7 @@ enum Local {
     }
     static func inspect(_ settings:Profile,generic:GenericProfileStatus?=nil) -> Reading {
         var r=Reading()
+        r.genericProfile=generic
         let bound=ServiceController.canManage
         r.version=bound ? ServiceController.generation() : "readonly"
         r.userEnabled=bound && ServiceController.enabled()
@@ -293,17 +319,9 @@ enum Local {
             else { r.link = settings.officeGateway==r.gateway && canonical(settings.officeMAC)==r.mac ? "Base Network":"外部网络" }
         }
         r.internet=iface("default")
-        if let generic,generic.profileStatus=="profile-saved" {
-            let locationMatches=generic.agentFresh() && generic.profileObservedGateway==r.gateway && !r.mac.isEmpty && generic.profileObservedMac==r.mac
-            switch locationMatches ? generic.profileLocation : "waiting"{
-            case "base":r.link="Base Network"
-            case "away":r.link="外部网络"
-            case "conflict":r.link="网段或网关冲突"
-            default:r.link="识别中"
-            }
+        if let generic,generic.saved {
             if let sample=generic.ruleSample,let expiry=generic.ruleExpires,expiry>Int64(Date().timeIntervalSince1970) {r.branch=iface(sample)}
             if let first=generic.profileLan?.first?.split(separator:"/").first {r.subnet=iface(String(first))}
-            r.genericSplitActive=generic.workerFresh() && generic.runtimeState=="route-active"
         }else{
             r.branch=iface("180.101.49.44")
             let first=settings.officeCIDR.split(separator:"/").first.map(String.init) ?? ""
@@ -394,7 +412,11 @@ struct GenericProfileStatus: Decodable, Sendable {
     let agentBuild: String?
     let profileExitId:String?
     let profileExitIPv4:String?
-    let profileLan:[String]?
+    private let signedLAN:[String]?
+    var saved:Bool {protocolVersion == 1 && profileStatus == "profile-saved"}
+    var administrator:Bool {saved && profileRole == "administrator"}
+    var canTrustEntrance:Bool {administrator || (saved && profileRole == "team-member")}
+    var profileLan:[String]? {canTrustEntrance ? signedLAN:nil}
     let profileLocation:String?
     let ruleRevision:UInt64?
     let ruleCount:Int?
@@ -412,15 +434,60 @@ struct GenericProfileStatus: Decodable, Sendable {
     func workerFresh(now:Date=Date())->Bool{
         guard let at=workerObservedAt else{return false}
         let age=now.timeIntervalSince1970-Double(at)
-        return age>=0 && age<=25
+        // Match workerReady in desktop/Agent/agent_v1.go.
+        return age>=0 && age<=20
     }
     func agentFresh(now:Date=Date())->Bool{
         guard let at=agentObservedAt else{return false}
         let age=now.timeIntervalSince1970-Double(at)
         return age>=0 && age<=25
     }
+    func matchesNetwork(_ r:Reading, now:Date=Date())->Bool {
+        guard saved, canTrustEntrance || profileRole == "shared-exit" else{return false}
+        switch runtimeState {
+        case "route-active", "observing", "profile-or-lease-unavailable", "mode-does-not-authorize-split", "route-not-authorized":break
+        default:return false
+        }
+        return workerFresh(now:now) && agentFresh(now:now) && r.device != "—" &&
+            r.gateway != "—" && profileObservedGateway == r.gateway && !r.mac.isEmpty && profileObservedMac == r.mac
+    }
+    enum Runtime:String {
+        case unconfirmed = "通用后台未确认", waiting = "等待后台与路径确认", manual = "保留手动出口选择"
+        case split = "已确认通用分流", full = "已确认全量出口", direct = "已确认本地直连"
+        case degraded = "出口或分流已降级", releasing = "正在释放托管出口", fallback = "已请求回退 · 当前本地直连"
+        var ready:Bool {self == .split || self == .full || self == .direct}
+    }
+    func runtime(in r:Reading, now:Date=Date())->Runtime {
+        guard matchesNetwork(r,now:now), r.fresh(at:now),
+              r.tailnet.state == .running else{return .unconfirmed}
+        let local=r.exit.isEmpty && r.tailnet.exitState == .inactive && r.internet == r.device
+        let target=r.usingExit && !r.exit.isEmpty && r.exit == profileExitId && r.tailnet.exit?.ipv4 == profileExitIPv4
+        let away=profileLocation == "away"
+        let splitMode=profileMode == "auto" || profileMode == "split"
+        if agentState == "respect-manual" {return .manual}
+        if agentState == "degraded-full" || runtimeState == "route-not-authorized" {return .degraded}
+        if agentState == "releasing owned exit" {
+            // Release is announced before the command runs, including on return to Base.
+            if local && profileFallback == true && (profileMode == "full" || (splitMode && away)) {return .fallback}
+            return local ? .waiting:.releasing
+        }
+        switch runtimeState {
+        case "route-active":
+            let preserved=profileMode == "preserve-exit" && allowPreservedExit == true && profileFallback != true
+            guard agentState == "split lease published", (splitMode && away) || preserved,
+                  target, r.branch == r.device, let sample=ruleSample, Tailnet.ipFamily(sample) == 4,
+                  let expires=ruleExpires, Double(expires)>now.timeIntervalSince1970,
+                  (ruleRevision ?? 0)>0, (ruleCount ?? 0)>0 else{return .waiting}
+            return .split
+        case "observing", "profile-or-lease-unavailable", "mode-does-not-authorize-split":
+            if target && agentState == "full-exit" && profileMode == "full" {return .full}
+            if local && agentState == "wait" && (profileMode == "direct" || (splitMode && profileLocation == "base" && canTrustEntrance)) {return .direct}
+            return .waiting
+        default:return .unconfirmed
+        }
+    }
     enum CodingKeys: String, CodingKey {
-        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, profileExitId, profileExitIPv4, profileLan, profileLocation, ruleRevision, ruleCount, ruleExpires, ruleSample, enrollmentStatus, enrollmentExpires, allowPreservedExit, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, routerAlias, exitAlias
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, profileExitId, profileExitIPv4, signedLAN = "profileLan", profileLocation, ruleRevision, ruleCount, ruleExpires, ruleSample, enrollmentStatus, enrollmentExpires, allowPreservedExit, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, routerAlias, exitAlias
     }
     static func read() -> Self? {
         guard let (rc, text) = try? Local.call(Local.resource("roamfinctl").path, ["inspect"], timeout: 12), rc == 0,

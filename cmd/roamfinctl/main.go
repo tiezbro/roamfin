@@ -193,10 +193,14 @@ func run(args []string, out io.Writer, probe identityProbe, now time.Time) error
 		return json.NewEncoder(out).Encode(v)
 	case "gateway-share", "gateway-grant", "gateway-revoke":
 		return remoteAdminCommand(args[0], args[1:], out, probe, now)
-	case "gateway-prepare", "gateway-apply", "gateway-status", "gateway-account":
+	case "gateway-prepare", "gateway-apply", "gateway-status", "gateway-account", "inspect-gateway":
+		if !canConfigureGateway(probe, now) {
+			return errors.New("gateway setup requires an unbound login or verified administrator")
+		}
+		if args[0] == "inspect-gateway" {
+			return inspectGateway(args[1:], out, gateway.Probe)
+		}
 		return remoteCommand(args[0], args[1:], out, now)
-	case "inspect-gateway":
-		return inspectGateway(args[1:], out, gateway.Probe)
 	case "management-aliases":
 		return managementAliases(args[1:], out, probe, now)
 	case "gateway-path":

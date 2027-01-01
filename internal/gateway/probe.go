@@ -22,6 +22,9 @@ import (
 var aliasPattern = regexp.MustCompile(`^[A-Za-z0-9_][-A-Za-z0-9_.]{0,252}$`)
 var keyPattern = regexp.MustCompile(`(?m)Server host key: [^ \r\n]+ SHA256:([A-Za-z0-9+/=]+)`)
 
+// A device-only default also makes the physical upstream ambiguous.
+const defaultGatewayFilter = `$1=="default" {count++; if ($2=="via") gw=$3} END {if(count==1 && gw!="") print gw}`
+
 const probeScript = `set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH LC_ALL=C
@@ -40,7 +43,7 @@ if [ -x /sbin/procd ]; then printf 'service-manager=procd\n'; elif command -v sy
 if [ -r /proc/sys/net/ipv4/ip_forward ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]; then printf 'forwarding=yes\n'; else printf 'forwarding=no\n'; fi
 if [ -x /usr/lib/roamfin-gateway/roamfin-rules ]; then printf 'publisher=yes\n'; else printf 'publisher=no\n'; fi
 if command -v ip >/dev/null 2>&1; then
-  gateway=$(ip -4 route show default | awk '$1=="default" && $2=="via" {print $3; count++} END {if(count!=1) exit 1}' || true)
+  gateway=$(ip -4 route show default | awk '` + defaultGatewayFilter + `' || true)
   printf 'default-gateway=%s\n' "$gateway"
 else printf 'default-gateway=\n'; fi
 addresses=$(ip -4 addr show scope global 2>/dev/null | awk '$1=="inet" {split($2,a,"/"); if(n++)printf ","; printf "%s",a[1]}' || true)

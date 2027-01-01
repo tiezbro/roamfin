@@ -50,6 +50,9 @@ func readPrivate(dir, name string, limit int64) ([]byte, error) {
 // FileACL deliberately rereads permissions for each request. A corrupt,
 // removed or replaced-with-symlink policy cannot silently preserve access.
 type FileACL struct{ Dir string }
+
+const maxACLBytes = 256 * 1024
+
 type diskGrant struct {
 	Fingerprint string `json:"fingerprint"`
 	BaseID      string `json:"baseId"`
@@ -62,7 +65,7 @@ type diskACL struct {
 }
 
 func (f FileACL) Allowed(fingerprint, base string, now time.Time) bool {
-	raw, e := readPrivate(f.Dir, "acl.json", 256*1024)
+	raw, e := readPrivate(f.Dir, "acl.json", maxACLBytes)
 	if e != nil {
 		return false
 	}
@@ -173,7 +176,7 @@ func editACL(dir string, edit func(*diskACL) error) error {
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	d := diskACL{Schema: 1, Grants: []diskGrant{}}
-	raw, e := readPrivate(dir, "acl.json", 256*1024)
+	raw, e := readPrivate(dir, "acl.json", maxACLBytes)
 	if e == nil {
 		if json.Unmarshal(raw, &d) != nil || d.Schema != 1 || d.Grants == nil {
 			return errors.New("invalid existing ACL")
@@ -201,6 +204,9 @@ func editACL(dir string, edit func(*diskACL) error) error {
 	b, e := json.Marshal(d)
 	if e != nil {
 		return e
+	}
+	if len(b) > maxACLBytes {
+		return errors.New("ACL exceeds read limit")
 	}
 	return atomicPrivate(dir, "acl.json", b)
 }

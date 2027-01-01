@@ -27,6 +27,7 @@ func ActiveOpenClash(base string, rev uint64, now time.Time, ttl time.Duration, 
 	var direct, except json.RawMessage
 	hooks := map[string]bool{}
 	jumps := map[string][]string{}
+	terminal := map[string]bool{}
 	positive := map[string]bool{}
 	reverse := map[string]bool{}
 	for _, item := range root.NFTables {
@@ -71,8 +72,21 @@ func ActiveOpenClash(base string, rev uint64, now time.Time, ttl time.Duration, 
 			if json.Unmarshal(raw, &r) != nil {
 				return contract.RuleSnapshot{}, errors.New("invalid rule")
 			}
-			if r.Family != "inet" || r.Table != "fw4" {
+			if r.Family != "inet" || r.Table != "fw4" || terminal[r.Chain] {
 				continue
+			}
+			// nft lists each chain in evaluation order. An unconditional
+			// verdict (optionally counted) makes later jumps/rules dead.
+			for _, v := range r.Expr {
+				if _, ok := v["counter"]; ok {
+					continue
+				}
+				for _, key := range []string{"return", "drop", "accept", "reject", "goto"} {
+					if _, ok := v[key]; ok {
+						terminal[r.Chain] = true
+					}
+				}
+				break
 			}
 			hasDirect, hasExcept, returns, negDirect := false, false, false, false
 			strict := true

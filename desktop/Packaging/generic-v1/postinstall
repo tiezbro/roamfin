@@ -35,6 +35,13 @@ worker_pid_matches(){
 job_absent(){ if launchctl print "$1" >/dev/null 2>&1;then return 1;else [ "$?" -eq 113 ];fi; }
 job_program(){ printf '%s\n' "$1" | awk '$1=="program"&&$2=="="{if(!p){sub(/^[[:space:]]*program[[:space:]]*=[[:space:]]*/,"");p=$0}} END{print p}'; }
 job_pid(){ printf '%s\n' "$1" | awk '$1=="pid"&&$2=="="{if(!p)p=$3} END{print p}'; }
+worker_running(){
+    local info pid
+    info=$(launchctl print "$job" 2>/dev/null) || return 1
+    [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
+    pid=$(job_pid "$info")
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] && worker_pid_matches "$pid"
+}
 stop_worker(){
     local info pid observed rc attempt
     if info=$(launchctl print "$job" 2>/dev/null); then
@@ -189,6 +196,7 @@ if [ "$operation" = clean-install ]; then
         if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
     done
     job_absent "$job" || die 'existing or unverified service; explicit migration required'
+    "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'existing user agent or pending state requires recovery'
 elif [ "$operation" = migrate-site ]; then
     # Archive a specifically approved legacy site baseline. Do not migrate
     # an active, partial, unknown, or already-generic installation.
@@ -296,13 +304,18 @@ launchctl bootstrap system "$plist" || die 'launch daemon failed to start'
 # Registration is not a runtime proof; wait for this exact worker binding to report.
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if [ -f "$status/worker-status-v1.json" ] && [ ! -L "$status/worker-status-v1.json" ]; then
-        observed=$(plutil -extract bindingFingerprint raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
-        protocol=$(plutil -extract protocol raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
-        observed_epoch=$(plutil -extract epoch raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
-        observed_build=$(plutil -extract build raw -o - "$status/worker-status-v1.json" 2>/dev/null || true)
+        # The worker atomically replaces this file. Read all fields from one report.
+        trusted_file "$status/worker-status-v1.json"
+        report=$(cat "$status/worker-status-v1.json")
+        observed=$(printf '%s' "$report" | plutil -extract bindingFingerprint raw -o - - 2>/dev/null || true)
+        protocol=$(printf '%s' "$report" | plutil -extract protocol raw -o - - 2>/dev/null || true)
+        observed_epoch=$(printf '%s' "$report" | plutil -extract epoch raw -o - - 2>/dev/null || true)
+        observed_build=$(printf '%s' "$report" | plutil -extract build raw -o - - 2>/dev/null || true)
+        observed_state=$(printf '%s' "$report" | plutil -extract state raw -o - - 2>/dev/null || true)
         expected_epoch=$(plutil -extract policyEpoch raw -o - "$source_dir/attestation.json")
         expected_build=$(cat "$source_dir/helper-build")
-        if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && [ "$observed_epoch" = "$expected_epoch" ] && [ "$observed_build" = "$expected_build" ] && launchctl print "$job" >/dev/null 2>&1; then
+        if [ "$observed" = "$fingerprint" ] && [ "$protocol" = 1 ] && [ "$observed_epoch" = "$expected_epoch" ] && [ "$observed_build" = "$expected_build" ] &&
+           [ -n "$observed_state" ] && [ "$observed_state" != stopped ] && [ "$observed_state" != attestation-changed ] && worker_running; then
             committed=yes
             printf '%s\n' 'Roamfin: attested worker responded; user agent is not started by this package'
             if [ -n "$legacy_backup" ]; then printf '%s\n' "Roamfin: previous installation backup: $(basename "$legacy_backup")"; fi

@@ -44,7 +44,7 @@ func (n workerNetwork) stableAfter(previous workerNetwork, previousAt, started, 
 }
 
 func (n workerNetwork) matchesCandidate(c rt.Candidate, live workerNetwork, now time.Time) bool {
-	return now.Before(c.ExpiresAt) && n == live && live.local.Online && live.exit.Online && live.tunnel &&
+	return c.ValidAt(now) && n == live && live.local.Online && live.exit.Online && live.tunnel &&
 		live.path.Gateway == c.Gateway && live.path.Interface == c.Interface && live.path.Source == c.Source
 }
 
@@ -54,7 +54,7 @@ type v1Sink struct {
 }
 
 func (s *v1Sink) matches(c rt.Candidate) bool {
-	if !time.Now().Before(c.ExpiresAt) {
+	if !c.ValidAt(time.Now()) {
 		return false
 	}
 	path, e := readPhysicalV1()

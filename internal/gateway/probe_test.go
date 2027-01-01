@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/base64"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -54,5 +55,21 @@ func TestSeparateRouterCandidate(t *testing.T) {
 	exit.DefaultGateway = "100.101.102.1"
 	if SeparateForwardingCandidate(router, exit) {
 		t.Fatal("Tailnet as physical upstream")
+	}
+}
+
+func TestProbeDoesNotChooseBetweenDefaultRoutes(t *testing.T) {
+	// Run just the filtering pipeline from the SSH probe on fixture rows.
+	for _, tc := range []struct{ routes, want string }{
+		{"default via 192.168.50.1 dev eth0\n", "192.168.50.1"},
+		{"default via 192.168.50.1 dev eth0\ndefault dev tun0\n", ""},
+		{"default via 192.168.50.1 dev eth0\ndefault via 192.168.50.2 dev eth1\n", ""},
+	} {
+		cmd := exec.Command("/usr/bin/awk", defaultGatewayFilter)
+		cmd.Stdin = strings.NewReader(tc.routes)
+		got, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(got)) != tc.want {
+			t.Errorf("ambiguous gateway output %q, want %q, %v", got, tc.want, err)
+		}
 	}
 }

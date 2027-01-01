@@ -5,8 +5,55 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/tiezbro/roamfin/internal/config"
+	"github.com/tiezbro/roamfin/internal/identity"
 )
+
+func TestDetachOwnershipRequiresConfirmedAbsence(t *testing.T) {
+	uid := uint32(os.Getuid())
+	if uid < 501 {
+		t.Skip("ordinary user only")
+	}
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "Library"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := config.UserStore(home, uid, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := config.Ownership{BindingFingerprint: strings.Repeat("a", 64), ExitID: "nExampleGateway", PreferenceRevision: 1, Phase: "owned"}
+	if err := st.WriteOwnership(uid, old); err != nil {
+		t.Fatal(err)
+	}
+	probe := func() (localUser, identity.Observation, error) {
+		return localUser{UID: int(uid), Home: home}, identity.Observation{}, nil
+	}
+	unknown := func(context.Context, string) (launchAgentObservation, error) {
+		return launchAgentObservation{}, errors.New("registration unavailable")
+	}
+	if err := detachOwnershipWithObserver(io.Discard, probe, unknown); err == nil {
+		t.Fatal("archived exit ownership while the agent registration was unknown")
+	}
+	if got, err := st.ReadOwnership(uid); err != nil || got != old {
+		t.Fatalf("ownership changed: %v %v", got, err)
+	}
+	absent := func(context.Context, string) (launchAgentObservation, error) {
+		return launchAgentObservation{}, nil
+	}
+	if err := detachOwnershipWithObserver(io.Discard, probe, absent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReadOwnership(uid); !os.IsNotExist(err) {
+		t.Fatal("ownership still active", err)
+	}
+}
 
 func TestWaitStoppedAgent(t *testing.T) {
 	initial := launchAgentObservation{present: true, program: installedAgent, pid: 42}

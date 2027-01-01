@@ -143,7 +143,8 @@ func publishObservation(ctx context.Context, c watchConfig, at time.Time, read o
 	if data.ttl <= time.Second || data.ttl > c.ttl {
 		return contract.RuleSnapshot{}, errors.New("invalid observation expiry")
 	}
-	return ruleservice.SignCandidateIfNeeded(c.dir, c.base, at, c.ttl/3, func(rev uint64) (contract.RuleSnapshot, error) {
+	renewBefore := max(c.ttl/3, c.interval+publisherPoll(c.ttl, c.interval))
+	return ruleservice.SignCandidateIfNeeded(c.dir, c.base, at, renewBefore, func(rev uint64) (contract.RuleSnapshot, error) {
 		switch c.source {
 		case "openclash":
 			return rulesource.ActiveOpenClash(c.base, rev, at, data.ttl, data.direct)

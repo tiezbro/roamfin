@@ -43,6 +43,9 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 	// Preferences are selection intent; status is independent confirmation.
 	// A selected unknown peer is treated as manual/other, never target.
 	out.SelectedID = prefs.ExitNodeID
+	if out.SelectedID == targetID && prefs.ExitNodeIP != "" && prefs.ExitNodeIP != targetIP {
+		return Session{}, errors.New("conflicting exit preferences")
+	}
 	if out.SelectedID == "" && prefs.ExitNodeIP != "" {
 		for _, p := range status.Peer {
 			if slices.Contains(p.TailscaleIPs, prefs.ExitNodeIP) {
@@ -63,14 +66,18 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 			return Session{}, errors.New("selection changing")
 		}
 	}
+	found := false
 	for _, p := range status.Peer {
-		if p.ID == targetID && slices.Contains(p.TailscaleIPs, targetIP) {
-			if out.TargetOffered {
-				return Session{}, errors.New("ambiguous exit identity")
-			}
-			out.TargetOffered = p.ExitNodeOption
-			out.TargetOnline = p.Online
+		matchesIP := slices.Contains(p.TailscaleIPs, targetIP)
+		if p.ID != targetID && !matchesIP {
+			continue
 		}
+		if found || p.ID != targetID || !matchesIP {
+			return Session{}, errors.New("ambiguous exit identity")
+		}
+		found = true
+		out.TargetOffered = p.ExitNodeOption
+		out.TargetOnline = p.Online
 	}
 	return out, nil
 }

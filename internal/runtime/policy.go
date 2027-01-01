@@ -94,14 +94,25 @@ const (
 
 var namePattern = regexp.MustCompile(`^en[0-9]{1,3}$`)
 
-func (l LinkEvidence) valid(now time.Time) bool {
+// Match the route helper's gateway exclusions. A subnet identifier or
+// broadcast address cannot establish a physical host or a trusted entrance.
+func physicalHost(ip netip.Addr, p netip.Prefix) bool {
+	if !ip.Is4() || !ip.IsGlobalUnicast() || !p.Contains(ip) || ip == p.Addr() ||
+		netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("198.18.0.0/15").Contains(ip) {
+		return false
+	}
+	first := ip.As4()[0]
+	return first > 0 && first < 224 && p.Contains(ip.Next())
+}
+
+func (l LinkEvidence) ValidPhysical(now time.Time) bool {
 	gw, e := netip.ParseAddr(l.Gateway)
 	source, se := netip.ParseAddr(l.Source)
 	p, pe := netip.ParsePrefix(l.Prefix)
 	mac, me := net.ParseMAC(l.MAC)
 	age := now.Sub(l.ObservedAt)
 	return l.Stable && l.Generation > 0 && age >= 0 && age <= EvidenceLifetime && namePattern.MatchString(l.Interface) &&
-		e == nil && se == nil && pe == nil && gw.Is4() && source.Is4() && p.Addr().Is4() && p == p.Masked() && p.Contains(source) && p.Contains(gw) && gw != source &&
+		e == nil && se == nil && pe == nil && p.Bits() >= 1 && p.Bits() <= 30 && p == p.Masked() && physicalHost(source, p) && physicalHost(gw, p) && gw != source &&
 		me == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00"
 }
 
@@ -109,7 +120,7 @@ func (l LinkEvidence) valid(now time.Time) bool {
 // private address spaces from a trustworthy positive network match.
 // MAC/IP pairs establish network location only, not management authority.
 func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Location {
-	if !l.valid(now) || len(base.Samples) == 0 {
+	if !l.ValidPhysical(now) || len(base.Samples) == 0 {
 		return Waiting
 	}
 	mac, _ := net.ParseMAC(l.MAC)
@@ -140,7 +151,7 @@ func MatchLocation(base contract.BaseNetwork, l LinkEvidence, now time.Time) Loc
 // physically present at the administrator's network. This does not authorize
 // any private ranges; it treats an independently stable physical link as away.
 func MatchProfileLocation(base contract.BaseNetwork, role contract.Role, l LinkEvidence, now time.Time) Location {
-	if role == contract.SharedExit && len(base.Samples) == 0 && len(base.LAN) == 0 && l.valid(now) {
+	if role == contract.SharedExit && len(base.Samples) == 0 && len(base.LAN) == 0 && l.ValidPhysical(now) {
 		return Away
 	}
 	return MatchLocation(base, l, now)
@@ -165,7 +176,13 @@ type Lease struct {
 type Candidate struct {
 	Gateway, Interface, Source string
 	Prefixes                   []string
-	ExpiresAt                  time.Time
+	AuthorizedAt, ExpiresAt    time.Time
+}
+
+// ValidAt uses wall time on both sides of a potentially blocking route
+// operation. A clock rollback cannot extend the validated interval.
+func (c Candidate) ValidAt(now time.Time) bool {
+	return !c.AuthorizedAt.IsZero() && !now.Before(c.AuthorizedAt) && now.Before(c.ExpiresAt)
 }
 
 // Gate is owned by one worker/controller. Sequence is monotonic for the
@@ -185,22 +202,22 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 		len(a.PublisherKey) != ed25519.PublicKeySize || !ed25519.PublicKey(a.PublisherKey).Equal(ed25519.PublicKey(b.PublisherKey)) {
 		return out, errors.New("unattested binding")
 	}
-	if !observed.Online || b.Validate(a.UID, observed.DeviceID, observed.TailnetID) != nil || !observed.IPv4.IsValid() || observed.IPv4.String() == base.ExitIPv4 {
+	if !observed.Online || b.Validate(a.UID, observed.DeviceID, observed.TailnetID) != nil || !observed.IPv4.IsValid() || observed.DeviceID == base.ExitID || observed.IPv4.String() == base.ExitIPv4 {
 		return out, errors.New("local identity changed")
 	}
 	d, e := BaseDigest(base)
 	if e != nil || d != a.BaseDigest {
 		return out, errors.New("policy changed")
 	}
-	if b.Role == contract.SharedExit && len(base.LAN) > 0 {
-		return out, errors.New("shared exit cannot authorize LAN")
+	if b.Role == contract.SharedExit && (len(base.LAN) > 0 || len(base.Samples) > 0) {
+		return out, errors.New("shared exit cannot authorize LAN or trusted entrances")
 	}
 	eligibleLocation := MatchProfileLocation(base, b.Role, link, now) == Away
 	if lease.PreserveExit {
 		// A root-approved separate mode deliberately does not infer location
 		// from overlapping private LANs. It still requires a stable observed
 		// physical path; signed rules forbid all private/reserved prefixes.
-		eligibleLocation = a.AllowPreservedExit && link.valid(now)
+		eligibleLocation = a.AllowPreservedExit && link.ValidPhysical(now)
 	}
 	if !eligibleLocation || !link.DefaultTailscale || !link.ExitOnline || link.ExitID != base.ExitID || link.ExitIPv4 != base.ExitIPv4 {
 		return out, errors.New("current route evidence not eligible")
@@ -242,7 +259,7 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 		return out, errors.New("expired route candidate")
 	}
 	g.Sequence, g.Revision, g.Digest, g.WireDigest = lease.Sequence, s.Revision, s.Digest, wireDigest
-	return Candidate{link.Gateway, link.Interface, link.Source, prefixes, expiry}, nil
+	return Candidate{link.Gateway, link.Interface, link.Source, prefixes, now.UTC(), expiry.UTC()}, nil
 }
 
 // SameBindingAuthority is deliberately narrower than an observable profile

@@ -118,7 +118,9 @@ func (p *Publisher) Handler(acl Authorizer, clock func() time.Time) http.Handler
 			return
 		}
 		now := clock()
-		if !acl.Allowed(KeyFingerprint(leaf.RawSubjectPublicKeyInfo), p.base, now) {
+		// A renewed grant can reuse the key on an existing TLS connection.
+		// Its new expiry must not extend the original certificate.
+		if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) || !acl.Allowed(KeyFingerprint(leaf.RawSubjectPublicKeyInfo), p.base, now) {
 			http.Error(w, "device not authorized", http.StatusForbidden)
 			return
 		}

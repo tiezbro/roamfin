@@ -131,6 +131,30 @@ import Foundation
         let preparation = state.beginPreparation()
         state.finishPreparation(prepared, url: url, artifact: keyA, for: preparation)
         precondition(state.plan!.canApply && state.plan?.repairStatus == nil)
+        var interrupted = state
+        let attempt = interrupted.beginVerification()
+        interrupted.finishApply(nil, for: attempt)
+        precondition(!interrupted.plan!.canApply && !interrupted.plan!.applied)
+        let live = Data(String(decoding:a, as:UTF8.self).replacingOccurrences(of:"\"expires\":1",with:"\"expires\":9223372036854775807").utf8)
+        interrupted.load(live, url:url)
+        precondition(interrupted.plan!.canApply)
+        let lost = interrupted.beginVerification()
+        interrupted.load(live, url:url)
+        interrupted.finishApply(nil, for:lost)
+        precondition(!interrupted.plan!.canApply && interrupted.plan?.repairStatus == nil)
+        for status in ["pending-recovery-or-install", "guard-not-acknowledged", "unknown", nil] {
+            var waiting = state
+            let check = waiting.beginVerification()
+            waiting.finishStatus(status.map { .init(status:$0, taskId:"task-a", health:nil) }, for:check)
+            precondition(!waiting.plan!.canApply && !waiting.plan!.applied)
+            let next = waiting.beginVerification()
+            waiting.finishStatus(receiptA, for:next)
+            precondition(!waiting.plan!.canApply && waiting.plan!.applied && waiting.publisher == keyA)
+        }
+        let newPlan = interrupted.beginPreparation()
+        interrupted.finishPreparation(.init(status:"proposal-only",digest:keyA,taskId:"new",expires:.max),
+                                      url:url, artifact:keyA, for:newPlan)
+        precondition(interrupted.plan!.canApply)
         let apply = state.beginVerification()
         state.finishApply(receiptA.health, for: apply)
         precondition(state.publisher == keyA && !state.plan!.canApply)

@@ -295,3 +295,84 @@ func TestSignerMaintainsMonotonicCandidate(t *testing.T) {
 		t.Fatal(got, e)
 	}
 }
+
+// A connection can outlive the leaf used at handshake. A later grant to
+// the same device key must not extend that leaf's validity on keep-alive.
+func TestPublisherChecksCertificateOnEveryRequest(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	a := makeAuthority(t, now)
+	client, fp := a.leaf(t, now, 3, false)
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	p, e := NewPublisher(demoBase, pub)
+	if e != nil {
+		t.Fatal(e)
+	}
+	acl := NewACL()
+	if e = acl.Set(fp, Grant{BaseID: demoBase, Expires: now.Add(time.Hour)}); e != nil {
+		t.Fatal(e)
+	}
+	at := client.Leaf.NotAfter.Add(-time.Second)
+	if e = p.Publish(rules(t, at, 1, key), at); e != nil {
+		t.Fatal(e)
+	}
+	h := p.Handler(acl, func() time.Time { return at })
+	req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+	chains, e := client.Leaf.Verify(x509.VerifyOptions{Roots: a.roots, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.TLS = &tls.ConnectionState{VerifiedChains: chains, PeerCertificates: []*x509.Certificate{client.Leaf}}
+	check := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("got %d, want %d", w.Code, want)
+		}
+	}
+	check(http.StatusOK)
+	acl.Revoke(fp)
+	check(http.StatusForbidden)
+	if e = acl.Set(fp, Grant{BaseID: demoBase, Expires: now.Add(time.Hour)}); e != nil {
+		t.Fatal(e)
+	}
+	at = client.Leaf.NotAfter
+	check(http.StatusForbidden)
+}
+
+func TestACLUpdatePreservesRevocationAtReadLimit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000000, 0)
+	entry := diskGrant{Fingerprint: KeyFingerprint([]byte("existing")), BaseID: demoBase, Expires: now.Unix() + 60}
+	one, _ := json.Marshal(entry)
+	empty, _ := json.Marshal(diskACL{Schema: 1, Grants: []diskGrant{}})
+	n := (maxACLBytes - len(empty) + 1) / (len(one) + 1)
+	doc := diskACL{Schema: 1, Grants: []diskGrant{entry}}
+	for i := 1; i < n; i++ {
+		next := entry
+		next.Fingerprint = KeyFingerprint([]byte(big.NewInt(int64(i)).Bytes()))
+		doc.Grants = append(doc.Grants, next)
+	}
+	raw, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(dir, "acl.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := FileACL{Dir: dir}
+	if !f.Allowed(entry.Fingerprint, demoBase, now) {
+		t.Fatal("invalid starting ACL")
+	}
+	extra := entry
+	extra.Fingerprint = KeyFingerprint([]byte("new"))
+	if err := updateDiskACL(dir, extra); err == nil {
+		t.Error("wrote ACL larger than the reader accepts")
+	}
+	if err := RevokeDevice(dir, entry.Fingerprint, demoBase); err != nil {
+		t.Fatal("cannot revoke after failed update", err)
+	}
+	if f.Allowed(entry.Fingerprint, demoBase, now) || !f.Allowed(doc.Grants[1].Fingerprint, demoBase, now) {
+		t.Fatal("revocation affected unrelated device")
+	}
+}
