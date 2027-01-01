@@ -105,18 +105,16 @@ enum Probe {
     static let keys=(ServiceController.canManage ? ["网关连接"]:[]) + ["DNS 解析","百度","Google","ChatGPT"]
 }
 
-struct Request:Identifiable {
-    var id=UUID()
+struct DashboardAlert:Identifiable {
+    struct Confirmation {
+        let action:String
+        let destructive:Bool
+        let body:()->Void
+    }
+    let id=UUID()
     let title:String
     let message:String
-    var action:String="确认"
-    var destructive=false
-    let body:()->Void
-}
-struct Feedback:Identifiable {
-    var id=UUID()
-    var title:String
-    var text:String
+    var confirmation:Confirmation?
 }
 enum Sheet:Identifiable {
     case network, rules, recovery, entry(Resource), ruleList
@@ -131,8 +129,8 @@ enum Sheet:Identifiable {
     @Published var settings=Profile()
     @Published var loading=false
     @Published var busy=false
-    @Published var next:Request?
-    @Published var feedback:Feedback?
+    // Feedback replaces any pending confirmation. Never queue an action behind it.
+    @Published var alert:DashboardAlert?
     @Published var sheet:Sheet?
     @Published var lan:[Resource]=Resource.initial
     @Published var results=[String:Outcome]()
@@ -219,15 +217,15 @@ enum Sheet:Identifiable {
         Task {
             do {
                 try await Task.detached(priority:.userInitiated){try task()}.value
-                feedback=Feedback(title:success,text:"状态将随后台下次检查更新。")
-            }catch{feedback=Feedback(title:"操作未完成",text:error.localizedDescription)}
+                alert=DashboardAlert(title:success,message:"状态将随后台下次检查更新。")
+            }catch{alert=DashboardAlert(title:"操作未完成",message:error.localizedDescription)}
             busy=false;refresh()
         }
     }
-    func fail(_ s:String){feedback=Feedback(title:"请检查设置",text:s)}
+    func fail(_ s:String){alert=DashboardAlert(title:"请检查设置",message:s)}
     func confirm(_ title:String,_ message:String,action:String="确认",danger:Bool=false,_ work:@escaping ()->Void){
-        guard !preview else{return}
-        next=Request(title:title,message:message,action:action,destructive:danger,body:work)
+        guard !preview,alert == nil else{return}
+        alert=DashboardAlert(title:title,message:message,confirmation:.init(action:action,destructive:danger,body:work))
     }
     var readyToManage:Bool {!hasGeneric && !readOnly && last.isOffice && last.exit.isEmpty && !last.testing}
     func install(){

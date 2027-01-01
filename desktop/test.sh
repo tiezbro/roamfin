@@ -19,7 +19,7 @@ swiftc -swift-version 5 -warnings-as-errors Sources/LocalLink.swift Tests/LocalL
 swiftc -swift-version 5 -warnings-as-errors -target arm64-apple-macosx26.0 -typecheck Sources/*.swift
 swiftc -swift-version 5 -D SERVICE_CONTROLLER_TESTS Sources/ServiceController.swift Tests/ServiceControllerTests.swift -o "$tmp/service"
 "$tmp/service"
-swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
+swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
 "$tmp/models" "$dist/agent-v2"
 swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseOriginTests.swift -o "$tmp/origin"
 "$tmp/origin"

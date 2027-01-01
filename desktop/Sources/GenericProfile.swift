@@ -165,13 +165,14 @@ struct AdminProfileSetup: View {
     @State private var message=""
     private var candidates:[TailDevice] {s.last.tailnet.devices.filter{!$0.isLocal && $0.exitCapable && !$0.ipv4.isEmpty}}
     private var selected:TailDevice?{candidates.first{$0.id==target}}
-    private var ready:Bool{
-        !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
-        deployment.publisher.wholeMatch(of:#/[a-fA-F0-9]{64}/#) != nil && selected != nil && !deployment.inputs.endpoint.isEmpty &&
-        (!here || (!s.last.mac.isEmpty && s.last.gateway != "—"))
+    private var validationIssue:String?{
+        if let issue=deployment.adminIssue(name:name,exit:selected.map{($0.id,$0.ipv4)},lan:lan,routerAlias:routerAlias,exitAlias:exitAlias){
+            return issue
+        }
+        return here && (s.last.mac.isEmpty || s.last.gateway == "—") ? "未取得可信入口，请刷新网关信息或取消登记。" : nil
     }
     private func save(){
-        guard let peer=selected,ready,!busy,!s.preview else{return}
+        guard let peer=selected,validationIssue == nil,!busy,!s.preview else{return}
         var args=["init-admin","--base",deployment.inputs.baseID,"--name",name,"--publisher",deployment.publisher,"--exit-id",peer.id,
                   "--exit-ip",peer.ipv4,"--endpoint",deployment.inputs.endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
         if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
@@ -190,7 +191,7 @@ struct AdminProfileSetup: View {
         BoxGroup("初始化管理员配置",foot:"先在受信规则发布设备生成发布者公钥。本步骤只保存本机配置，不连接 SSH、安装服务或变更网络。若已有配置则拒绝覆盖。"){
             Item("网络名称"){TextField("Base Network 名称",text:$name).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
-            Item("网络 ID","用于发布和成员核对"){TextField("32 位 ID",text:$deployment.inputs.baseID).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("网络 ID","32 位小写十六进制字符，用于发布和成员核对"){TextField("32 位 ID",text:$deployment.inputs.baseID).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("发布者公钥","已有服务器独立取得；新部署后自动回填"){TextField("公钥",text:$deployment.publisher).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
@@ -201,7 +202,7 @@ struct AdminProfileSetup: View {
                 }.labelsHidden().frame(width:230)
             }
             Line()
-            Item("规则服务 HTTPS 端点"){TextField("https://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("规则服务 HTTPS 端点","使用 Tailscale IPv4 地址，路径为 /v1/rules"){TextField("https://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("获批内网范围","可留空，多个 CIDR 用逗号分隔"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
@@ -215,13 +216,14 @@ struct AdminProfileSetup: View {
         }.disabled(busy || s.preview)
         GatewayDeployment(deployment:$deployment,alias:$routerAlias)
         BoxGroup("保存管理员配置",foot:"发布者可来自已有受信服务器，也可在新网关安装取得健康凭证后自动回填。本机保存不启用系统网络服务。"){
+            let issue=validationIssue
             HStack{
                 if busy{ProgressView().controlSize(.small)}
-                Text(message.isEmpty ? "核对网络 ID、出口与发布者公钥":message).font(.callout).foregroundStyle(.secondary)
+                Text(issue ?? (message.isEmpty ? "核对网络 ID、出口与发布者公钥":message)).font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("保存管理员配置"){
                     s.confirm("保存管理员本机配置？","请核对名称、公钥、出口及已批准的内网范围；不会启动网络服务。",action:"保存"){save()}
-                }.buttonStyle(.borderedProminent).disabled(!ready || busy || s.preview)
+                }.buttonStyle(.borderedProminent).disabled(issue != nil || busy || s.preview)
             }.padding(15)
         }
     }

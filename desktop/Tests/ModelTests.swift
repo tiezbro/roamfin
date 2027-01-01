@@ -1,8 +1,8 @@
 // Run from desktop in an isolated build directory:
 // tmp=$(mktemp -d); go build -o "$tmp/agent-v2" ./Agent
-// xcrun swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
+// xcrun swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
 // "$tmp/models" "$tmp/agent-v2"
-// No Store, real settings, service lifecycle, diagnostics or network calls.
+// RENDER skips Store's path monitor and saved settings. No real service or network calls.
 import Foundation
 
 @main
@@ -252,8 +252,38 @@ struct ModelTests {
         print("PASS Runtime logs: category merge, chronological sorting, search, timestamps and bounded output")
     }
 
-    static func main() {
+    #if RENDER
+    @MainActor static func checkAlerts() throws {
+        let store = Store()
+        var runs = 0
+        store.confirm("preview","") { runs += 1 }
+        try expect(store.alert == nil, "preview offered confirmation")
+        store.preview = false
+        store.confirm("cancel","") { runs += 1 }
+        try expect(store.alert?.confirmation != nil, "missing confirmation")
+        store.alert = nil // SwiftUI writes nil to the item binding on dismissal.
+        try expect(runs == 0, "cancel ran action")
+        store.confirm("replace","") { runs += 1 }
+        store.fail("fixture")
+        try expect(store.alert?.message == "fixture" && store.alert?.confirmation == nil, "feedback retained action")
+        store.confirm("blocked","") { runs += 1 }
+        try expect(store.alert?.message == "fixture", "confirmation displaced feedback")
+        store.alert = nil
+        store.confirm("save","check",action:"continue",danger:true) { runs += 1 }
+        let confirmation = store.alert?.confirmation
+        try expect(confirmation?.action == "continue" && confirmation?.destructive == true, "confirmation details")
+        store.alert = nil
+        confirmation?.body()
+        try expect(runs == 1 && store.alert == nil, "wrong action count or stale alert")
+        print("PASS  dashboard confirmation, cancellation and feedback state")
+    }
+    #endif
+
+    @MainActor static func main() {
         do {
+            #if RENDER
+            try checkAlerts()
+            #endif
             guard CommandLine.arguments.count == 2 else {
                 throw TestFailure(description: "supply the built agent-v2 path")
             }

@@ -9,6 +9,88 @@ struct GatewayDeploymentState {
         var port = "22"
         var pin = ""
         var architecture = "amd64"
+
+        // Match contract.ValidateRuleEndpoint on the original text, before URL normalization.
+        func ruleIssue(forDeployment: Bool) -> String? {
+            guard baseID.wholeMatch(of:#/[a-f0-9]{32}/#) != nil else {
+                return "网络 ID 需为 32 位小写十六进制字符（0–9、a–f）。"
+            }
+            // Go accepts an empty port, query or fragment. Only the scheme ignores case.
+            guard let match = endpoint.wholeMatch(of:#/[Hh][Tt][Tt][Pp][Ss]://([0-9.]+)(?::([0-9]*))?/v1/rules\??#?/#),
+                  GatewayDeploymentState.tailAddress(match.1) else {
+                return "规则端点请用 https://<Tailscale IPv4>[:端口]/v1/rules，不能使用 DNS 保留地址、账号、参数或片段。"
+            }
+            let port = match.2 ?? ""
+            if !port.isEmpty {
+                guard let value = UInt16(port), value > 0, String(value) == port else {
+                    return "规则端点端口需为 1–65535 的十进制数，不能有前导零。"
+                }
+            }
+            // gatewayservice.Config.Bind additionally requires an explicit unprivileged port.
+            if forDeployment && (UInt16(port) ?? 0) < 1024 {
+                return "部署网关时，规则端点须显式指定 1024–65535 的端口。"
+            }
+            return nil
+        }
+
+        var preparationIssue: String? {
+            if let issue = ruleIssue(forDeployment:true) { return issue }
+            guard let ip = GatewayDeploymentState.ipv4(host[...]), host != "0.0.0.0", !(224...239).contains(ip[0]) else {
+                return "请填写非组播的直连 SSH 管理 IPv4 地址。"
+            }
+            guard let value = UInt16(port), value > 0 else { return "SSH 端口需为 1–65535。" }
+            guard pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil else { return "主机指纹需为 64 位小写十六进制字符。" }
+            return nil
+        }
+    }
+
+    private static func ipv4(_ raw: Substring) -> [UInt8]? {
+        let parts = raw.split(separator:".",omittingEmptySubsequences:false)
+        guard parts.count == 4 else { return nil }
+        let bytes = parts.compactMap { UInt8($0) }
+        guard bytes.count == 4, zip(parts,bytes).allSatisfy({ $0 == String($1) }) else { return nil }
+        return bytes
+    }
+
+    private static func tailAddress(_ raw: Substring) -> Bool {
+        guard let ip = ipv4(raw) else { return false }
+        return ip[0] == 100 && (64...127).contains(ip[1]) && raw != "100.100.100.100"
+    }
+
+    private static func validLAN(_ text: String) -> Bool {
+        if text.isEmpty { return true }
+        let ranges = text.split(separator:",",omittingEmptySubsequences:false)
+        guard ranges.count <= 64, Set(ranges).count == ranges.count else { return false }
+        return ranges.allSatisfy { range in
+            let parts = range.split(separator:"/",omittingEmptySubsequences:false)
+            guard parts.count == 2, let ip = ipv4(parts[0]), let bits = Int(parts[1]),
+                  (8...32).contains(bits), String(bits) == parts[1] else { return false }
+            let address = ip.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard address.trailingZeroBitCount >= 32 - bits else { return false }
+            return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1]) && bits >= 12) ||
+                (ip[0] == 192 && ip[1] == 168 && bits >= 16)
+        }
+    }
+
+    func adminIssue(name:String, exit:(id:String,ipv4:String)?, lan:String, routerAlias:String, exitAlias:String) -> String? {
+        let scalars = name.unicodeScalars
+        guard !scalars.isEmpty, scalars.count <= 48, scalars.first?.properties.isWhitespace == false,
+              scalars.last?.properties.isWhitespace == false,
+              !scalars.contains(where:{ [.control,.format].contains($0.properties.generalCategory) }) else {
+            return "网络名称限 1–48 个字符，去掉首尾空白、控制符和格式符。"
+        }
+        if let issue = inputs.ruleIssue(forDeployment:false) { return issue }
+        guard publisher.wholeMatch(of:#/[a-fA-F0-9]{64}/#) != nil else { return "发布者公钥需为 64 位十六进制字符。" }
+        guard let exit, exit.id.wholeMatch(of:#/n[A-Za-z0-9_-]{3,63}/#) != nil, Self.tailAddress(exit.ipv4[...]) else {
+            return "请选择具有有效 Tailscale IPv4 地址的出口节点。"
+        }
+        guard Self.validLAN(lan) else { return "内网范围请填最多 64 个不重复的私有 IPv4 网络 CIDR，用英文逗号分隔，不加空格。" }
+        for alias in [routerAlias,exitAlias] where !alias.isEmpty {
+            guard alias.wholeMatch(of:#/[A-Za-z0-9_][-A-Za-z0-9_.]{0,252}/#) != nil else {
+                return "SSH 别名限 253 位，以英文字母、数字或下划线开头，另可含点和短横线。"
+            }
+        }
+        return nil
     }
     struct Proposal: Decodable { let status: String; let digest: String; let taskId: String; let expires: Int64 }
     struct Health: Decodable {

@@ -3,7 +3,66 @@ import Foundation
 @main struct GatewayDeploymentTests {
     typealias State = GatewayDeploymentState
 
+    static func checkSetup() {
+        let id = String(repeating:"a1",count:16)
+        let endpoint = "https://100.64.0.1:8443/v1/rules"
+        var state = State()
+        state.inputs = .init(baseID:id,endpoint:endpoint,host:"192.0.2.1",pin:String(repeating:"a",count:64))
+        state.publisher = String(repeating:"AB",count:32)
+        func issue(_ name:String="测试网络", exit:(String,String)?=("nExample","100.127.255.255"),
+                   lan:String="", router:String="", server:String="") -> String? {
+            state.adminIssue(name:name,exit:exit,lan:lan,routerAlias:router,exitAlias:server)
+        }
+        precondition(issue() == nil && state.inputs.preparationIssue == nil)
+        for bad in ["","invalid-id",id.uppercased(),String(repeating:"g",count:32),String(id.dropLast()),id+"0"," "+id,id+"\n"] {
+            state.inputs.baseID = bad
+            precondition(issue()?.contains("ID") == true && state.inputs.preparationIssue != nil)
+        }
+        state.inputs.baseID = id
+        for bad in ["","not-an-https-endpoint","http://100.64.0.1/v1/rules",
+                    "https://user@100.64.0.1/v1/rules",endpoint+"?private=value",endpoint+"#fragment",
+                    endpoint+"/",endpoint+" ", "https://100.64.0.1/v1/%72ules","https://100.64.0.1/V1/rules"] +
+            ["example.invalid","100.63.255.255","100.128.0.0","100.100.100.100","100.064.0.1",
+             "100.64.0.256","100.64.1","[::1]","100.64.0.1:0","100.64.0.1:65536","100.64.0.1:0443",
+             "100.64.0.1:+80"].map({ "https://"+$0+"/v1/rules" }) {
+            state.inputs.endpoint = bad
+            let feedback = issue() ?? ""
+            precondition(feedback.contains("端点") && state.inputs.preparationIssue != nil)
+            precondition(!feedback.contains("private"))
+        }
+        for authority in ["100.64.0.0","100.64.0.1:1","100.64.0.1:443","100.64.0.1:1023","100.64.0.1:"] {
+            state.inputs.endpoint = "https://"+authority+"/v1/rules"
+            precondition(issue() == nil && state.inputs.preparationIssue?.contains("1024") == true)
+        }
+        for valid in ["HTTPS://100.64.0.0:1024/v1/rules","https://100.127.255.255:65535/v1/rules?#",endpoint] {
+            state.inputs.endpoint = valid
+            precondition(issue() == nil && state.inputs.preparationIssue == nil)
+        }
+        precondition(issue(String(repeating:"🌏",count:48),lan:"10.0.0.0/8,10.0.0.1/32",router:"_test-1",server:"a.b") == nil)
+        for bad in [""," spaced","trailing ","a\u{200B}b","a\nb",String(repeating:"e\u{301}",count:25)] {
+            precondition(issue(bad) != nil)
+        }
+        precondition(issue(exit:nil) != nil && issue(exit:("bad","100.64.0.1")) != nil)
+        precondition(issue(exit:("nExample","100.100.100.100")) != nil)
+        precondition(issue(router:"-option") != nil && issue(server:"user@host") != nil)
+        for bad in ["10.0.0.1/8","172.16.0.0/11","192.168.0.0/16,","10.0.0.0/8,10.0.0.0/8","192.0.2.0/24"] {
+            precondition(issue(lan:bad) != nil)
+        }
+        let ranges = (0..<64).map { "172.16.\($0).0/24" }.joined(separator:",")
+        precondition(issue(lan:ranges) == nil && issue(lan:ranges+",192.168.0.0/16") != nil)
+        let validInputs = state.inputs
+        for (field,value) in [(\State.Inputs.host,""),(\.host,"224.0.0.1"),(\.port,"0"),(\.pin,"")] {
+            state.inputs[keyPath:field] = value
+            precondition(issue() == nil && state.inputs.preparationIssue != nil)
+            state.inputs = validInputs
+        }
+        state.publisher = String(repeating:"f",count:63)
+        precondition(issue() != nil && state.inputs.preparationIssue == nil)
+        print("PASS  administrator draft and gateway preparation constraints")
+    }
+
     static func main() throws {
+        checkSetup()
         let url = URL(fileURLWithPath: "/tmp/fixture.json")
         let keyA = String(repeating: "a", count: 64), keyB = String(repeating: "b", count: 64)
         func fixture(_ n: Int, task: String) -> Data {

@@ -24,10 +24,6 @@ struct GatewayDeployment: View {
         deployment.load(raw,url:url)
     }
     struct Observation: Decodable { let fingerprint: String; let platform: String; let architecture: String }
-    private var ready: Bool {
-        !inputs.host.isEmpty && UInt16(inputs.port) != nil && inputs.pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil &&
-        inputs.baseID.wholeMatch(of:#/[a-f0-9]{32}/#) != nil && !inputs.endpoint.isEmpty && !busy
-    }
     private func probe() {
         guard !s.preview, !alias.isEmpty, !busy else{return}
         let generation=deployment.generation, requestedAlias=alias
@@ -71,7 +67,7 @@ struct GatewayDeployment: View {
         }
     }
     private func prepare() {
-        guard ready,!s.preview else{return}
+        guard inputs.preparationIssue == nil,!busy,!s.preview else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Gateway-Proposal.json"
         guard panel.runModal() == .OK,let url=panel.url else{deployment.clearPlan();return}
         let generation=deployment.beginPreparation()
@@ -162,10 +158,11 @@ struct GatewayDeployment: View {
             Line()
             Item("专用服务账号","如尚未创建，可明确授权创建非登录账户。"){Button("创建并核验…"){provisionAccount()}.disabled(inputs.host.isEmpty || UInt16(inputs.port)==nil || inputs.pin.wholeMatch(of:#/[a-f0-9]{64}/#)==nil || busy || s.preview)}
             Line()
-            Item("生成并暂存部署计划","需先填写上方网络 ID 与规则端点。暂存不激活。"){
+            let issue=inputs.preparationIssue
+            Item("生成并暂存部署计划",issue ?? "暂存不激活。"){
                 if busy{ProgressView().controlSize(.small)}
                 Button("打开已有计划…"){loadProposal()}.disabled(busy || s.preview)
-                Button("准备部署…"){prepare()}.disabled(!ready || s.preview)
+                Button("准备部署…"){prepare()}.disabled(issue != nil || busy || s.preview)
             }
             if let plan=deployment.plan {
                 let p=plan.proposal, selected=deployment.generation

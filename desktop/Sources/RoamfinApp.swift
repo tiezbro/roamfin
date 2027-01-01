@@ -78,10 +78,14 @@ struct Dashboard:View{
         }.navigationSplitViewStyle(.balanced)
             .frame(minWidth:875,minHeight:646)
             .sheet(item:$s.sheet){sheet in EditSheet(sheet,profile:s.settings).environmentObject(s)}
-            .alert(item:$s.next){q in
+            .alert(item:$s.alert){item in
+                let title=Text(item.title), message=Text(item.message)
+                guard let q=item.confirmation else {
+                    return Alert(title:title,message:message,dismissButton:.default(Text("好")))
+                }
                 let go:Alert.Button = q.destructive ? .destructive(Text(q.action),action:q.body):.default(Text(q.action),action:q.body)
-                return Alert(title:Text(q.title),message:Text(q.message),primaryButton:go,secondaryButton:.cancel(Text("取消")))
-            }.alert(item:$s.feedback){m in Alert(title:Text(m.title),message:Text(m.text),dismissButton:.default(Text("好")))}
+                return Alert(title:title,message:message,primaryButton:go,secondaryButton:.cancel(Text("取消")))
+            }
             .onAppear{s.refresh()}
     }
 }
