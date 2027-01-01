@@ -155,9 +155,7 @@ struct GenericRulesSync: View {
 struct AdminProfileSetup: View {
     @EnvironmentObject private var s: Store
     @State private var name=""
-    @State private var baseID=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
-    @State private var publisher=""
-    @State private var endpoint=""
+    @State private var deployment = GatewayDeploymentState()
     @State private var target=""
     @State private var lan=""
     @State private var routerAlias=""
@@ -169,13 +167,13 @@ struct AdminProfileSetup: View {
     private var selected:TailDevice?{candidates.first{$0.id==target}}
     private var ready:Bool{
         !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
-        publisher.wholeMatch(of:#/[a-fA-F0-9]{64}/#) != nil && selected != nil && !endpoint.isEmpty &&
+        deployment.publisher.wholeMatch(of:#/[a-fA-F0-9]{64}/#) != nil && selected != nil && !deployment.inputs.endpoint.isEmpty &&
         (!here || (!s.last.mac.isEmpty && s.last.gateway != "—"))
     }
     private func save(){
         guard let peer=selected,ready,!busy,!s.preview else{return}
-        var args=["init-admin","--base",baseID,"--name",name,"--publisher",publisher,"--exit-id",peer.id,
-                  "--exit-ip",peer.ipv4,"--endpoint",endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
+        var args=["init-admin","--base",deployment.inputs.baseID,"--name",name,"--publisher",deployment.publisher,"--exit-id",peer.id,
+                  "--exit-ip",peer.ipv4,"--endpoint",deployment.inputs.endpoint,"--lan",lan,"--ssh-router",routerAlias,"--ssh-exit",exitAlias]
         if here {args += ["--gateway",s.last.gateway,"--mac",s.last.mac]}
         let request=args
         busy=true
@@ -192,9 +190,9 @@ struct AdminProfileSetup: View {
         BoxGroup("初始化管理员配置",foot:"先在受信规则发布设备生成发布者公钥。本步骤只保存本机配置，不连接 SSH、安装服务或变更网络。若已有配置则拒绝覆盖。"){
             Item("网络名称"){TextField("Base Network 名称",text:$name).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
-            Item("网络 ID","用于发布和成员核对"){TextField("32 位 ID",text:$baseID).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("网络 ID","用于发布和成员核对"){TextField("32 位 ID",text:$deployment.inputs.baseID).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
-            Item("发布者公钥","已有服务器独立取得；新部署后自动回填"){TextField("公钥",text:$publisher).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("发布者公钥","已有服务器独立取得；新部署后自动回填"){TextField("公钥",text:$deployment.publisher).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("当前账号的出口节点"){
                 Picker("出口节点",selection:$target){
@@ -203,7 +201,7 @@ struct AdminProfileSetup: View {
                 }.labelsHidden().frame(width:230)
             }
             Line()
-            Item("规则服务 HTTPS 端点"){TextField("https://…/v1/rules",text:$endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("规则服务 HTTPS 端点"){TextField("https://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("获批内网范围","可留空，多个 CIDR 用逗号分隔"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
@@ -215,7 +213,7 @@ struct AdminProfileSetup: View {
                 Toggle("我确认现在就在 Base Network",isOn:$here).toggleStyle(.checkbox)
             }
         }.disabled(busy || s.preview)
-        GatewayDeployment(baseID:$baseID,endpoint:$endpoint,publisher:$publisher,alias:$routerAlias)
+        GatewayDeployment(deployment:$deployment,alias:$routerAlias)
         BoxGroup("保存管理员配置",foot:"发布者可来自已有受信服务器，也可在新网关安装取得健康凭证后自动回填。本机保存不启用系统网络服务。"){
             HStack{
                 if busy{ProgressView().controlSize(.small)}

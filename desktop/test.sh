@@ -23,6 +23,8 @@ swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,Lo
 "$tmp/models" "$dist/agent-v2"
 swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseOriginTests.swift -o "$tmp/origin"
 "$tmp/origin"
+swiftc -swift-version 5 -warnings-as-errors Sources/GatewayDeploymentState.swift Tests/GatewayDeploymentTests.swift -o "$tmp/gateway"
+"$tmp/gateway"
 swiftc -swift-version 5 Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink,Topology}.swift Tests/TopologyTests.swift -o "$tmp/topology"
 "$tmp/topology"
 python3 -IB Packaging/test_packages.py -v

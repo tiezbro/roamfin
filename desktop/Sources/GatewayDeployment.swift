@@ -6,62 +6,32 @@ import CryptoKit
 // separately confirmed digest. No actions run while rendering previews.
 struct GatewayDeployment: View {
     @EnvironmentObject private var s: Store
-    @Binding var baseID: String
-    @Binding var endpoint: String
-    @Binding var publisher: String
-    @State private var host = ""
-    @State private var port = "22"
-    @State private var pin = ""
-    @State private var architecture = "amd64"
+    @Binding var deployment: GatewayDeploymentState
+    private var inputs: GatewayDeploymentState.Inputs { deployment.inputs }
     @Binding var alias: String
     @State private var identity = ""
-    @State private var message = ""
     @State private var busy = false
-    @State private var proposal: Proposal?
-    @State private var proposalURL: URL?
-    @State private var preparedHost = ""
-    @State private var preparedEndpoint = ""
-    @State private var preparedBase = ""
-    @State private var preparedArtifact = ""
-    @State private var applied = false
-    @State private var repairStatus = ""
     struct Manifest: Decodable {
         struct Entry: Decodable { let architecture: String; let file: String; let sha256: String }
         let schema: Int
         let artifacts: [Entry]
     }
-    struct Proposal: Decodable { let status: String; let digest: String; let taskId: String; let expires: Int64 }
-    struct Health: Decodable { let revision: UInt64; let source: String; let publisherPublicKey: String }
-    struct HealthStatus: Decodable { let status: String; let health: Health? }
-    struct SavedProposal: Decodable {
-        struct Host: Decodable { let address:String; let port:Int; let hostKeySHA256:String }
-        struct Plan: Decodable {
-            struct Config: Decodable { let baseId:String; let endpoint:String; let source:String }
-            let config:Config; let taskId:String; let expires:Int64; let artifactSHA256:String; let architecture:String
-        }
-        let schema:Int; let host:Host; let plan:Plan
-    }
     private func loadProposal(){
         guard !s.preview,!busy else{return}
         let panel=NSOpenPanel()
         guard panel.runModal() == .OK,let url=panel.url,let n=(try? url.resourceValues(forKeys:[.fileSizeKey]))?.fileSize,n>0,n<65536,
-              let raw=try? Data(contentsOf:url),let value=try? JSONDecoder().decode(SavedProposal.self,from:raw),value.schema==1,value.plan.config.source=="openclash" else{return}
-        let digest=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
-        proposal=Proposal(status:"proposal-only",digest:digest,taskId:value.plan.taskId,expires:value.plan.expires)
-        proposalURL=url;preparedHost=value.host.address+":"+String(value.host.port)
-        preparedEndpoint=value.plan.config.endpoint;preparedBase=value.plan.config.baseId;preparedArtifact=value.plan.artifactSHA256
-        baseID=preparedBase;endpoint=preparedEndpoint;host=value.host.address;port=String(value.host.port)
-        pin=value.host.hostKeySHA256;architecture=value.plan.architecture;applied=false
-        message="已打开本机计划，尚未执行。CLI 会重新验证计划摘要；可核查历史事务。"
+              let raw=try? Data(contentsOf:url) else{deployment.clearPlan();return}
+        deployment.load(raw,url:url)
     }
     struct Observation: Decodable { let fingerprint: String; let platform: String; let architecture: String }
     private var ready: Bool {
-        !host.isEmpty && UInt16(port) != nil && pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil &&
-        baseID.wholeMatch(of:#/[a-f0-9]{32}/#) != nil && !endpoint.isEmpty && !busy
+        !inputs.host.isEmpty && UInt16(inputs.port) != nil && inputs.pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil &&
+        inputs.baseID.wholeMatch(of:#/[a-f0-9]{32}/#) != nil && !inputs.endpoint.isEmpty && !busy
     }
     private func probe() {
         guard !s.preview, !alias.isEmpty, !busy else{return}
-        let args=["inspect-gateway","--alias",alias]
+        let generation=deployment.generation, requestedAlias=alias
+        let args=["inspect-gateway","--alias",requestedAlias]
         busy=true
         Task{
             let result=await Task.detached(priority:.utility){() -> Observation? in
@@ -69,104 +39,95 @@ struct GatewayDeployment: View {
                 return try? JSONDecoder().decode(Observation.self,from:Data(text.utf8))
             }.value
             busy=false
+            guard generation==deployment.generation,requestedAlias==alias else{return}
             if let result {
-                pin=result.fingerprint
-                if ["amd64","arm64"].contains(result.architecture){architecture=result.architecture}
-                message="已从严格核对的 SSH 连接得到主机指纹 · "+result.platform+"。请确认下方直连地址属于同一主机。"
-            }else{message="只读探测失败；请先核对 SSH 信任。"}
+                deployment.inputs.pin=result.fingerprint
+                if ["amd64","arm64"].contains(result.architecture){deployment.inputs.architecture=result.architecture}
+                deployment.message="已从严格核对的 SSH 连接得到主机指纹 · "+result.platform+"。请确认下方直连地址属于同一主机。"
+            }else{deployment.message="只读探测失败；请先核对 SSH 信任。"}
         }
     }
     private func provisionAccount(){
-        guard !s.preview,!busy,!host.isEmpty,UInt16(port) != nil,pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil,
+        guard !s.preview,!busy,!inputs.host.isEmpty,UInt16(inputs.port) != nil,inputs.pin.wholeMatch(of:#/[a-f0-9]{64}/#) != nil,
               let data=try? Data(contentsOf:Local.resource("gateway/manifest.json")),
               let manifest=try? JSONDecoder().decode(Manifest.self,from:data),manifest.schema==1,
-              let entry=manifest.artifacts.first(where:{$0.architecture==architecture}),entry.file=="roamfin-rules-linux-"+architecture else{return}
+              let entry=manifest.artifacts.first(where:{$0.architecture==inputs.architecture}),entry.file=="roamfin-rules-linux-"+inputs.architecture else{return}
         let image=Local.resource("gateway/"+entry.file).path
-        var args=["gateway-account","--host",host,"--port",port,"--host-key",pin,"--artifact",image,"--artifact-sha256",entry.sha256,"--confirm-create-roamfin"]
+        var args=["gateway-account","--host",inputs.host,"--port",inputs.port,"--host-key",inputs.pin,"--artifact",image,"--artifact-sha256",entry.sha256,"--confirm-create-roamfin"]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
-        s.confirm("创建专用网关服务账号？","目标 "+host+":"+port+"；仅创建非登录 roamfin 用户及组，复用已有匹配账号，不安装服务、不修改网络。制品 SHA-256："+entry.sha256,action:"创建并核验"){
+        let generation=deployment.generation
+        s.confirm("创建专用网关服务账号？","目标 "+inputs.host+":"+inputs.port+"；仅创建非登录 roamfin 用户及组，复用已有匹配账号，不安装服务、不修改网络。制品 SHA-256："+entry.sha256,action:"创建并核验"){
+            guard generation==deployment.generation,!busy else{return}
             busy=true
             Task{
                 let ok=await Task.detached(priority:.utility){
                     guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:160) else{return false};return rc==0
                 }.value
-                busy=false;message=ok ? "专用服务账号已核验，可生成部署计划。":"未核实服务账号；请检查已存在的名称、组或 SSH 权限。"
+                busy=false
+                guard generation==deployment.generation else{return}
+                deployment.message=ok ? "专用服务账号已核验，可生成部署计划。":"未核实服务账号；请检查已存在的名称、组或 SSH 权限。"
             }
         }
     }
     private func prepare() {
         guard ready,!s.preview else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue="Roamfin-Gateway-Proposal.json"
-        guard panel.runModal() == .OK,let url=panel.url else{return}
+        guard panel.runModal() == .OK,let url=panel.url else{deployment.clearPlan();return}
+        let generation=deployment.beginPreparation()
         guard let data=try? Data(contentsOf:Local.resource("gateway/manifest.json")),
               let manifest=try? JSONDecoder().decode(Manifest.self,from:data),manifest.schema==1,
-              let entry=manifest.artifacts.first(where:{$0.architecture==architecture}),
-              entry.file=="roamfin-rules-linux-"+architecture,
+              let entry=manifest.artifacts.first(where:{$0.architecture==inputs.architecture}),
+              entry.file=="roamfin-rules-linux-"+inputs.architecture,
               entry.sha256.wholeMatch(of:#/[a-f0-9]{64}/#) != nil else{
-            message="未找到已校验的 Linux 制品。";return
+            deployment.message="未找到已校验的 Linux 制品。";return
         }
         let image=Local.resource("gateway/"+entry.file).path
-        var args=["gateway-prepare","--host",host,"--port",port,"--host-key",pin,
+        var args=["gateway-prepare","--host",inputs.host,"--port",inputs.port,"--host-key",inputs.pin,
                   "--artifact",image,"--artifact-sha256",entry.sha256,
-                  "--base",baseID,"--endpoint",endpoint,"--source","openclash","--proposal",url.path]
+                  "--base",inputs.baseID,"--endpoint",inputs.endpoint,"--source","openclash","--proposal",url.path]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
-        preparedHost=host+":"+port;preparedEndpoint=endpoint;preparedBase=baseID;preparedArtifact=entry.sha256
-        busy=true;applied=false;proposal=nil;proposalURL=nil;repairStatus=""
+        busy=true
         Task{
-            let result=await Task.detached(priority:.utility){() -> Proposal? in
+            let result=await Task.detached(priority:.utility){() -> GatewayDeploymentState.Proposal? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:165),rc==0 else{return nil}
-                return try? JSONDecoder().decode(Proposal.self,from:Data(text.utf8))
+                return try? JSONDecoder().decode(GatewayDeploymentState.Proposal.self,from:Data(text.utf8))
             }.value
             busy=false
-            if let result,result.status=="proposal-only"{
-                proposal=result;proposalURL=url;message="已暂存制品和计划；尚未安装任何服务。"
-            }else{message="预检或暂存失败。检查账号、SSH 主机指纹、规则端点及网关存储；没有授权安装。"}
+            deployment.finishPreparation(result,url:url,artifact:entry.sha256,for:generation)
         }
     }
-    private func apply() {
-        guard !s.preview,!busy,!applied,let p=proposal,let url=proposalURL,
-              preparedBase==baseID,preparedEndpoint==endpoint,
-              p.expires>Int64(Date().timeIntervalSince1970) else{return}
-        var args=["gateway-apply","--proposal",url.path,"--digest",p.digest]
+    private func apply(_ confirmed: UUID) {
+        guard !s.preview,!busy,deployment.generation==confirmed,let plan=deployment.plan,plan.canApply else{return}
+        var args=["gateway-apply","--proposal",plan.url.path,"--digest",plan.proposal.digest]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
+        let generation=deployment.beginVerification()
         busy=true
         Task{
-            let result=await Task.detached(priority:.utility){() -> Health? in
+            let result=await Task.detached(priority:.utility){() -> GatewayDeploymentState.Health? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:260),rc==0 else{return nil}
-                return try? JSONDecoder().decode(Health.self,from:Data(text.utf8))
+                return try? JSONDecoder().decode(GatewayDeploymentState.Health.self,from:Data(text.utf8))
             }.value
             busy=false
-            if let result,result.revision>0,result.source=="openclash"{
-                publisher=result.publisherPublicKey;applied=true
-                message="网关服务已返回 mTLS 健康凭证；已填入发布者公钥。另行核验客户端及实际流量路径。"
-            }else{repairStatus="未取得安装回执";message="安装未取得健康凭证。不要盲目重试；通过下方核查独立回滚或已提交状态。"}
+            deployment.finishApply(result,for:generation)
         }
     }
-    private func status() {
-        guard !s.preview,!busy,let p=proposal,let url=proposalURL else{return}
-        var args=["gateway-status","--proposal",url.path,"--digest",p.digest]
+    private func status(_ selected: UUID) {
+        guard !s.preview,!busy,deployment.generation==selected,let plan=deployment.plan else{return}
+        var args=["gateway-status","--proposal",plan.url.path,"--digest",plan.proposal.digest]
         if !identity.isEmpty{args += ["--identity",identity]}
         let request=args
+        let generation=deployment.beginVerification()
         busy=true
         Task{
-            let result=await Task.detached(priority:.utility){() -> HealthStatus? in
+            let result=await Task.detached(priority:.utility){() -> GatewayDeploymentState.HealthStatus? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:30),rc==0 else{return nil}
-                return try? JSONDecoder().decode(HealthStatus.self,from:Data(text.utf8))
+                return try? JSONDecoder().decode(GatewayDeploymentState.HealthStatus.self,from:Data(text.utf8))
             }.value
             busy=false
-            repairStatus=result?.status ?? "无法核对事务"
-            switch result?.status {
-            case "committed":
-                if let health=result?.health,preparedBase==baseID,preparedEndpoint==endpoint{publisher=health.publisherPublicKey}
-                applied=true;message="事务已提交（历史健康凭证，不代表当前连通）。"
-            case "rolled-back":applied=true;message="事务已经回滚，新配置已归档。"
-            case "pending-recovery-or-install":message="事务未提交，等待独立回滚或安装结果。"
-            case "guard-not-acknowledged":message="回滚守护未确认，需检查隔离网关。"
-            default:message="无法核实事务，请勿重试安装。"
-            }
+            deployment.finishStatus(result,for:generation)
         }
     }
     var body: some View {
@@ -177,16 +138,16 @@ struct GatewayDeployment: View {
             }
             Line()
             Item("直连 SSH 管理地址","root 公钥认证 · 不保存密码"){
-                TextField("IPv4",text:$host).textFieldStyle(.roundedBorder).frame(width:145)
-                TextField("端口",text:$port).textFieldStyle(.roundedBorder).frame(width:57)
+                TextField("IPv4",text:$deployment.inputs.host).textFieldStyle(.roundedBorder).frame(width:145)
+                TextField("端口",text:$deployment.inputs.port).textFieldStyle(.roundedBorder).frame(width:57)
             }
             Line()
             Item("主机指纹","独立核对后使用 64 位 SHA-256"){
-                TextField("SHA-256",text:$pin).textFieldStyle(.roundedBorder).frame(width:215)
+                TextField("SHA-256",text:$deployment.inputs.pin).textFieldStyle(.roundedBorder).frame(width:215)
             }
             Line()
             Item("Linux 架构"){
-                Picker("架构",selection:$architecture){Text("x86_64").tag("amd64");Text("ARM64").tag("arm64")}.labelsHidden().frame(width:120)
+                Picker("架构",selection:$deployment.inputs.architecture){Text("x86_64").tag("amd64");Text("ARM64").tag("arm64")}.labelsHidden().frame(width:120)
             }
             Line()
             Item("SSH 身份文件","可选；保留在本机，不读取私钥内容"){
@@ -199,21 +160,24 @@ struct GatewayDeployment: View {
                 if !identity.isEmpty{Button("清除"){identity=""}.disabled(busy)}
             }
             Line()
-            Item("专用服务账号","如尚未创建，可明确授权创建非登录账户。"){Button("创建并核验…"){provisionAccount()}.disabled(host.isEmpty || UInt16(port)==nil || pin.wholeMatch(of:#/[a-f0-9]{64}/#)==nil || busy || s.preview)}
+            Item("专用服务账号","如尚未创建，可明确授权创建非登录账户。"){Button("创建并核验…"){provisionAccount()}.disabled(inputs.host.isEmpty || UInt16(inputs.port)==nil || inputs.pin.wholeMatch(of:#/[a-f0-9]{64}/#)==nil || busy || s.preview)}
             Line()
             Item("生成并暂存部署计划","需先填写上方网络 ID 与规则端点。暂存不激活。"){
                 if busy{ProgressView().controlSize(.small)}
                 Button("打开已有计划…"){loadProposal()}.disabled(busy || s.preview)
                 Button("准备部署…"){prepare()}.disabled(!ready || s.preview)
             }
-            if let p=proposal {
+            if let plan=deployment.plan {
+                let p=plan.proposal, selected=deployment.generation
+                let preparedHost=inputs.host+":"+inputs.port
                 Line()
-                Item("待确认计划",preparedHost+" · "+preparedEndpoint){Tail(p.taskId)}
-                Item("制品 SHA-256"){Text(preparedArtifact).font(.caption.monospaced()).textSelection(.enabled)}
+                Item("待确认计划",preparedHost+" · "+inputs.endpoint){Tail(p.taskId)}
+                Item("制品 SHA-256"){Text(plan.artifact).font(.caption.monospaced()).textSelection(.enabled)}
                 Item("计划摘要"){Text(p.digest).font(.caption.monospaced()).textSelection(.enabled)}
-                if !repairStatus.isEmpty {
+                if let repairStatus=plan.repairStatus {
                     Item("故障修复 Prompt","不含 SSH 私钥、密码、授权链接或实际地址。"){
                         Button("复制修复 Prompt"){
+                            guard selected==deployment.generation else{return}
                             let prompt="Roamfin 网关事务 "+p.taskId+"，已批准的计划 SHA-256 "+p.digest+"，状态 "+repairStatus+"。先核对本机保存的计划、预先信任的设备指纹、独立回滚回执；只读获取 gateway-status。若未提交，禁止重复安装，等待或核实守护回滚；若已回滚，核对原服务和归档后重新规划；若已提交，核验当前实际证书同步。不得修改 Tailscale、OpenClash、防火墙、账号或其他服务。仅对新的明确修复计划请求授权，记录实际观察、失败步骤、恢复证据。"
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(prompt,forType:.string)
@@ -221,13 +185,13 @@ struct GatewayDeployment: View {
                     }
                 }
                 Item("运行部署","只安装新的规则服务；独立回滚守护先行。"){
-                    Button("核查事务"){status()}.disabled(busy || s.preview)
+                    Button("核查事务"){status(selected)}.disabled(busy || s.preview)
                     Button("确认安装…"){
-                        s.confirm("确认按此计划安装规则服务？","目标 "+preparedHost+"；规则端点 "+preparedEndpoint+"；Base Network "+preparedBase+"。只安装 OpenClash 规则同步服务，保留现有网络。制品 SHA-256："+preparedArtifact+"；计划 SHA-256："+p.digest,action:"确认安装"){apply()}
-                    }.buttonStyle(.borderedProminent).disabled(busy || applied || preparedBase != baseID || preparedEndpoint != endpoint || p.expires <= Int64(Date().timeIntervalSince1970) || s.preview)
+                        s.confirm("确认按此计划安装规则服务？","目标 "+preparedHost+"；规则端点 "+inputs.endpoint+"；Base Network "+inputs.baseID+"。只安装 OpenClash 规则同步服务，保留现有网络。制品 SHA-256："+plan.artifact+"；计划 SHA-256："+p.digest,action:"确认安装"){apply(selected)}
+                    }.buttonStyle(.borderedProminent).disabled(busy || !plan.canApply || s.preview)
                 }
             }
-            if !message.isEmpty{Hint(message).padding(12)}
+            if !deployment.message.isEmpty{Hint(deployment.message).padding(12)}
         }
     }
 }
