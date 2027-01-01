@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -197,16 +196,9 @@ func prepareUninstall(args []string, out io.Writer, probe identityProbe, now tim
 }
 
 func listRollbackCandidates(out io.Writer) error {
-	entries, e := os.ReadDir("/private/var/backups")
-	if e != nil {
-		return errors.New("backup inventory unavailable")
-	}
-	pattern := regexp.MustCompile(`^roamfin-(legacy|v1-upgrade)\.[A-Za-z0-9]{8}$`)
-	ids := []string{}
-	for _, entry := range entries {
-		if entry.IsDir() && pattern.MatchString(entry.Name()) {
-			ids = append(ids, entry.Name())
-		}
+	ids, err := rt.ReadRollbackInventory(uint32(os.Getuid()))
+	if err != nil {
+		return errors.New("verified rollback inventory unavailable")
 	}
 	return json.NewEncoder(out).Encode(ids)
 }

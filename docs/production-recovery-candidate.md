@@ -37,3 +37,21 @@ marker for reviewed recovery; never remove a retained transaction marker based o
 age alone. The archived-worker rollback path may use a separately hash-pinned
 current helper to claim the marker when an older archived worker predates this
 capability.
+
+## Maintenance and launchd shutdown
+
+A successful `launchctl bootout` does not necessarily mean the GUI or system
+job has already disappeared. Maintenance and activation recovery wait a
+bounded interval for the exact registered program and process to stop. A
+replacement job, an unknown launchd response, or an unresolved stop keeps
+the transaction state and prevents archive/removal or another controller
+from starting. The atomic owner receipt also covers verified uninstall and
+legacy rollback, with the existing binding and build recorded before the
+transaction lock.
+
+The macOS backup directory may be root-private. The worker publishes only
+opaque same-login rollback archive identifiers in the trusted status
+directory; it does not change the backup directory permissions or expose
+archive contents. The ordinary client verifies that inventory's owner and
+login. The actual privileged rollback still independently verifies the
+selected archive, exact components, binding and policy epoch.

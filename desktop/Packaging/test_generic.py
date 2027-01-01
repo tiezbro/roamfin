@@ -24,7 +24,7 @@ class GenericInstall(unittest.TestCase):
         self.candidate.mkdir(mode=0o700)
         shutil.copy(HERE/"generic-v1/worker.plist",self.candidate/"worker.plist")
         for filename,contents in {
-            "worker":'#!/bin/sh\ncase "$1" in\n claim-install-owner-v1) tmp=$(mktemp "$TESTDIR/private/var/db/.owner.XXXXXXXX"); cat > "$tmp"; if ln "$tmp" "$TESTDIR/private/var/db/roamfin-install-v1.owner"; then rm "$tmp"; else rm "$tmp";exit 1;fi;;\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
+            "worker":'#!/bin/sh\ncase "$1" in\n claim-install-owner-v1) tmp=$(mktemp "$TESTDIR/private/var/db/.owner.XXXXXXXX"); cat > "$tmp"; if ln "$tmp" "$TESTDIR/private/var/db/roamfin-install-v1.owner"; then rm "$tmp"; else rm "$tmp";exit 1;fi;;\n system-binding-fingerprint-v1) printf "%064d" 0;;\n verify-provision-v1) [ ! -f "$TESTDIR/identity-deny" ];;\n verify-legacy-idle-v1) [ ! -f "$TESTDIR/legacy-busy" ];;\n verify-upgrade-v1) [ ! -f "$TESTDIR/upgrade-deny" ];;\n protocol-v1) printf \'%s\' \'{"protocol":1,"build":"fixture-build","statusLayout":"db-v1"}\';;\n prepare-rollback-v1) [ ! -f "$TESTDIR/deny-rollback-profile" ] || exit 1; printf \'%s\' \'{"uid":503,"protocol":1,"policyEpoch":3}\' > "$3"; printf "%064d" 0;;\n *) exit 1;;\nesac\n',
             "msroute":'#!/bin/sh\n[ "$1" = clear ] && [ ! -f "$TESTDIR/deny-clear" ] && rm -f "$TESTDIR/private/var/db/roamfin/msroute.ledger"\n',"agent-v2":"fixture only","attestation.json":'{"uid":503,"protocol":1,"policyEpoch":1}',
             "login-uid":"503","binding-fingerprint":"a"*64,"operation":"clean-install","helper-build":"fixture-build"
         }.items():
@@ -57,8 +57,15 @@ launchctl(){
   printf '%s\n' "$*" >> "$TESTDIR/jobs"
   case "$1" in
     print)
-      if [ "$2" = gui/503/io.github.tiezbro.roamfin.agent ]; then [ -f "$TESTDIR/user-agent" ]; return; fi
-      [ -f "$TESTDIR/job" ];;
+      if [ "$2" = gui/503/io.github.tiezbro.roamfin.agent ]; then if [ -f "$TESTDIR/user-agent" ];then return 0;else return 113;fi;fi
+      if [ -f "$TESTDIR/unknown-worker-state" ];then return 5;fi
+      if [ -f "$TESTDIR/stop-pending" ] && [ ! -f "$TESTDIR/stop-stuck" ];then
+        n=$(cat "$TESTDIR/stop-pending");n=$((n-1))
+        if [ "$n" -le 0 ];then rm -f "$TESTDIR/job" "$TESTDIR/stop-pending";else echo "$n" > "$TESTDIR/stop-pending";fi
+      fi
+      if [ -f "$TESTDIR/job" ];then
+        printf 'program = %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
+      else return 113;fi;;
     bootstrap)
       if grep -q worker-v1 "$3"; then
       owner="$TESTDIR/private/var/db/roamfin-install-v1.lock/owner"
@@ -70,7 +77,7 @@ launchctl(){
       if [ ! -f "$TESTDIR/no-status" ]; then printf '{"protocol":1,"bindingFingerprint":"%s","epoch":%s,"build":"%s"}' "$(cat "$TESTDIR/candidate/binding-fingerprint")" "$(/usr/bin/plutil -extract policyEpoch raw -o - "$TESTDIR/candidate/attestation.json")" "$(cat "$TESTDIR/candidate/helper-build")" > "$status_dir/worker-status-v1.json"; fi
       else [ ! -f "$TESTDIR/deny-old" ] || return 1; touch "$TESTDIR/job"; fi
       ;;
-    bootout) rm -f "$TESTDIR/job";;
+    bootout) if [ -f "$TESTDIR/delay-stop" ] || [ -f "$TESTDIR/stop-stuck" ];then echo 3 > "$TESTDIR/stop-pending";else rm -f "$TESTDIR/job";fi;;
     *) exit 77;;
   esac
 }
@@ -151,6 +158,28 @@ launchctl(){
         self.assertTrue((backups[0]/"tools/roamfin").exists())
         self.assertTrue((backups[0]/"state/attestation-v1.json").exists())
         self.assertEqual(user.read_text(),"keep")
+
+    def test_uninstall_waits_for_delayed_launchd_removal(self):
+        self.run_fixture(True)
+        (self.fs/"delay-stop").touch()
+        self.run_fixture(True,"uninstall")
+        self.assert_clean()
+
+    def test_uninstall_refuses_live_worker_after_bounded_stop(self):
+        self.run_fixture(True)
+        (self.fs/"stop-stuck").touch()
+        self.run_fixture(False,"uninstall")
+        self.assertTrue(self.base.exists() and self.db.exists() and self.plist.exists())
+        self.assertTrue((self.fs/"job").exists())
+        self.assertTrue((self.fs/"private/var/db/roamfin-install-v1.lock").exists())
+        owner=(self.fs/"private/var/db/roamfin-install-v1.owner").read_text()
+        self.assertIn("operation=uninstall-generic",owner)
+
+    def test_uninstall_refuses_unknown_launchd_state(self):
+        self.run_fixture(True)
+        (self.fs/"unknown-worker-state").touch()
+        self.run_fixture(False,"uninstall")
+        self.assertTrue(self.base.exists() and self.db.exists() and self.plist.exists())
 
     def test_uninstall_refuses_active_or_changed_installation(self):
         self.run_fixture(True)

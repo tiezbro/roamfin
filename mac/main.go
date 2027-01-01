@@ -451,6 +451,14 @@ func main() {
 		return
 	}
 	if os.Getuid() == 0 {
+		if os.Args[1] == "system-binding-fingerprint-v1" && os.Geteuid() == 0 {
+			a, err := rt.LoadSystemAttestation()
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Print(rt.BindingFingerprint(a))
+			return
+		}
 		if os.Args[1] == "claim-install-owner-v1" {
 			if err := claimInstallOwner(os.Stdin); err != nil {
 				log.Fatal(err)

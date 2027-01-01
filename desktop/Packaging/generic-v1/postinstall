@@ -18,6 +18,45 @@ status="$db_status"
 prior_status=""
 plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 job=system/io.github.tiezbro.roamfin.routes
+# bootout returns before launchd necessarily removes a job. Do not archive
+# or remove installed files until the exact registered worker and its PID exit.
+worker_pid_matches(){
+    local observed rc
+    if observed=$(ps -p "$1" -o uid=,comm= 2>/dev/null);then
+        observed=$(printf '%s' "$observed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]][[:space:]]*/ /')
+        [ "$observed" = "0 $base/roamfin" ];return
+    else
+        rc=$?; if [ "$rc" -eq 1 ] && [ -z "$observed" ];then return 1;fi
+        return 2
+    fi
+}
+job_absent(){ if launchctl print "$1" >/dev/null 2>&1;then return 1;else [ "$?" -eq 113 ];fi; }
+job_program(){ printf '%s\n' "$1" | awk '$1=="program"&&$2=="="{if(!p){sub(/^[[:space:]]*program[[:space:]]*=[[:space:]]*/,"");p=$0}} END{print p}'; }
+job_pid(){ printf '%s\n' "$1" | awk '$1=="pid"&&$2=="="{if(!p)p=$3} END{print p}'; }
+stop_worker(){
+    local info pid observed rc attempt
+    if info=$(launchctl print "$job" 2>/dev/null); then
+        [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
+    else
+        rc=$?; [ "$rc" -eq 113 ]; return
+    fi
+    pid=$(job_pid "$info")
+    if [ -n "$pid" ]; then [[ "$pid" =~ ^[0-9]+$ ]] && worker_pid_matches "$pid" || return 1; fi
+    launchctl bootout "$job" || return 1
+    for attempt in {1..30}; do
+        if info=$(launchctl print "$job" 2>/dev/null); then
+            [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
+            observed=$(job_pid "$info")
+            if [ -n "$observed" ]; then [ "$observed" = "$pid" ] && worker_pid_matches "$observed" || return 1; fi
+        else
+            rc=$?; [ "$rc" -eq 113 ] || return 1
+            if [ -z "$pid" ];then return 0;fi
+            if worker_pid_matches "$pid";then :;else rc=$?; [ "$rc" -eq 1 ] && return 0; return 1;fi
+        fi
+        sleep 1
+    done
+    return 1
+}
 lock=/private/var/db/roamfin-install-v1.lock
 old_lock=/private/var/run/roamfin-install-v1.lock
 owner_file=/private/var/db/roamfin-install-v1.owner
@@ -87,11 +126,13 @@ release_locks(){ match_owner; [ "$(cat "$lock/owner")" = "$owner_receipt" ] || d
 
 created_base=no; created_db=no; created_status=no; created_plist=no; attempted_bootstrap=no; committed=no
 legacy_backup=""; legacy_stopped=no; legacy_base=no; legacy_db=no; legacy_plist=no; legacy_status=no
+stop_uncertain=no
 cleanup(){
     rc=$?
+    if [ "$stop_uncertain" = yes ]; then printf '%s\n' 'Roamfin: worker stop uncertain; installation guard retained' >&2; return "$rc"; fi
     if [ "$committed" = yes ]; then release_locks || true; return; fi
-    if [ "$attempted_bootstrap" = yes ] && launchctl print "$job" >/dev/null 2>&1; then
-        launchctl bootout "$job" >/dev/null 2>&1 || { printf '%s\n' 'Roamfin: unresolved worker; installation guard retained' >&2; return; }
+    if [ "$attempted_bootstrap" = yes ]; then
+        stop_worker >/dev/null 2>&1 || { printf '%s\n' 'Roamfin: unresolved worker; installation guard retained' >&2; return; }
     fi
     if [ "$created_db" = yes ] && present "$db/msroute.ledger"; then
         printf '%s\n' 'Roamfin: route ledger requires recovery; installation guard retained' >&2; return
@@ -99,7 +140,7 @@ cleanup(){
     if [ "$created_plist" = yes ]; then rm -f -- "$plist"; fi
     if [ "$created_base" = yes ]; then rm -f -- "$base/roamfin" "$base/msroute" "$base/agent-v2"; rmdir "$base" || true; fi
     if [ "$created_db" = yes ]; then rm -f -- "$db/attestation-v1.json" "$db/worker-floor-v1.json" "$db/controller.lock"; rmdir "$db" || true; fi
-    if [ "$created_status" = yes ]; then rm -f -- "$status/worker-status-v1.json"; rmdir "$status" || true; fi
+    if [ "$created_status" = yes ]; then rm -f -- "$status/worker-status-v1.json" "$status/rollback-inventory-v1.json"; rmdir "$status" || true; fi
     # Restore any archived legacy files before releasing the migration guard.
     restore_ok=yes
     if [ "$legacy_base" = yes ]; then
@@ -127,12 +168,12 @@ trap cleanup EXIT
 # The candidate helper independently observes the active login and reads only
 # that user's canonical profile before any root-owned installation is made.
 "$source_dir/worker" verify-provision-v1 "$source_dir/attestation.json" || die 'profile / account changed'
-if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'existing user agent is running'; fi
+job_absent "gui/$uid/io.github.tiezbro.roamfin.agent" || die 'existing user agent running or state unknown'
 if [ "$operation" = clean-install ]; then
     for target in "$base" "$db" "$db_status" "$run_status" "$plist"; do
         if present "$target"; then die 'existing installation detected; explicit migration is required'; fi
     done
-    if launchctl print "$job" >/dev/null 2>&1; then die 'existing service detected; explicit migration required'; fi
+    job_absent "$job" || die 'existing or unverified service; explicit migration required'
 elif [ "$operation" = migrate-site ]; then
     # Archive a specifically approved legacy site baseline. Do not migrate
     # an active, partial, unknown, or already-generic installation.
@@ -152,9 +193,11 @@ elif [ "$operation" = migrate-site ]; then
     "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'legacy user agent or pending state remains'
     legacy_backup=$(mktemp -d /private/var/backups/roamfin-legacy.XXXXXXXX)
     if launchctl print "$job" >/dev/null 2>&1; then
-        launchctl bootout "$job" || die 'legacy worker failed to stop'
+        stop_uncertain=yes
+        stop_worker || die 'legacy worker failed to stop'
         legacy_stopped=yes
-        if launchctl print "$job" >/dev/null 2>&1; then die 'legacy worker still active'; fi
+        stop_uncertain=no
+    elif ! job_absent "$job";then die 'worker registration unavailable'
     fi
     if present "$db/msroute.ledger"; then die 'legacy ledger changed during migration'; fi
     "$source_dir/worker" verify-legacy-idle-v1 "$uid" || die 'legacy state changed during migration'
@@ -200,9 +243,11 @@ else
     check_upgrade
     legacy_backup=$(mktemp -d /private/var/backups/roamfin-v1-upgrade.XXXXXXXX)
     if launchctl print "$job" >/dev/null 2>&1; then
-        launchctl bootout "$job" || die 'generic worker failed to stop'
+        stop_uncertain=yes
+        stop_worker || die 'generic worker failed to stop'
         legacy_stopped=yes
-        if launchctl print "$job" >/dev/null 2>&1; then die 'generic worker still active'; fi
+        stop_uncertain=no
+    elif ! job_absent "$job";then die 'worker registration unavailable'
     fi
     check_upgrade
     if present "$db/msroute.ledger"; then

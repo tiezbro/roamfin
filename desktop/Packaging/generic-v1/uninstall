@@ -16,7 +16,47 @@ status=/private/var/db/roamfin-status
 run_status=/private/var/run/roamfin
 plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
 job=system/io.github.tiezbro.roamfin.routes
+# bootout returns before launchd necessarily removes a job. Do not archive
+# or remove installed files until the exact registered worker and its PID exit.
+worker_pid_matches(){
+    local observed rc
+    if observed=$(ps -p "$1" -o uid=,comm= 2>/dev/null);then
+        observed=$(printf '%s' "$observed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]][[:space:]]*/ /')
+        [ "$observed" = "0 $base/roamfin" ];return
+    else
+        rc=$?; if [ "$rc" -eq 1 ] && [ -z "$observed" ];then return 1;fi
+        return 2
+    fi
+}
+job_absent(){ if launchctl print "$1" >/dev/null 2>&1;then return 1;else [ "$?" -eq 113 ];fi; }
+job_program(){ printf '%s\n' "$1" | awk '$1=="program"&&$2=="="{if(!p){sub(/^[[:space:]]*program[[:space:]]*=[[:space:]]*/,"");p=$0}} END{print p}'; }
+job_pid(){ printf '%s\n' "$1" | awk '$1=="pid"&&$2=="="{if(!p)p=$3} END{print p}'; }
+stop_worker(){
+    local info pid observed rc attempt
+    if info=$(launchctl print "$job" 2>/dev/null); then
+        [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
+    else
+        rc=$?; [ "$rc" -eq 113 ]; return
+    fi
+    pid=$(job_pid "$info")
+    if [ -n "$pid" ]; then [[ "$pid" =~ ^[0-9]+$ ]] && worker_pid_matches "$pid" || return 1; fi
+    launchctl bootout "$job" || return 1
+    for attempt in {1..30}; do
+        if info=$(launchctl print "$job" 2>/dev/null); then
+            [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
+            observed=$(job_pid "$info")
+            if [ -n "$observed" ]; then [ "$observed" = "$pid" ] && worker_pid_matches "$observed" || return 1; fi
+        else
+            rc=$?; [ "$rc" -eq 113 ] || return 1
+            if [ -z "$pid" ];then return 0;fi
+            if worker_pid_matches "$pid";then :;else rc=$?; [ "$rc" -eq 1 ] && return 0; return 1;fi
+        fi
+        sleep 1
+    done
+    return 1
+}
 lock=/private/var/db/roamfin-install-v1.lock
+owner_file=/private/var/db/roamfin-install-v1.owner
 old_lock=/private/var/run/roamfin-install-v1.lock
 backup_root=/private/var/backups
 source_dir=$(cd -P "$(dirname "$0")" && pwd -P)
@@ -46,19 +86,36 @@ uid=$(cat "$source_dir/login-uid")
 [ "$(stat -f '%u' /dev/console)" = "$uid" ] || die 'active login user changed'
 [ "$(plutil -extract uid raw -o - "$db/attestation-v1.json")" = "$uid" ] || die 'installed binding belongs to another login'
 [ "$(plutil -extract protocol raw -o - "$db/attestation-v1.json")" = 1 ] || die 'unknown installed protocol'
-if launchctl print "gui/$uid/io.github.tiezbro.roamfin.agent" >/dev/null 2>&1; then die 'deactivate the user agent first'; fi
-mkdir -m 0700 "$lock" || die 'installation or recovery in progress'
-if present /private/var/db/roamfin-install-v1.owner;then rmdir "$lock";die 'another transaction owner appeared';fi
+job_absent "gui/$uid/io.github.tiezbro.roamfin.agent" || die 'deactivate the user agent first; state may be unknown'
+# Bind the root maintenance transaction before the first lock or mutation.
+fingerprint=$("$base/roamfin" system-binding-fingerprint-v1) || die 'installed binding unavailable'
+owner_start=$(ps -p $$ -o lstart= | sed -e 's/^[[:space:]]*//')
+owner_cmd=$(ps -p $$ -o command=)
+owner_boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null || true)
+owner_build=$("$base/roamfin" protocol-v1 | plutil -extract build raw -o - -)
+if [ -z "$owner_start" ] || [ -z "$owner_cmd" ] || [ -z "$owner_boot" ] || ! [[ "$owner_build" =~ ^[A-Za-z0-9._+-]{1,128}$ ]] || ! [[ "$fingerprint" =~ ^[a-f0-9]{64}$ ]];then die 'could not identify maintenance owner';fi
+owner_receipt=$(printf 'pid=%s\nstart=%s\ncommand=%s\nboot=%s\nbinding=%s\nbuild=%s\noperation=%s' "$$" "$owner_start" "$owner_cmd" "$owner_boot" "$fingerprint" "$owner_build" "uninstall-generic")
+printf '%s\n' "$owner_receipt" | "$base/roamfin" claim-install-owner-v1 || die 'maintenance transaction owner unavailable'
+match_owner(){ trusted_file "$owner_file"; [ "$(cat "$owner_file")" = "$owner_receipt" ] || die 'transaction owner changed'; }
+release_owner(){ match_owner; rm -f -- "$owner_file"; }
+if ! mkdir -m 0700 "$lock";then release_owner;die 'installation or recovery in progress';fi
 legacy_lock=no
-if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ]; then
-    if ! mkdir -m 0700 "$old_lock"; then rmdir "$lock"; die 'prior transaction already active'; fi
+if [ -d /private/var/run ] && [ ! -L /private/var/run ] && [ "$(stat -f '%u' /private/var/run)" = 0 ] && [ -z "$(find /private/var/run -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ];then
+    if ! mkdir -m 0700 "$old_lock";then rmdir "$lock";release_owner;die 'prior transaction already active';fi
     legacy_lock=yes
 fi
-release_locks(){ if [ "$legacy_lock" = yes ]; then rmdir "$old_lock" || return 1; fi; rmdir "$lock"; }
+match_owner
+if ! printf '%s\n' "$owner_receipt" > "$lock/owner";then
+    rm -f -- "$lock/owner"; if [ "$legacy_lock" = yes ];then rmdir "$old_lock";fi
+    rmdir "$lock";release_owner;die 'cannot record maintenance lock owner'
+fi
+release_locks(){ match_owner; [ "$(cat "$lock/owner")" = "$owner_receipt" ] || die 'lock owner changed'; if [ "$legacy_lock" = yes ];then rmdir "$old_lock" || return 1;fi;rm -f -- "$lock/owner" && rmdir "$lock" && release_owner; }
 
 backup=""; stopped=no; moved_base=no; moved_db=no; moved_status=no; moved_plist=no; committed=no
+stop_uncertain=no
 cleanup(){
     rc=$?
+    if [ "$stop_uncertain" = yes ]; then printf '%s\n' 'Roamfin: worker stop uncertain; installation guard retained' >&2; return "$rc"; fi
     if [ "$committed" = yes ]; then release_locks || true; return; fi
     restore_ok=yes
     if [ "$moved_plist" = yes ]; then mv "$backup/worker.plist" "$plist" || restore_ok=no; fi
@@ -80,9 +137,11 @@ trap cleanup EXIT
 if launchctl print "$job" >/dev/null 2>&1; then
     trusted_file "$status/worker-status-v1.json"
     [ "$(plutil -extract protocol raw -o - "$status/worker-status-v1.json")" = 1 ] || die 'running worker identity unavailable'
-    launchctl bootout "$job" || die 'could not stop worker'
+    stop_uncertain=yes
+    stop_worker || die 'could not stop worker'
     stopped=yes
-    if launchctl print "$job" >/dev/null 2>&1; then die 'worker did not stop'; fi
+    stop_uncertain=no
+elif ! job_absent "$job";then die 'worker registration unavailable'
 fi
 # Only the exact verified helper clears its own tagged ledger routes.
 if present "$db/msroute.ledger"; then

@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,6 +43,137 @@ func launchctl(args ...string) error {
 	cmd.WaitDelay = time.Second
 	return cmd.Run()
 }
+
+// launchctl bootout may return while a GUI job is still registered / exiting.
+// Only a definite "service not found" (113), with the exact prior PID gone,
+// permits lease/descriptor cleanup. A replaced job is never stopped again.
+type launchAgentObservation struct {
+	present bool
+	program string
+	pid     int
+}
+
+func observeLaunchAgent(ctx context.Context, job string) (launchAgentObservation, error) {
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "print", job)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+	cmd.WaitDelay = time.Second
+	raw, err := cmd.Output()
+	if err != nil {
+		var x *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &x) && x.ExitCode() == 113 {
+			return launchAgentObservation{}, nil
+		}
+		return launchAgentObservation{}, err
+	}
+	result := launchAgentObservation{present: true}
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " = ")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "program":
+			if result.program == "" {
+				result.program = value
+			}
+		case "pid":
+			if result.pid == 0 {
+				n, err := strconv.Atoi(value)
+				if err != nil || n <= 1 {
+					return launchAgentObservation{}, errors.New("invalid launch agent PID")
+				}
+				result.pid = n
+			}
+		}
+	}
+	if result.program == "" {
+		return launchAgentObservation{}, errors.New("launch agent program unavailable")
+	}
+	return result, nil
+}
+
+func priorAgentAlive(ctx context.Context, uid int, pid int) (bool, error) {
+	if pid == 0 {
+		return false, nil
+	}
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "uid=,comm=")
+	cmd.WaitDelay = time.Second
+	raw, err := cmd.Output()
+	if err != nil {
+		var x *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &x) && x.ExitCode() == 1 && len(bytes.TrimSpace(raw)) == 0 {
+			return false, nil
+		}
+		return false, err
+	}
+	return strings.Join(strings.Fields(string(raw)), " ") == fmt.Sprintf("%d %s", uid, installedAgent), nil
+}
+
+func waitStoppedAgent(ctx context.Context, initial launchAgentObservation, observe func() (launchAgentObservation, error), alive func(int) (bool, error), pause func() error) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		latest, err := observe()
+		if err != nil {
+			return err
+		}
+		if latest.present {
+			if latest.program != initial.program || (latest.pid != 0 && latest.pid != initial.pid) {
+				return errors.New("launch agent was replaced while stopping")
+			}
+		} else {
+			running, err := alive(initial.pid)
+			if err != nil {
+				return err
+			}
+			if !running {
+				return nil
+			}
+		}
+		if err := pause(); err != nil {
+			return err
+		}
+	}
+}
+
+func stopExactUserAgent(job string, uid int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	observe := func() (launchAgentObservation, error) { return observeLaunchAgent(ctx, job) }
+	alive := func(pid int) (bool, error) { return priorAgentAlive(ctx, uid, pid) }
+	initial, err := observe()
+	if err != nil {
+		return err
+	}
+	if !initial.present {
+		return nil
+	}
+	if initial.program != installedAgent {
+		return errors.New("registered launch agent program changed")
+	}
+	if initial.pid != 0 {
+		running, err := alive(initial.pid)
+		if err != nil || !running {
+			return errors.New("registered launch agent process changed")
+		}
+	}
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootout", job)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+	cmd.WaitDelay = time.Second
+	if err = cmd.Run(); err != nil {
+		return err
+	}
+	return waitStoppedAgent(ctx, initial, observe, alive, func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+			return nil
+		}
+	})
+}
+
 func installedAgentTrusted() bool {
 	for path := filepath.Dir(installedAgent); ; path = filepath.Dir(path) {
 		fi, e := os.Lstat(path)
@@ -152,13 +285,8 @@ func activateAgent(out io.Writer, probe identityProbe, now time.Time) error {
 	}
 	startedAt := time.Now()
 	rollback := func() {
-		if launchctl("print", job) == nil {
-			if launchctl("bootout", job) != nil {
-				return
-			}
-			if launchctl("print", job) == nil {
-				return
-			}
+		if stopExactUserAgent(job, u.UID) != nil {
+			return
 		}
 		removeUnchangedPlist(path)
 	}
@@ -225,10 +353,8 @@ func deactivateAgent(out io.Writer, probe identityProbe, now time.Time, preserve
 		return errors.New("legacy or modified launch agent requires separate migration")
 	}
 	job := fmt.Sprintf("gui/%d/%s", u.UID, userAgentLabel)
-	if launchctl("print", job) == nil {
-		if e = launchctl("bootout", job); e != nil || launchctl("print", job) == nil {
-			return errors.New("user agent could not be stopped")
-		}
+	if e = stopExactUserAgent(job, u.UID); e != nil {
+		return errors.New("user agent could not be stopped; lease and descriptor preserved")
 	}
 	if e = st.RemoveLease(uint32(u.UID)); e != nil {
 		return errors.New("user agent stopped; lease removal failed")

@@ -89,7 +89,7 @@ func claimInstallOwner(r io.Reader) error {
 		return errors.New("invalid owner binding or build")
 	}
 	switch values["operation"] {
-	case "clean-install", "migrate-site", "upgrade-generic":
+	case "clean-install", "migrate-site", "upgrade-generic", "uninstall-generic", "rollback-legacy":
 	default:
 		return errors.New("unknown install operation")
 	}

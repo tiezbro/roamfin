@@ -81,6 +81,11 @@ func workerV1() error {
 		return e
 	}
 	defer lock.Close()
+	// The ordinary client cannot traverse the root-private archive directory.
+	// Publish only the opaque same-login archive identifiers before status.
+	if e := rt.PublishRollbackInventory(a.UID); e != nil {
+		log.Print("rollback inventory unavailable")
+	}
 	floor, e := rt.LoadSystemFloor(a.PolicyEpoch)
 	if e != nil {
 		return e
