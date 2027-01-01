@@ -153,7 +153,7 @@ struct MenuPanel:View{
     @AppStorage("style") var style=0
     @AppStorage("showMenu") var showMenu=true
     @Environment(\.openWindow) private var openWindow
-    let timer=Timer.publish(every:10,on:.main,in:.common).autoconnect()
+    let timer=Timer.publish(every:5,on:.main,in:.common).autoconnect()
     func theme(){
         NSApp.appearance=style==0 ? nil:NSAppearance(named:style==1 ? .aqua:.darkAqua)
     }
@@ -165,12 +165,14 @@ struct MenuPanel:View{
                     store.incomingProfileURL = url; store.page = .join
                 }
                 .onAppear{theme()}
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)){_ in store.scheduleNetworkRefresh()}
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification)){_ in store.scheduleNetworkRefresh(wake:true)}
                 .onChange(of:style){theme()}
                 .onReceive(timer){time in
                     let interval=UserDefaults.standard.integer(forKey:"pollSeconds")
-                    if store.page == .overview || store.page == .mode ||
-                        time.timeIntervalSince(store.last.stamp ?? .distantPast)>=Double(interval>0 ? interval:20)-0.5 {store.refresh()}
+                    let age=time.timeIntervalSince(store.last.stamp ?? .distantPast)
+                    if store.page == .overview || store.page == .mode {
+                        if age >= (store.genericProfile?.saved == true ? 4:9) {store.refresh(healthOnly:true)}
+                    } else if age>=Double(interval>0 ? interval:20)-0.5 {store.refresh()}
                 }
         }.defaultSize(width:991,height:745)
         .windowToolbarStyle(.unified)

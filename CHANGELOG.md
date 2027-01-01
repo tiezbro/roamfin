@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.4 — Stable network decisions and verified topology (controlled preview)
+
+- Keep the confirmed mode stable on the same physical network. Recheck actual network changes and explicit choices without resetting the selected mode for routine health observations or same-content rule renewals.
+- Separate actual routes, reachability and missing evidence; show the verified domestic, other public and authorized Base LAN paths and numerical latency. Keep probe destinations distinct from identity and exit selection.
+- Preserve fault evidence across incomplete health readings and show partial LAN conflicts individually. Retry safely without automatic local fallback. Verify compatible Fake-IP measurements without treating the IPv4 prefix rules as domain routing.
+- Refine the three native mode cards: location-specific direct-access artwork, full-exit convergence, subtle temporary focus, persistent actual selection and five contextual explanations.
+- Keep the public app-only distribution and controlled-preview scope. Offline regressions and native interaction fixtures do not establish full production acceptance.
+
 ## v0.2.3 — Base Network Identity (controlled preview)
 
 - Identify Base by the verified physical gateway MAC on its exact authorized CIDR. Keep a scoped direct choice through client and gateway address changes on that network. Recheck direct neighbors and remote router paths before and after measurement.

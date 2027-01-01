@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -129,10 +130,14 @@ func (f *identityFixture) preview(args ...string) identityReview {
 }
 func (f *identityFixture) confirm(r identityReview, args ...string) identityReview {
 	f.t.Helper()
+	started := time.Now()
 	var v identityReview
 	if e := json.Unmarshal(f.invoke(append(slices.Clone(args), "--confirm", r.Confirmation)...), &v); e != nil {
 		f.t.Fatal(e)
 	}
+	// The CLI timestamps the new evidence after re-observation. Subsequent
+	// fixture reads must not run at the earlier start of the confirmation.
+	f.now = f.now.Add(time.Since(started))
 	return v
 }
 func TestIdentitySetupAndRefreshEntry(t *testing.T) {
@@ -298,6 +303,8 @@ func TestAdditionalLANRequiresScopedEntrance(t *testing.T) {
 	r := f.preview(args...)
 	f.reject(append(args, "--confirm", r.Confirmation)...)
 	manual := []string{"trust-sample", "--lan", f.path.Prefix, "--gateway", f.path.Gateway, "--mac", f.path.MAC}
+	// The physical pair spans a second boundary during confirmation.
+	f.now = f.now.Truncate(time.Second).Add(990 * time.Millisecond)
 	v := f.confirm(f.preview(manual...), manual...)
 	if v.Status != "identity-staged" || len(v.LAN) != 3 || len(f.current().Base.LAN) != 2 {
 		t.Fatal("new LAN was not staged independently")
@@ -456,6 +463,11 @@ func TestDynamicRouterInspectAndHistoricalMigration(t *testing.T) {
 	}
 	a.Location = "away"
 	a.PhysicalGateway, a.PhysicalSource, a.PhysicalPrefix, a.PhysicalMAC = f.path.Gateway, f.path.Source, f.path.Prefix, f.path.MAC
+	if ip, _ := trustedRouter(p, a); ip != "" {
+		t.Fatal("automatically nominated SSH entrance")
+	}
+	// Historical, explicitly bound SSH targets retain their stricter contract.
+	p.Base.Identity.ProbeRouter = s.Gateway
 	if ip, _ := trustedRouter(p, a); ip != s.Gateway {
 		t.Fatal("lost confirmed SSH target")
 	}
@@ -497,5 +509,110 @@ func TestOtherRouterRequiresPhysicalConfirmation(t *testing.T) {
 	p := f.current()
 	if len(p.Base.Samples) != 1 || p.Base.Samples[0].Source != "physical" || p.Base.Identity.ProbeRouter != "" {
 		t.Fatal(p.Base.Samples)
+	}
+}
+
+func TestReviewedProbeSeparateFromSSHAndEntrance(t *testing.T) {
+	f := newIdentityFixture(t)
+	f.path.Prefix, f.path.Gateway, f.path.Source = "192.168.50.0/24", "192.168.50.1", "192.168.50.8"
+	f.report.Samples[0].Source = "interface"
+	args := append(slices.Clone(f.init), "--gateway", f.path.Gateway, "--mac", f.path.MAC, "--probe-router", "192.168.50.9")
+	r := f.preview(args...)
+	f.reject(append(slices.Clone(args[:len(args)-1]), "192.168.50.10", "--confirm", r.Confirmation)...)
+	f.confirm(r, args...)
+	p := f.current()
+	if len(p.Base.Samples) != 1 || p.Base.Samples[0].Gateway != f.path.Gateway || p.Base.Samples[0].Source != "physical" || p.Binding.SSHRouter != "fixture-router" {
+		t.Fatal("inferred SSH entrance or changed authority")
+	}
+	a := config.AgentStatus{Location: "away", PhysicalGateway: "192.168.77.1", PhysicalSource: "192.168.77.2", PhysicalPrefix: "192.168.77.0/24", PhysicalMAC: "02:00:00:00:77:02", PhysicalInterface: "en0", Generation: 1, ObservedAt: f.now}
+	if ip, cidr := trustedRouter(p, a); ip != "192.168.50.9" || cidr != f.path.Prefix {
+		t.Fatal("missing independent probe")
+	}
+	for _, bad := range []string{"192.168.52.2", "192.168.50.0", "192.168.50.255", p.Base.ExitIPv4} {
+		f.reject("trust-sample", "--gateway", f.path.Gateway, "--mac", f.path.MAC, "--probe-router", bad, "--preview")
+	}
+}
+
+func TestProbeReviewTransactions(t *testing.T) {
+	aliases := []string{"management-aliases", "--old-router", "fixture-router", "--old-exit", "fixture-exit", "--router", "new-alias", "--exit", "fixture-exit"}
+	for _, tc := range []struct {
+		name              string
+		args              []string
+		legacy, installed bool
+		target            string
+	}{
+		{"legacy-refresh-removal", []string{"refresh-identity"}, true, true, ""},
+		{"alias-only-removal", aliases, false, true, ""},
+		{"legacy-alias-removal", aliases, true, true, ""},
+		{"alias-only-preserve", aliases, false, true, "192.168.50.7"},
+		{"uninstalled-alias-removal", aliases, false, false, ""},
+		{"legacy-target-upgrade", aliases, true, true, "192.168.50.7"},
+		{"refresh-replacement", []string{"refresh-identity"}, false, true, "192.168.51.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIdentityFixture(t)
+			old := f.report.Samples[0]
+			args := append(slices.Clone(f.init), "--probe-router", old.Gateway)
+			f.confirm(f.preview(args...), args...)
+			prior := f.current()
+			uid := uint32(f.user.UID)
+			if tc.legacy {
+				// The old format allowed only the pinned SSH entrance, without probeLan.
+				prior.Base.Identity.ProbeLAN = ""
+				f.user.Home = t.TempDir()
+				store, err := config.UserStore(f.user.Home, uid, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = store.CreateAdmin(prior, uid, f.o, f.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.installed {
+				f.authorize()
+			}
+			args = slices.Clone(tc.args)
+			if tc.target != "" {
+				args = append(args, "--probe-router", tc.target)
+			}
+			review := f.preview(args...)
+			if review.PreviousProbeRouter != old.Gateway || review.PreviousProbeLAN != prior.Base.Identity.ProbeLAN || review.ProbeRouter != tc.target || review.RemovesProbe != (tc.target == "") {
+				t.Fatal("preview failed to disclose target transition", review)
+			}
+			other := slices.Clone(tc.args)
+			if tc.target == "" {
+				other = append(other, "--probe-router", old.Gateway)
+			}
+			f.reject(append(other, "--confirm", review.Confirmation)...)
+			if !reflect.DeepEqual(f.current(), prior) {
+				t.Fatal("preview or changed confirmation modified the profile")
+			}
+			result := f.confirm(review, args...)
+			if result.PreviousProbeRouter != review.PreviousProbeRouter || result.PreviousProbeLAN != review.PreviousProbeLAN || result.ProbeRouter != review.ProbeRouter || result.ProbeLAN != review.ProbeLAN || result.RemovesProbe != review.RemovesProbe {
+				t.Fatal("receipt differs from reviewed target transition", result)
+			}
+			after := f.current()
+			changed := tc.legacy || tc.target != old.Gateway
+			if tc.installed && changed {
+				if result.Status != "identity-staged" || !reflect.DeepEqual(after, prior) {
+					t.Fatal("staging changed active authorization")
+				}
+				var err error
+				after, err = f.store().PreparedIdentity(uid, f.o, f.worker.BindingFingerprint, f.worker.Epoch, result.IdentityDigest, f.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if result.Status != "profile-saved" || result.IdentityDigest != "" {
+				t.Fatal("unexpected staged identity", result)
+			}
+			wantAlias := prior.Binding.SSHRouter
+			if args[0] == "management-aliases" {
+				wantAlias = "new-alias"
+			}
+			if after.Binding.SSHRouter != wantAlias || after.Preferences != prior.Preferences || after.Base.Identity.ProbeRouter != tc.target || after.Base.Identity.ProbeLAN != review.ProbeLAN ||
+				(!changed && !reflect.DeepEqual(after.Base, prior.Base)) || (changed && after.Base.Identity.Revision != prior.Base.Identity.Revision+1) {
+				t.Fatal("unexpected candidate or saved state", after.Base.Identity)
+			}
+		})
 	}
 }

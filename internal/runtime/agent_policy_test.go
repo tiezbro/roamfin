@@ -93,3 +93,41 @@ func TestPreserveExitNeverMutatesSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestModeSessionRechecksAuthorityWithoutReelecting(t *testing.T) {
+	var session ModeSession
+	i := AgentInput{Mode: "auto", Location: Away, IdentityReady: true, WorkerReady: true, StablePhysical: true, Target: "target", Selected: "target", Owned: true, ExitOffered: true, ExitOnline: true, RulesFresh: true, TunnelConfirmed: true}
+	event := PolicyEvent{Network: "confirmed", Authority: "bound", Revision: 1}
+	check := func(want AgentAction, transition bool) {
+		t.Helper()
+		if got, changed := session.Reconcile(event, i); got != want || changed != transition {
+			t.Fatal(got, changed)
+		}
+	}
+	check(RenewSplit, true)
+	for range 12 {
+		check(RenewSplit, false)
+	}
+	i.RulesFresh = false
+	check(DegradedFull, false)
+	i.RulesFresh = true
+	i.ExitOnline = false
+	check(DegradedFull, false)
+	i.ExitOnline = true
+	i.Location = Waiting
+	check(WaitAgent, false)
+	i.Location = Away
+	check(RenewSplit, false)
+	i.ManualHold = true
+	check(RespectManual, false)
+	i.ManualHold = false
+	event.Revision++
+	i.Mode = "full"
+	i.Cleared = true
+	i.DualStack = true
+	check(UseFull, true)
+	event.Network = "different"
+	check(UseFull, true)
+	i.WorkerReady = false
+	check(WaitAgent, false)
+}

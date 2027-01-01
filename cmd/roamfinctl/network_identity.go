@@ -25,12 +25,18 @@ import (
 )
 
 type identityRequest struct {
-	preview, acceptInterface, replace bool
-	confirm, pin, gateway, mac        string
-	proposal, digest, keyPath         string
+	preview, acceptInterface, replace      bool
+	confirm, pin, gateway, mac             string
+	proposal, digest, keyPath, probeRouter string
 }
 
 type identityReview struct {
+	PreviousProbeRouter string `json:"previousProbeRouter,omitempty"`
+	PreviousProbeLAN    string `json:"previousProbeLan,omitempty"`
+	RemovesProbe        bool   `json:"removesProbe,omitempty"`
+
+	ProbeRouter       string                   `json:"probeRouter,omitempty"`
+	ProbeLAN          string                   `json:"probeLan,omitempty"`
 	OtherRouters      map[string]string        `json:"otherRouters,omitempty"`
 	History           []contract.NetworkSample `json:"history,omitempty"`
 	Observed          []contract.NetworkSample `json:"observed,omitempty"`
@@ -210,6 +216,9 @@ func (ops modeObservations) collect(command string, req identityRequest, next co
 	b := next.Base
 	r := identityReview{Status: "identity-preview", Revision: 1, LAN: slices.Clone(b.LAN), Candidates: []contract.NetworkSample{}, RouterPin: req.pin}
 	if id := b.Identity; id != nil {
+		// Review history is never a default for the newly authorized target.
+		r.PreviousProbeRouter, r.PreviousProbeLAN = id.ProbeRouter, id.ProbeLAN
+		r.RemovesProbe = id.ProbeRouter != "" && req.probeRouter == ""
 		r.Revision = id.Revision + 1
 		if id.RouterPin != "" {
 			if r.RouterPin != "" && r.RouterPin != id.RouterPin {
@@ -348,6 +357,20 @@ func (ops modeObservations) collect(command string, req identityRequest, next co
 	if err != nil {
 		return r, err
 	}
+	if req.probeRouter != "" {
+		ip, err := netip.ParseAddr(req.probeRouter)
+		if err != nil {
+			return r, errors.New("invalid probe router address")
+		}
+		for _, cidr := range clientRanges(r.LAN) {
+			if netip.MustParsePrefix(cidr).Contains(ip) {
+				r.ProbeRouter, r.ProbeLAN = req.probeRouter, cidr
+			}
+		}
+		if r.ProbeLAN == "" {
+			return r, errors.New("probe router outside approved scope")
+		}
+	}
 	b.Identity = r.identity(now)
 	if err = b.Validate(); err != nil {
 		return r, fmt.Errorf("invalid LAN scope or evidence: %w", err)
@@ -356,7 +379,7 @@ func (ops modeObservations) collect(command string, req identityRequest, next co
 }
 
 func (r identityReview) identity(now time.Time) *contract.NetworkIdentity {
-	return &contract.NetworkIdentity{Version: 1, Revision: r.Revision, ObservedAt: now.Unix(), RouterPin: r.RouterPin, ExitPin: r.ExitPin, Complete: len(clientRanges(r.LAN)) > 0}
+	return &contract.NetworkIdentity{Version: 1, Revision: r.Revision, ObservedAt: now.Unix(), RouterPin: r.RouterPin, ExitPin: r.ExitPin, Complete: len(clientRanges(r.LAN)) > 0, ProbeRouter: r.ProbeRouter, ProbeLAN: r.ProbeLAN}
 }
 
 // A short-lived review binds both the before-image and the complete set of
@@ -364,6 +387,9 @@ func (r identityReview) identity(now time.Time) *contract.NetworkIdentity {
 func (ops modeObservations) reviewIdentity(command string, req identityRequest, next, prior config.Profile, u localUser, o identity.Observation, now time.Time, out io.Writer, probe identityProbe) error {
 	uid := uint32(u.UID)
 	creating := command == "init-admin"
+	if req.probeRouter != "" && !req.preview && req.confirm == "" {
+		return errors.New("probe target requires identity review")
+	}
 	if req.preview && (req.confirm != "" || req.acceptInterface) || !req.preview && req.confirm == "" && (!creating || next.Binding.SSHRouter != "" || req.proposal != "" || req.acceptInterface) {
 		return errors.New("review with --preview and repeat with --confirm")
 	}
@@ -449,17 +475,7 @@ func (ops modeObservations) reviewIdentity(command string, req identityRequest, 
 		return errors.New("profile requires a confirmed physical or SSH entrance")
 	}
 	next.Base.LAN, next.Base.Samples, next.Base.Identity = r.LAN, r.Samples, r.identity(now)
-	// Never infer a remote measurement target from an old or physical IP.
-	// Only this review's unique confirmed router on the pinned SSH host qualifies.
-	fresh := slices.Clone(r.Observed)
-	if req.acceptInterface {
-		fresh = append(fresh, r.Candidates...)
-	}
-	fresh = slices.DeleteFunc(fresh, func(s contract.NetworkSample) bool { return s.Source != "dhcp" && s.Source != "interface" })
-	if len(fresh) == 1 && slices.Contains(r.Samples, fresh[0]) {
-		next.Base.Identity.ProbeRouter = fresh[0].Gateway
-	}
-	if id := prior.Base.Identity; id != nil && slices.Equal(prior.Base.LAN, next.Base.LAN) && id.Complete == next.Base.Identity.Complete && id.RouterPin == r.RouterPin && id.ExitPin == r.ExitPin && id.ProbeRouter == next.Base.Identity.ProbeRouter && slices.Equal(prior.Base.Samples, r.Samples) {
+	if id := prior.Base.Identity; id != nil && slices.Equal(prior.Base.LAN, next.Base.LAN) && id.Complete == next.Base.Identity.Complete && id.RouterPin == r.RouterPin && id.ExitPin == r.ExitPin && id.ProbeRouter == next.Base.Identity.ProbeRouter && id.ProbeLAN == next.Base.Identity.ProbeLAN && slices.Equal(prior.Base.Samples, r.Samples) {
 		next.Base.Identity = id
 		r.Revision = id.Revision
 	}

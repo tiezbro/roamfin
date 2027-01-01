@@ -145,6 +145,27 @@ enum Sheet:Identifiable {
     private let pathMonitor=NWPathMonitor()
     private var pathUpdate:Task<Void,Never>?
     private var refreshPending=false
+    private var refreshSerial=0
+    private var inspection:Task<Void,Never>?
+    private var recheck:Task<Void,Never>?
+    #if RENDER
+    var healthReport:(@Sendable ([String])->GenericProfileStatus?)?
+    var healthOutput:(@Sendable (String,[String])->String)?
+    var routeProbe:PathProbe?
+    func waitForRefresh() async {
+        await pathUpdate?.value
+        while let inspection {await inspection.value}
+        await recheck?.value
+    }
+    #else
+    private var routeProbe:PathProbe? {
+        guard ProcessInfo.processInfo.environment["CI"]==nil else{return nil}
+        return PathProbe(run:{try? Local.call($0,$1,timeout:$2)})
+    }
+    #endif
+    private var selectedExit:String?
+    private var recheckQueue=[Reading.RouteConflict]()
+    private var needsFullRefresh=false
     var preview=false
     var readOnly:Bool { !preview && !ServiceController.canManage }
     var hasGeneric:Bool {
@@ -171,8 +192,9 @@ enum Sheet:Identifiable {
         #if RENDER
         preview=true
         #else
-        pathMonitor.pathUpdateHandler={ [weak self] _ in
-            Task { @MainActor [weak self] in self?.scheduleNetworkRefresh() }
+        pathMonitor.pathUpdateHandler={ [weak self] path in
+            let offline=path.status == .unsatisfied
+            Task { @MainActor [weak self] in self?.scheduleNetworkRefresh(offline:offline) }
         }
         pathMonitor.start(queue:DispatchQueue(label:"roamfin.path"))
         if let data=UserDefaults.standard.data(forKey:"bookmarks"),let items=try? JSONDecoder().decode([Resource].self,from:data){lan=items}
@@ -180,32 +202,134 @@ enum Sheet:Identifiable {
     }
     deinit {pathMonitor.cancel();pathUpdate?.cancel()}
     @Published private(set) var networkEpoch=0
-    func invalidateNetwork(){
-        networkEpoch &+= 1
-        last.stamp=nil
+    @Published private(set) var measurementEpoch=0
+    // Keep the decision across gaps, but never copy live health or authority.
+    func observe(_ reading:Reading) {
+        var live=reading
+        let prior=last.decision
+        let next=NetworkDecision(reading)
+        live.decision=next ?? prior
+        var retained=last.conflicts.merging(reading.conflicts,uniquingKeysWith:max)
+        var sameLAN=true
+        if let next {
+            if let prior,prior != next {
+                networkEpoch &+= 1
+                measurementEpoch &+= 1
+                let sameNetwork=prior.sameNetwork(as:next)
+                sameLAN=sameNetwork && prior.samePublisher(as:next)
+                if !sameNetwork || prior.policy != next.policy {
+                    retained.removeAll()
+                    selectedExit=nil
+                } else if !sameLAN {
+                    retained=retained.filter{!$0.key.viaExit}
+                }
+            }
+            if let exit=live.confirmedExit {
+                if let selectedExit,selectedExit != exit {
+                    retained=retained.filter{!$0.key.viaExit}
+                    measurementEpoch &+= 1
+                }
+                selectedExit=exit
+            }
+        }
+        live.retainLANConflicts(from:sameLAN ? last:nil,confirmed:next != nil)
+        // A verified rule change can move a single address between paths.
+        // Missing or expired rules cannot retire any mismatch.
+        if next != nil,!retained.isEmpty,let plan=ProbePlan(live,epoch:measurementEpoch) {
+            retained=retained.filter{route,_ in
+                guard let current=plan.route(for:route.target,ip:route.ip) else{return true}
+                return route==current
+            }
+        }
+        live.conflicts=retained
+        last=live
     }
-    func scheduleNetworkRefresh(){
-        guard !preview else{return}
-        invalidateNetwork()
-        pathUpdate?.cancel()
-        pathUpdate=Task { [weak self] in
-            do{
-                try await Task.sleep(for:.milliseconds(600))
-                self?.refresh()
-                // Default route, subnet and split route installation can settle separately.
-                try await Task.sleep(for:.seconds(6))
-                self?.refresh()
-            }catch{}
+    func recordRoutes(_ values:[PathSample]) {
+        guard let plan=ProbePlan(last,epoch:measurementEpoch) else{return}
+        var checked=last
+        checked.recordRoutes(values.filter{$0.plan.scope==plan.scope})
+        if checked.conflicts != last.conflicts {last=checked}
+    }
+    // Rotate through at most two exact addresses per heartbeat. No DNS,
+    // HTTP or ICMP. A later fault or a change in scope wins over this result.
+    private func recheckConflicts() {
+        guard recheck==nil,!last.conflicts.isEmpty,let probe=routeProbe,
+              let plan=ProbePlan(last,epoch:measurementEpoch) else{return}
+        // Keep the unvisited tail even when earlier entries recover.
+        recheckQueue.removeAll{last.conflicts[$0]==nil}
+        if recheckQueue.isEmpty {
+            recheckQueue=last.conflicts.keys.sorted{($0.target.host,$0.ip)<($1.target.host,$1.ip)}
+        }
+        let pending=recheckQueue.prefix(2)
+        recheckQueue.removeFirst(pending.count)
+        let observed=last.conflicts
+        let serial=refreshSerial
+        recheck=Task {
+            defer {recheck=nil}
+            let recovered=await Task.detached(priority:.utility){
+                pending.filter{probe.recovered(plan,$0)}
+            }.value
+            guard serial==refreshSerial,Date()<=plan.validUntil,
+                  ProbePlan(last,epoch:measurementEpoch)?.scope==plan.scope else{return}
+            for route in recovered where last.conflicts[route]==observed[route] {
+                last.conflicts[route]=nil
+            }
         }
     }
-    func refresh(){
+    func invalidateNetwork(){
+        // A saved command is not proof that the new policy took effect.
+        refreshSerial &+= 1
+        measurementEpoch &+= 1
+        last.stamp=nil
+    }
+    func scheduleNetworkRefresh(wake:Bool=false,offline:Bool=false){
         guard !preview else{return}
-        guard !loading else{refreshPending=true;return}
-        let epoch=networkEpoch
-        loading=true
-        uiLogin=SMAppService.mainApp.status == .enabled
-        Task {
+        if offline || wake {
+            refreshSerial &+= 1
+            measurementEpoch &+= 1
+            if offline {last.stamp=nil}
+        }
+        if wake || offline {pathUpdate?.cancel();pathUpdate=nil}
+        guard pathUpdate==nil else{return}
+        pathUpdate=Task { [weak self] in
+            do {
+                if !wake {try await Task.sleep(for:.milliseconds(500))}
+                try Task.checkCancellation()
+                self?.pathUpdate=nil
+                self?.refresh(healthOnly:true)
+            } catch {}
+        }
+    }
+    func refresh(healthOnly:Bool=false){
+        guard !preview else{return}
+        let light=healthOnly && (last.genericProfile?.saved==true || last.decision != nil)
+        guard inspection==nil else{
+            refreshPending=true
+            needsFullRefresh = needsFullRefresh || !light
+            return
+        }
+        let serial=refreshSerial
+        if !light {
+            loading=true
+            #if !RENDER
+            uiLogin=SMAppService.mainApp.status == .enabled
+            #endif
+        }
+        let previous=last,prior=settings
+        #if RENDER
+        guard light,let healthReport,let healthOutput else{loading=false;return}
+        #else
+        let healthReport=GenericProfileStatus.inspectCLI,healthOutput=Local.output
+        #endif
+        inspection=Task {
             let (profile,reading,logs)=await Task.detached(priority:.utility){ () -> (Profile,Reading,[RuntimeLogRow]) in
+                if light {
+                    let generic=GenericProfileStatus.read(healthOf:previous.genericProfile,inspect:healthReport)
+                    return (prior,Local.inspect(prior,generic:generic,healthOf:previous,output:healthOutput),[])
+                }
+                #if RENDER
+                preconditionFailure("fixture requested live inspection")
+                #else
                 let conf=Local.path("settings.json")
                 var cfg=Profile(), bad=false
                 if ServiceController.canManage && Local.exists(conf){
@@ -220,10 +344,20 @@ enum Sheet:Identifiable {
                     .worker:Local.lastLines(URL(fileURLWithPath:"/var/log/io.github.tiezbro.roamfin.routes.log"))
                 ])
                 return (cfg,r,logs)
+                #endif
             }.value
-            if epoch==networkEpoch {last=reading;settings=profile;logRows=logs}
-            loading=false
-            if refreshPending {refreshPending=false;refresh()}
+            if serial==refreshSerial {
+                observe(reading)
+                recheckConflicts()
+                if !light {settings=profile;logRows=logs}
+            }
+            inspection=nil
+            if !light {loading=false}
+            if refreshPending {
+                let full=needsFullRefresh
+                refreshPending=false;needsFullRefresh=false
+                refresh(healthOnly:!full)
+            }
         }
     }
     func execute(_ success:String, _ task:@escaping @Sendable () throws -> Void){
@@ -370,7 +504,9 @@ enum Sheet:Identifiable {
         guard !preview else{return}
         do {
             if flag{try SMAppService.mainApp.register()}else{try SMAppService.mainApp.unregister()}
+            #if !RENDER
             uiLogin=SMAppService.mainApp.status == .enabled
+            #endif
             if SMAppService.mainApp.status == .requiresApproval{SMAppService.openSystemSettingsLoginItems()}
         }catch{fail(error.localizedDescription)}
     }

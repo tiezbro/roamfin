@@ -9,12 +9,45 @@ struct ModePresentation {
     let reading:Reading
     var hover:NetMode?
     var actual:NetMode? {reading.actualMode}
-    var shown:NetMode? {hover ?? actual}
+    // A gap can qualify the last choice, never turn it into a checkmark.
+    private var choice:NetMode? {
+        guard !reading.manualSelection,reading.genericProfile?.pendingTakeover==nil else{return nil}
+        return reading.decision?.mode
+    }
+    var shown:NetMode? {hover ?? actual ?? choice}
+    enum LocalScene {case house,building,unknown}
+    var localScene:LocalScene {
+        switch reading.link {
+        case "Base Network":return .house
+        case "外部网络":return .building
+        default:return .unknown
+        }
+    }
+    var directCaption:String {
+        if reading.isOffice {return "恢复自动"}
+        return reading.link=="外部网络" || reading.lanConflict ? "仅此网络":"等待识别"
+    }
+    // A late exit from one card must not cancel a newer preview on another.
+    func hoverAfter(_ mode:NetMode,inside:Bool)->NetMode? {
+        inside ? mode:hover==mode ? nil:hover
+    }
+    enum CardState {case active,highlighted,idle}
+    func state(_ mode:NetMode,focus:NetMode?)->CardState {
+        let active=actual
+        if active==mode {return .active}
+        let highlighted=hover == active ? focus:(hover ?? focus)
+        return highlighted==mode ? .highlighted:.idle
+    }
+    var splitHelp:String? {
+        guard shown == .split,!reading.isOffice else{return nil}
+        return "分流按签名的国内 IPv4 清单匹配，不按域名。未命中直连规则的公网流量经 Base Network 出口。"
+            + "\nSmart split matches a signed mainland China IPv4 list, not domain names. Other public traffic uses the Base Network exit."
+    }
     var automatic:Bool {["auto","split"].contains(reading.genericProfile?.profileMode)}
     var policy:String {
-        guard let p=reading.genericProfile,p.saved else{return "尚未绑定"}
+        guard let p=reading.genericProfile,p.saved else{return reading.decision==nil ? "尚未绑定":"身份待确认"}
         if p.pendingTakeover != nil {return "待接管"}
-        if reading.runtime == .manual {return "手动管理"}
+        if reading.manualSelection || reading.runtime == .manual {return "手动管理"}
         if automatic {return "自动"}
         if p.profileMode == "full" {return "手动 · 持续生效"}
         return p.networkPolicy == true ? "手动 · 仅此网络":"手动 · 沿用原偏好"
@@ -22,6 +55,7 @@ struct ModePresentation {
     var heading:String {
         if let hover {return "模式预览 · "+hover.title}
         if let actual {return "当前生效 · "+actual.title}
+        if let choice {return choice.title+" · "+reading.runtime.rawValue}
         return reading.runtime.rawValue
     }
     private var offer:String? {
@@ -61,6 +95,7 @@ struct ModePresentation {
         if let exit=reading.tailnet.exit,exit.id != p.profileExitId || exit.ipv4 != p.profileExitIPv4 {
             return "当前出口与 Base 不匹配，已保留原选择。请在「Base Network」核对绑定，暂不支持替换其他出口。"
         }
+        if reading.publicPathConflict && reading.manualSelection {return "已保留手动选择。公网路径与策略不符，正在复核，不会自动接管。"}
         if p.profileMode=="preserve-exit" && reading.tailnet.exitState != .inactive {return "当前策略仅保留出口，未授权接管。请在网络诊断中核对配置。"}
         if reading.runtime == .manual || (!reading.exit.isEmpty && p.ownedExit != true) {
             if offer != nil {return "当前出口与 Base 一致。点击智能分流可授权 Roamfin 接管，无需先断开。"}
@@ -91,16 +126,29 @@ struct ModePresentation {
         case .direct:
             domestic=home || away ? local:"识别网络后，公网交由当地网关处理。"
             foreign=domestic
-            if hover == nil && !automatic && reading.genericProfile?.networkPolicy != true {
+            let profile=reading.genericProfile
+            // inspect omits networkPolicy for a saved legacy direct preference.
+            if hover == nil,let p=profile,p.saved,p.profileMode=="direct",p.networkPolicy != true {
                 method="沿用旧版直连偏好，不随换网自动取消。"
                 until="重新选择模式后使用新策略。"
-            }else{
+            }else if hover != nil || (profile?.saved == true && (automatic || profile?.profileMode=="direct")){
                 method=home ? "恢复自动策略，在 Base 内直连。":away ? "网关 MAC 和网段不变时，换 IP、睡醒和重启后保留。":"Base 内恢复自动，外部网络只对本次识别的网络生效。"
                 until=home ? "离开 Base 后自动启用智能分流。":"确认换网后恢复自动，也可主动选择其他模式。"
+            }else{
+                method="直连偏好待确认，正在核对身份和配置。"
+                until="直连偏好待确认，暂无法判断换网后是否保留。"
             }
         case .split,.auto:
-            domestic=home ? local:away ? "签名清单内的国内 IPv4 经当地网关，不按域名分流。":"Base 内直连，外部网络按签名 IPv4 清单分流。"
-            foreign=home ? local:"在外部网络，其余公网经授权的 Base 出口。"
+            if home {
+                domestic=local
+                foreign=local
+            }else if away || reading.lanConflict {
+                domestic="分流规则内的国内网址走本地网关"
+                foreign="非国内网址经 Base Network 出口"
+            }else{
+                domestic="Base 内直连，离开后按签名 IPv4 清单分流。"
+                foreign="Base 内直连，离开后经 Base Network 出口。"
+            }
             method=home ? "恢复自动策略，留在 Base 时使用本地直连。":"自动识别位置，仅在外部网络启用智能分流。"
             until=home ? "离开 Base 后开始分流，手动选择可覆盖自动策略。":"回到 Base 后直连，或手动选择其他模式。"
         case nil:
@@ -118,9 +166,12 @@ struct ModePresentation {
             }
         }
         let lan:String
-        if reading.lanConflict {lan="网关或网段重叠，冲突内网受限。不会自动接管私网路由。"}
+        let evidence=reading.lanEvidence
+        if reading.lanConflict {lan="网关或网段冲突，不自动接管私网路由。"+reading.lanDetail}
         else if reading.genericProfile?.profileRole=="shared-exit" {lan="仅共享出口，不授予 Base 内网权限。"}
-        else if reading.hasRemoteLAN {lan="已接收授权子网路由，服务可达性仍取决于权限与连接。"}
+        else if evidence.contains(where:{$0.state == .disabled}) {lan="未接收子网路由，Tailscale 子网接收已关闭。"}
+        else if !evidence.isEmpty && evidence.allSatisfy({$0.state == .verified}) {lan="已接收授权子网路由，服务可达性仍取决于权限与连接。"}
+        else if evidence.contains(where:{$0.state != .unknown}) {lan=reading.lanDetail}
         else if home {lan="按 Base 本地权限访问。已授权的 Tailscale 连接独立保留。"}
         else {lan="保留独立授权的 Tailscale 连接，Base 内网路径未确认。"}
         return [Row("globe.asia.australia","国内公网",domestic),Row("globe.americas","国外公网",foreign),
@@ -146,7 +197,7 @@ struct ModePresentation {
             guard p.matchesNetwork(reading),reading.isOffice || reading.link=="外部网络" || reading.lanConflict else{throw Notice("等待两次物理网络采样确认后再选择直连。")}
             args += ["--gateway",reading.gateway,"--mac",reading.mac]
         }
-        if reading.runtime == .manual {args.append("--resume")}
+        if reading.forPathCheck.runtime == .manual {args.append("--resume")}
         return args
     }
 }

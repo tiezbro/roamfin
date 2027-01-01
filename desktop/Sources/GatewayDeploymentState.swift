@@ -276,11 +276,23 @@ struct BaseIdentityPreview: Decodable, Sendable {
     let routerPin, exitPin: String?
     let revision: UInt64
     var hasCandidates: Bool { !candidates.isEmpty }
-    func probeRouter(acceptInterface: Bool) -> String? {
-        let routers=(observed ?? []).filter{$0.source=="dhcp"} + (acceptInterface ? candidates:[])
-        return blocked == nil && routers.count==1 ? routers[0].gateway:nil
+    let previousProbeRouter, previousProbeLan, probeRouter, probeLan: String?
+    let removesProbe: Bool?
+    var probeSummary: String {
+        let old = previousProbeRouter.map { $0 + "（" + (previousProbeLan ?? "旧版 SSH 入口") + "）" } ?? "无"
+        let new = probeRouter.map { $0 + "（" + (probeLan ?? "未核实网段") + "）" } ?? "无"
+        return "当前探测目标 · " + old + "\n拟用探测目标 · " + new
+    }
+    var confirmTitle: String { removesProbe == true ? "确认移除探测目标并保存" : "确认范围并保存" }
+    static func reviewArguments(_ args:[String],router:String)->[String] {
+        router.isEmpty ? args:args+["--probe-router",router]
     }
     func confirmed(_ args: [String], acceptInterface: Bool) -> [String]? {
+        guard (removesProbe == true) == (previousProbeRouter != nil && probeRouter == nil) else { return nil }
+        if let probeRouter {
+            guard let probeLan,lan.contains(probeLan),let i=args.firstIndex(of:"--probe-router"),
+                  i+1<args.count,args[i+1]==probeRouter else{return nil}
+        } else if args.contains("--probe-router") {return nil}
         guard status == "identity-preview", !confirmation.isEmpty, blocked == nil, !lan.isEmpty,
               acceptInterface || (requiresInterface != true && !samples.isEmpty && observed?.isEmpty == false),
               samples.allSatisfy({ $0.role == "lan" && ["dhcp","physical","legacy","interface"].contains($0.source) }),
@@ -309,13 +321,18 @@ struct BaseIdentityPreview: Decodable, Sendable {
 
 struct BaseIdentityChange: Decodable, Sendable {
     let status: String
-    let identityDigest: String?
+    let identityDigest, previousProbeRouter, probeRouter: String?
+    let removesProbe: Bool?
     var message: String? {
+        guard (removesProbe == true) == (previousProbeRouter != nil && probeRouter == nil) else { return nil }
         switch status {
-        case "profile-saved": return "已保存本机配置，未更改网络。"
-        case "identity-unchanged": return "身份与当前档案一致，无需重新授权。"
+        case "profile-saved":
+            let removal = removesProbe == true ? "已移除外部探测目标 " + (previousProbeRouter ?? "") + "。" : ""
+            return "已保存本机配置，未更改网络。" + removal
+        case "identity-unchanged" where removesProbe != true: return "身份与当前档案一致，无需重新授权。"
         case "identity-staged" where identityDigest?.wholeMatch(of:#/[a-f0-9]{64}/#) != nil:
-            return "已暂存，当前授权保持不变。请在网络诊断中为新档案生成重新授权候选。"
+            let removal = removesProbe == true ? "新档案生效后将移除外部探测目标 " + (previousProbeRouter ?? "") + "。" : ""
+            return "已暂存，当前授权保持不变。" + removal + "请在网络诊断中为新档案生成重新授权候选。"
         default: return nil
         }
     }

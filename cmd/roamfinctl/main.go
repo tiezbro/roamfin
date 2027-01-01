@@ -64,6 +64,12 @@ type inspector struct {
 	IdentityRevision   uint64                `json:"identityRevision,omitempty"`
 	IdentityMissing    []string              `json:"identityMissing,omitempty"`
 	ObservedPrefix     string                `json:"observedPrefix,omitempty"`
+	RuleCacheKey       string                `json:"ruleCacheKey,omitempty"`
+	RuleDigest         string                `json:"ruleDigest,omitempty"`
+	RuleIssued         int64                 `json:"ruleIssued,omitempty"`
+	WorkerRuleDigest   string                `json:"workerRuleDigest,omitempty"`
+	WorkerRuleRevision uint64                `json:"workerRuleRevision,omitempty"`
+	WorkerRulesApplied bool                  `json:"workerRulesApplied,omitempty"`
 	RuleRevision       uint64                `json:"ruleRevision,omitempty"`
 	RuleCount          int                   `json:"ruleCount,omitempty"`
 	RuleExpires        int64                 `json:"ruleExpires,omitempty"`
@@ -79,6 +85,7 @@ type inspector struct {
 	ObservedSource     string                `json:"observedSource,omitempty"`
 	Generation         uint64                `json:"networkGeneration,omitempty"`
 	RoutesCleared      bool                  `json:"routesCleared,omitempty"`
+	ActiveUntil        int64                 `json:"activeUntil,omitempty"`
 	RulesApplied       bool                  `json:"rulesApplied,omitempty"`
 	TakeoverOffer      string                `json:"takeoverOffer,omitempty"`
 	PendingTakeover    string                `json:"pendingTakeover,omitempty"`
@@ -93,13 +100,18 @@ type inspector struct {
 	DirectPrefixes []string          `json:"directPrefixes,omitempty"`
 }
 
-func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string, takeover bool) {
+func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string, takeover bool, now time.Time) {
 	v.RuntimeState = worker.State
 	if worker.State != "route-active" && worker.State != "route-partial" {
 		return
 	}
 	stalePreference := (takeover || worker.ActivePreferenceRevision != 0) && worker.ActivePreferenceRevision != v.ProfileRevision
-	if stalePreference || worker.RoutesCleared || digest == "" || worker.ActiveDigest != digest || worker.ActiveRevision != v.RuleRevision ||
+	// The signed cache may advance before the next lease. Only identical
+	// content under a still-live worker authorization has the same coverage.
+	v.ActiveUntil = worker.ActiveUntil
+	renewing := worker.ActiveRevision > 0 && worker.ActiveRevision < v.RuleRevision && worker.ActiveUntil > now.Unix()
+	if stalePreference || worker.RoutesCleared || digest == "" || worker.ActiveDigest != digest ||
+		worker.ActiveUntil != 0 && worker.ActiveUntil <= now.Unix() || worker.ActiveRevision != v.RuleRevision && !renewing ||
 		worker.Coverage == nil || !worker.Coverage.Valid(v.RuleCount) {
 		v.RuntimeState = "route-unconfirmed"
 		return
@@ -109,6 +121,60 @@ func (v *inspector) inspectCoverage(worker rt.WorkerStatus, digest string, takeo
 		v.RuntimeState = "route-partial"
 	}
 	v.RulesApplied = v.RuntimeState == "route-active"
+}
+
+// Health polls return worker observations, never a claim that the current
+// signed list is active. The desktop must join these with a still-valid,
+// previously verified snapshot using the cache key, digest, revision and count.
+func (v *inspector) inspectWorkerCoverage(worker rt.WorkerStatus, takeover bool, now time.Time) {
+	report := inspector{ProfileRevision: v.ProfileRevision, RuleRevision: worker.ActiveRevision}
+	if worker.Coverage != nil {
+		report.RuleCount = worker.Coverage.Covered + worker.Coverage.Conflicts
+	}
+	var digest string
+	if v.RuleCacheKey != "" && worker.ActiveRevision > 0 {
+		digest = worker.ActiveDigest
+	}
+	report.inspectCoverage(worker, digest, takeover, now)
+	v.RuntimeState, v.ActiveUntil, v.Coverage = report.RuntimeState, report.ActiveUntil, report.Coverage
+	if report.Coverage != nil {
+		v.WorkerRuleDigest, v.WorkerRuleRevision, v.WorkerRulesApplied = worker.ActiveDigest, worker.ActiveRevision, report.RulesApplied
+	}
+}
+
+type inspectionCache interface {
+	InspectionKey(string) string
+	Current(time.Time) (contract.RuleSnapshot, error)
+}
+
+func (v *inspector) inspectRules(cache inspectionCache, binding string, includeRules, health bool, now time.Time) {
+	var key string
+	if health || includeRules {
+		key = cache.InspectionKey(binding)
+	}
+	if health {
+		v.RuleCacheKey = key
+		return
+	}
+	rule, err := cache.Current(now)
+	if err != nil {
+		return
+	}
+	effective, err := rule.EffectiveDirect()
+	if err != nil || len(effective) == 0 {
+		return
+	}
+	v.RuleRevision, v.RuleCount, v.RuleExpires = rule.Revision, len(effective), rule.Expires
+	v.RuleDigest = rule.Digest
+	if includeRules {
+		v.DirectPrefixes, v.RuleIssued = effective, rule.Issued
+		if key != "" && key == cache.InspectionKey(binding) {
+			v.RuleCacheKey = key
+		}
+	}
+	if first, err := netip.ParsePrefix(effective[0]); err == nil {
+		v.RuleSample = first.Addr().String()
+	}
 }
 
 func fingerprint(u localUser, o identity.Observation) string {
@@ -177,10 +243,13 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 		return json.NewEncoder(out).Encode(map[string]int{"protocol": cliProtocol})
 	case "inspect":
 		includeRules := len(args) == 2 && args[1] == "--include-rules"
-		if len(args) != 1 && !includeRules {
+		health := len(args) == 2 && args[1] == "--health"
+		if len(args) != 1 && !includeRules && !health {
 			return errors.New("unexpected inspect arguments")
 		}
+		started := time.Now()
 		u, o, e := probe()
+		now = now.Add(time.Since(started))
 		v := inspector{Protocol: cliProtocol, UID: u.UID, Identity: "unavailable"}
 		if e == nil && o.Online {
 			v.Identity = "observed"
@@ -204,7 +273,6 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 						}
 						v.ProfileRevision = p.Preferences.Revision
 						v.Scoped = p.Preferences.NetworkPolicy
-						var digest string
 						v.ExitID = p.Base.ExitID
 						v.ExitIP = p.Base.ExitIPv4
 						v.LAN = p.Base.LAN
@@ -219,24 +287,15 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 						v.Location = "waiting"
 						v.Enrollment, v.EnrollmentExpires = ruleservice.LocalEnrollmentStatus(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 						cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: ed25519.PublicKey(p.Binding.PublisherKey)}
-						if rule, e := cache.Current(now); e == nil {
-							if effective, e := rule.EffectiveDirect(); e == nil && len(effective) > 0 {
-								v.RuleRevision = rule.Revision
-								digest = rule.Digest
-								v.RuleCount = len(effective)
-								if includeRules {
-									v.DirectPrefixes = effective
-								}
-								v.RuleExpires = rule.Expires
-								if first, e := netip.ParsePrefix(effective[0]); e == nil {
-									v.RuleSample = first.Addr().String()
-								}
-							}
-						}
 						v.RuntimeState = "not-activated"
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
+							v.inspectRules(cache, fp, includeRules, health, now)
 							if worker, e := observations.worker(now); e == nil && worker.BindingFingerprint == fp {
-								v.inspectCoverage(worker, digest, p.Preferences.Takeover != "")
+								if health {
+									v.inspectWorkerCoverage(worker, p.Preferences.Takeover != "", now)
+								} else {
+									v.inspectCoverage(worker, v.RuleDigest, p.Preferences.Takeover != "", now)
+								}
 								if b, d, e := store.IdentityProposal(uint32(u.UID), o, now, worker.Epoch); e == nil {
 									v.ProposedBase, v.IdentityDigest = &b, d
 								}
@@ -537,7 +596,7 @@ func main() {
 }
 
 // Address history is not proof of a reachable router. At Base use the
-// current stable default. Away require a separately authorized SSH target.
+// current stable default. Away require a separately reviewed target.
 // Swift independently checks the actual winning route before and after I/O.
 func trustedRouter(p config.Profile, a config.AgentStatus) (string, string) {
 	if p.Binding.Role == contract.SharedExit || p.Base.Validate() != nil {
@@ -552,6 +611,9 @@ func trustedRouter(p config.Profile, a config.AgentStatus) (string, string) {
 		return link.Gateway, link.Prefix
 	}
 	if result.Location == rt.Away && !a.RouterDisputed && p.Base.Identity != nil && p.Base.Identity.ProbeRouter != "" {
+		if id := p.Base.Identity; id.ProbeLAN != "" {
+			return id.ProbeRouter, id.ProbeLAN
+		}
 		for _, s := range p.Base.Samples {
 			if s.Gateway == p.Base.Identity.ProbeRouter && (s.Source == "dhcp" || s.Source == "interface") {
 				return s.Gateway, s.CIDR

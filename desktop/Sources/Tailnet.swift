@@ -57,6 +57,7 @@ struct IPv4Prefix:Hashable,Sendable {
         self.bits=bits;self.base=base
     }
     func contains(_ address:UInt32)->Bool {address & (UInt32.max << (32-bits)) == base}
+    func overlaps(_ other:Self)->Bool {contains(other.base) || other.contains(base)}
 }
 
 struct Tailnet {
@@ -101,27 +102,37 @@ struct Tailnet {
 
     // Without an explicit router, verify the entire prefix. A more specific
     // route anywhere inside it rules out claiming a single unambiguous path.
+    enum LANEvidence:String {
+        case verified="已接收",unknown="待确认",disabled="未接收",unavailable="不可用"
+        case overlap="网段冲突",conflict="冲突",pendingConflict="冲突待复核"
+    }
     func authorizedLAN(_ cidr:String,peerID:String,peerIP:String,via device:String,router:String?=nil)->Bool {
-        guard state == .running,local?.online==true,routingUnambiguous,acceptRoutes==true,
-              tunnel==device,device.hasPrefix("utun"),let expected=IPv4Prefix(cidr) else{return false}
+        lanEvidence(cidr,peerID:peerID,peerIP:peerIP,via:device,router:router) == .verified
+    }
+    func lanEvidence(_ cidr:String,peerID:String,peerIP:String,via device:String?,router:String?=nil)->LANEvidence {
+        guard state == .running,local?.online==true else{return .unknown}
+        if acceptRoutes==false {return .disabled}
+        guard routingUnambiguous,acceptRoutes==true,let device,
+              tunnel==device,device.hasPrefix("utun"),let expected=IPv4Prefix(cidr) else{return .unknown}
         let address=router.flatMap(IPv4Prefix.address)
         func competes(_ prefix:IPv4Prefix)->Bool {
             prefix.bits>=expected.bits && (address.map(prefix.contains) ?? expected.contains(prefix.base))
         }
         let installed=installedIPv4.filter{competes($0.0)}
-        guard installed.count==1,installed[0].0==expected,installed[0].1==device else{return false}
+        guard !installed.isEmpty,installed.allSatisfy({!$0.1.isEmpty}) else{return .unknown}
+        guard installed.count==1,installed[0].0==expected,installed[0].1==device else{return .conflict}
         var primaryCount=0
         for peer in devices {
-            if peer.ipv4==router || (peer.ipv4==peerIP && peer.id != peerID) {return false}
+            if peer.ipv4==router || (peer.ipv4==peerIP && peer.id != peerID) {return .conflict}
             for route in Set(peer.primary+peer.allowed) where !route.contains(":") {
-                guard let prefix=IPv4Prefix(route) else{return false}
+                guard let prefix=IPv4Prefix(route) else{return .unknown}
                 guard competes(prefix) else{continue}
-                guard prefix==expected,peer.id==peerID,peer.ipv4==peerIP,!peer.isLocal,
-                      peer.online,!peer.expired else{return false}
+                guard prefix==expected,peer.id==peerID,peer.ipv4==peerIP,!peer.isLocal else{return .conflict}
+                guard peer.online,!peer.expired else{return .unavailable}
                 if peer.primary.contains(cidr) {primaryCount+=1}
             }
         }
-        return primaryCount==1
+        return primaryCount==1 ? .verified:.unknown
     }
     var local:TailDevice? {devices.first(where:\.isLocal)}
     var exit:TailDevice? {devices.first(where:\.selected)}

@@ -1,6 +1,12 @@
-# Roamfin v0.2.3 — Base Network Identity (Controlled Preview)
+# Roamfin v0.2.4 — Stable Network Decisions and Verified Topology (Controlled Preview)
 
 This controlled preview targets Apple silicon Macs running macOS 26 or later. v0.1.1 remains the stable download.
+
+## What changed
+
+The three mode cards and overview now preserve a confirmed mode on the same physical network rather than re-entering recognition on routine health refreshes. A real network transition or explicit mode choice reevaluates the policy. A DHCP address change or a same-content signed rule renewal does not by itself change the selected mode. Retries preserve protection without silently switching to local access.
+
+The topology distinguishes the actual path from the result of a connectivity probe. A missing observation is not a failure. Domestic and other public paths are shown separately from authorized Base LAN access; a local conflict does not imply that every authorized LAN is unavailable. Numeric latency is measured along a verified path and not reused for another network, route or target. The mode cards distinguish a preview from the effective choice and explain all five dimensions in context.
 
 ## Setting up identity
 
@@ -30,8 +36,8 @@ A Tailscale selection or release stays under manual control until explicitly res
 
 ## Reading the overview
 
-Only confirmed modes light up. Hovering previews five explanations without changing settings. Service indicators report process state independently of network reachability. While the overview is active and the path is verified, the app measures IPv4 HTTPS timings for Baidu and Google and ICMP RTT to a uniquely registered, authorized router. At Base the target is the current on-link default gateway. Away it must be separately designated by a pinned SSH review and reached through the authorized subnet publisher. A known address change invalidates the old target. Base and LAN share a sample when they refer to the same router and path. Missing or ambiguous evidence displays a dash. Partial route coverage and conflicting full-exit paths are degraded, not successful; router measurements require a matching authorized longest-prefix route. Animation indicates direction only.
+Only confirmed modes light up. Hovering previews five explanations without changing settings. Service indicators report process state independently of network reachability. While the overview is active and the path is verified, the app measures IPv4 HTTPS timings for Baidu and Google and ICMP RTT to a uniquely registered, authorized router; labels show milliseconds. The app can test a compatible Fake-IP path only after verifying the expected exit and route, with TLS validation intact. This does not introduce general domain or IPv6 split rules. At Base the target is the current on-link default gateway. Away it must be separately designated by a pinned SSH review and reached through the authorized subnet publisher. A known address change invalidates the old target. Base and LAN share a sample when they refer to the same router and path. Missing or ambiguous evidence displays a dash. Partial route coverage and conflicting full-exit paths are degraded, not successful; router measurements require a matching authorized longest-prefix route. Animation indicates direction only.
 
 ## Verification and distribution
 
-The public DMG installs the application only; privileged components require a separately authorized upgrade. The final source candidate passed the standard Apple silicon host checks and local DMG/PKG signature and digest verification. See the [offline acceptance report](v0.2.3-acceptance.md) for checks and exclusions. The previous field upgrade stop-worker observation remains unverified in this release. Physical roaming, DHCP behavior, dual-stack routing, multi-account use, deployment and recovery still require independent field verification. The [v0.2.2 release notes](release-v0.2.2.md) and [earlier field gaps](v0.2.1-acceptance-status.md) remain historical evidence.
+The public DMG installs the application only; privileged components require a separately authorized upgrade. See the [offline acceptance matrix](v0.2.4-acceptance.md). Physical Base-to-away-to-Base roaming, the actual production upgrade, dual-stack behavior, multi-account use, deployment and recovery require independent field verification. The [v0.2.3 release notes](release-v0.2.3.md), [v0.2.2 release notes](release-v0.2.2.md) and [earlier field gaps](v0.2.1-acceptance-status.md) remain historical evidence.

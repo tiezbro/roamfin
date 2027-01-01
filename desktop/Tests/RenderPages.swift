@@ -56,7 +56,7 @@ import SwiftUI
             }
             store.page=page
             var samples=[PathSample]()
-            if modes && page == .overview,let plan=ProbePlan(store.last,epoch:store.networkEpoch) {
+            if modes && page == .overview,let plan=ProbePlan(store.last,epoch:store.measurementEpoch) {
                 for target in plan.targets {
                     let ip=target.isRouter ? plan.router:target == .baidu ? "1.1.1.8":"8.8.8.8"
                     let device=target.isRouter ? plan.routerInterface:plan.publicInterface(ip)
@@ -97,12 +97,137 @@ import SwiftUI
                     throw Notice("Expected independent service indicators before refresh and diagnostics")
                 }
             }
-            guard let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else{throw Notice("render unavailable")}
-            view.cacheDisplay(in:view.bounds,to:rep)
-            guard let png=rep.representation(using:.png,properties:[:]) else{throw Notice("PNG unavailable")}
-            try png.write(to:output.appendingPathComponent(String(format:"%02d",index+1)+".png"),options:.withoutOverwriting)
+            try capture(view,output,String(format:"%02d",index+1))
             window.close()
         }
+        if modes {try topologyTimings();try modeInteractions(output)}
         print("Rendered \(runs.count) synthetic native page frames")
+    }
+
+    @MainActor private static func bitmap(_ view:NSView) throws -> Data {
+        guard let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else{throw Notice("render unavailable")}
+        view.cacheDisplay(in:view.bounds,to:rep)
+        guard let png=rep.representation(using:.png,properties:[:]) else{throw Notice("PNG unavailable")}
+        return png
+    }
+    @MainActor private static func capture(_ view:NSView,_ output:URL,_ name:String) throws {
+        try bitmap(view).write(to:output.appendingPathComponent(name+".png"),options:.withoutOverwriting)
+    }
+
+    @MainActor private static func topologyTimings() throws {
+        let store=Store()
+        populateGenericPreview(store,mode:.split)
+        guard let plan=ProbePlan(store.last,epoch:store.measurementEpoch) else{throw Notice("Missing split fixture")}
+        let bounds=NSRect(x:0,y:0,width:640,height:365)
+        let window=NSWindow(contentRect:bounds,styleMask:[.titled],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false
+        defer {window.close()}
+        func render(swapped:Bool,ms:Double) throws -> Data {
+            let values=try [ProbePlan.Target.baidu,.google].map{target in
+                let ip=(target == .baidu) != swapped ? "1.1.1.8":"8.8.8.8"
+                guard let device=plan.publicInterface(ip) else{throw Notice("Missing public path")}
+                return PathSample(plan:plan,target:target,ip:ip,interface:device,at:Date(),milliseconds:ms)
+            }
+            let view=NSHostingView(rootView:TopologyView().environmentObject(store)
+                .environment(\.topologyFixture,values).frame(width:bounds.width,height:bounds.height))
+            window.contentView=view
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+            return try bitmap(view)
+        }
+        guard try render(swapped:true,ms:22)==render(swapped:true,ms:333),
+              try render(swapped:false,ms:22) != render(swapped:false,ms:333) else{
+            throw Notice("Topology timing did not follow the verified split path")
+        }
+        print("PASS  native topology suppresses crossed DNS timings and displays matched paths")
+    }
+
+    // A hidden tab stop lets AppKit enter the real card group without activating the app.
+    private struct KeyboardFixture:View {
+        let registerHover:(NetMode,@escaping (Bool)->Void)->Void
+        @FocusState private var start:Bool
+        var body:some View {
+            VStack(spacing:0) {
+                Button("Start"){}.buttonStyle(.plain).focusable().focused($start)
+                    .focusEffectDisabled().frame(width:1,height:1).clipped()
+                ModePage(registerHover:registerHover)
+            }.onAppear{start=true}
+        }
+    }
+
+    @MainActor private static func modeInteractions(_ output:URL) throws {
+        Reading.fixtureTime=Date(timeIntervalSince1970:1_800_000_000)
+        defer {Reading.fixtureTime=nil}
+        let store=Store()
+        let bounds=NSRect(x:0,y:0,width:640,height:575)
+        var hover=[NetMode:(Bool)->Void]()
+        let view=NSHostingView(rootView:KeyboardFixture{hover[$0]=$1}.environmentObject(store)
+            .environment(\.colorScheme,.light).background(Color(white:0.95)).frame(width:bounds.width,height:bounds.height))
+        let window=NSWindow(contentRect:bounds,styleMask:[.titled],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false
+        window.contentView=view
+        defer {window.close();hover.removeAll()}
+        func settle(){
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+        }
+        func snapshot(_ name:String) throws {
+            settle()
+            try capture(view,output,name)
+        }
+        func key(_ code:UInt16,_ character:String) throws {
+            guard let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:1,
+                windowNumber:window.windowNumber,context:nil,characters:character,charactersIgnoringModifiers:character,
+                isARepeat:false,keyCode:code) else{throw Notice("missing key event")}
+            window.sendEvent(event)
+            settle()
+        }
+        populateGenericPreview(store)
+        try snapshot("base-direct")
+        populateGenericPreview(store,roamingDirect:true)
+        precondition(store.last.actualMode == .direct && store.last.link=="外部网络")
+        try snapshot("away-direct")
+        populateGenericPreview(store,mode:.full,manualLocation:"waiting")
+        precondition(store.last.actualMode==nil && ModePresentation(reading:store.last).localScene == .unknown)
+        try snapshot("unknown")
+        populateGenericPreview(store,mode:.full)
+        try snapshot("away-full")
+        // ModePage alone has no refresh task. RENDER records confirmed requests in memory.
+        store.preview=false
+        populateGenericPreview(store,mode:.split)
+        try snapshot("away-split")
+        // Hidden windows don't receive pointer tracking. Drive the exact callbacks
+        // installed on the live cards and compare renders from this window only.
+        let initial=try bitmap(view)
+        func pointer(_ mode:NetMode,_ inside:Bool) throws -> Data {
+            guard let event=hover[mode] else{throw Notice("Missing hover callback for "+mode.title)}
+            event(inside)
+            settle()
+            precondition(store.last.actualMode == .split && store.alert==nil && store.submittedModes.isEmpty)
+            return try bitmap(view)
+        }
+        let direct=try pointer(.direct,true)
+        let full=try pointer(.full,true)
+        guard direct != initial,full != initial,direct != full,
+              try pointer(.direct,false)==full,try pointer(.full,false)==initial,
+              try pointer(.split,true) != initial,try pointer(.split,false)==initial else{
+            throw Notice("Mode hover failed to preview, preserve a newer preview or restore the active card")
+        }
+        for card in ModePresentation.cards {
+            try key(48,"\t")
+            precondition(store.alert==nil && store.submittedModes.isEmpty)
+            if card == .full {try snapshot("split-focus-full")}
+            try key(36,"\r")
+            guard store.alert?.title=="选择「"+card.title+"」？" else{throw Notice("Tab/Return failed at "+card.title+" "+(store.alert?.title ?? "nil"))}
+            store.alert=nil
+            try key(49," ")
+            guard store.alert?.title=="选择「"+card.title+"」？" else{throw Notice("Space failed at "+card.title)}
+            store.alert=nil
+            precondition(store.last.actualMode == .split && store.submittedModes.isEmpty)
+        }
+        try key(36,"\r")
+        store.alert?.confirmation?.body()
+        precondition(store.submittedModes==[["mode","--mode","full","--expected-revision","1"]] && store.last.actualMode == .split)
+        print("PASS  6 fixed-time mode frames, hover callbacks and restoration, Tab, Return, Space, cancellation and simulated confirmation")
     }
 }

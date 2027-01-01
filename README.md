@@ -20,13 +20,19 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.4 preview for controlled testing
+
+The overview keeps the confirmed network mode stable during routine health observations and same-network address renewal, and distinguishes verified paths from connectivity probe results. Three contextual mode cards use distinct illustrations and distinguish a temporary preview from the active choice. The signed mainland China IPv4 prefix list remains the split-routing boundary; this is not domain, application, or IPv6 routing.
+
+See the [v0.2.4 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.4), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.4-acceptance.md). Installed background components require a separately authorized upgrade. This is a controlled preview, not complete field acceptance.
+
 ## v0.2.3 preview for controlled testing
 
 An administrator can collect network identity evidence over trusted SSH during setup or explicit refresh. Review the complete LAN scope and actual client gateways. Team members import a signed file. Shared exits receive no LAN identity. Roaming needs no SSH connection. The verified gateway MAC and exact authorized LAN prefix identify Base after two stable observations. A client or gateway IP change on that same network preserves a temporary direct choice. New non-shared profiles require at least one confirmed entrance.
 
 The overview and three mode cards distinguish network location from verified routing. If you already selected the approved Base exit, choose **Smart split** and confirm takeover. You can withdraw consent during verification. Other exits stay untouched.
 
-Installed profiles require a staged, separately authorized update. See the [release page](https://github.com/tiezbro/roamfin/releases/tag/v0.2.3), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.3-acceptance.md). This controlled preview does not establish production acceptance.
+Installed profiles require a staged, separately authorized update. See the [release page](https://github.com/tiezbro/roamfin/releases/tag/v0.2.3), [release notes](docs/release-v0.2.3.md) and [offline acceptance matrix](docs/v0.2.3-acceptance.md). This controlled preview does not establish production acceptance.
 
 ## v0.2.2 preview for controlled testing
 

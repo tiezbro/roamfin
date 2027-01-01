@@ -23,7 +23,7 @@ import SwiftUI
         var r=Reading()
         r.tailnet=Tailnet.parse(try! JSONSerialization.data(withJSONObject:obj),acceptRoutes:false,acceptDNS:true)
         r.localLink=LocalLink(ssid:"Studio Wi-Fi",interfaceLabel:"Wi-Fi",linkDNS:[profile.officeGateway],systemDNS:["100.100.100.100",profile.officeGateway])
-        r.device="en0"; r.tsIP=r.tailnet.local?.ipv4 ?? "—"; r.stamp=Date()
+        r.device="en0"; r.tsIP=r.tailnet.local?.ipv4 ?? "—"; r.stamp=Reading.evidenceTime
         r.online=true; r.worker=true; r.running=true; r.version="current"
         r.link="Base Network"; r.internet="en0"; r.branch="en0"; r.subnet="en0"
         r.physicalPrefix=profile.officeCIDR;r.here="192.168.50.23"; r.gateway=profile.officeGateway; r.mac=profile.officeMAC
@@ -35,9 +35,9 @@ import SwiftUI
     }
 
 
-@MainActor func populateGenericPreview(_ store:Store,administrator:Bool=true,mode:NetMode = .direct,manualLocation:String?=nil){
+@MainActor func populateGenericPreview(_ store:Store,administrator:Bool=true,mode:NetMode = .direct,manualLocation:String?=nil,roamingDirect:Bool=false){
     populatePreview(store)
-    let now=Int64(Date().timeIntervalSince1970)
+    let now=Int64(Reading.evidenceTime.timeIntervalSince1970)
     store.last.defaultGateway=store.last.gateway
     var data:[String:Any]=["protocol":1,"profileStatus":"profile-saved","profileName":"Example Studio","profileMode":"auto","profileRole":administrator ? "administrator":"shared-exit","profileRevision":1,"profileFallback":false,"runtimeState":"route-active","agentState":"split lease published","agentBuild":"fixture","profileExitId":Profile().exitID,"profileExitIPv4":Profile().exitIP,"profileLan":administrator ? [Profile().officeCIDR]:[],"profileLocation":administrator ? "base":"away","profileObservedGateway":store.last.gateway,"profileObservedMac":store.last.mac,"workerObservedAt":now,"agentObservedAt":now,"ruleRevision":7,"ruleCount":4302,"ruleExpires":now+3600,"ruleSample":"1.1.1.0","enrollmentStatus":"locally-verified"]
     data.merge(["networkGeneration":1,"observedPrefix":store.last.physicalPrefix,"observedInterface":"en0","observedSource":store.last.here,
@@ -48,6 +48,18 @@ import SwiftUI
         data["trustedSampleCount"]=1
         data["locationReason"] = mode == .direct ? "entrance-match":"disjoint-lan"
         data["trustedRouter"]=store.last.gateway;data["routerLan"]=Profile().officeCIDR}
+    if roamingDirect || mode == .split || mode == .full {
+        store.last.physicalPrefix="192.168.77.0/24";store.last.here="192.168.77.2";store.last.gateway="192.168.77.1";store.last.mac="02:00:00:00:77:01"
+        data.merge(["profileLocation":"away","observedPrefix":store.last.physicalPrefix,"observedSource":store.last.here,
+            "profileObservedGateway":store.last.gateway,"profileObservedMac":store.last.mac]){_,new in new}
+    }
+    if roamingDirect {
+        precondition(mode == .direct && manualLocation==nil)
+        store.last.defaultGateway=store.last.gateway
+        store.last.subnet="—"
+        data["profileMode"]="direct"
+        data["locationReason"]="disjoint-lan"
+    }
     if mode == .split || mode == .full {
         let profile=Profile()
         let peer:[String:Any]=["ID":profile.exitID,"HostName":"Studio Gateway","Online":true,
@@ -57,7 +69,6 @@ import SwiftUI
             "ExitNodeStatus":["ID":profile.exitID,"Online":true],"Peer":["gateway":peer]]
         store.last.tailnet=Tailnet.parse(try! JSONSerialization.data(withJSONObject:status),
             routes:"192.168.50/24 link#8 UCS utun7",acceptRoutes:true,acceptDNS:true,via:"utun7")
-        store.last.physicalPrefix="192.168.77.0/24";store.last.here="192.168.77.2";store.last.gateway="192.168.77.1";store.last.mac="02:00:00:00:77:01"
         store.last.internet="utun7";store.last.internet6="utun7";store.last.public6="utun7";store.last.subnet="utun7"
         store.last.branch=mode == .split ? "en0":"utun7";store.last.branchGateway=mode == .split ? store.last.gateway:""
         if mode == .split {
@@ -65,8 +76,7 @@ import SwiftUI
             data["directPrefixes"]=(1...4302).map{"1.\(1+$0/256).\($0%256).0/24"}
         }
         store.last.defaultGateway="";store.last.exit=profile.exitID
-        data.merge(["profileLocation":"away","observedPrefix":store.last.physicalPrefix,"observedSource":store.last.here,"profileObservedGateway":store.last.gateway,
-            "profileObservedMac":store.last.mac,"ownedExit":true,"routesCleared":mode == .full,
+        data.merge(["ownedExit":true,"routesCleared":mode == .full,
             "profileMode":mode == .split ? "auto":"full","rulesApplied":mode == .split,
             "runtimeState":mode == .split ? "route-active":"mode-does-not-authorize-split",
             "agentState":mode == .split ? "split lease published":"full-exit"]){_,new in new}

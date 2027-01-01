@@ -1,0 +1,37 @@
+# Roamfin v0.2.3 — Base Network Identity (Controlled Preview)
+
+This controlled preview targets Apple silicon Macs running macOS 26 or later. v0.1.1 remains the stable download.
+
+## Setting up identity
+
+Use **Base Network** to review the complete set of approved LANs. During setup or an explicit refresh, Roamfin checks the trusted SSH host and reads scoped LAN evidence. It keeps a separate pin for an independent exit. An explicit router option matching the LAN interface provides DHCP configuration evidence. A direct interface without that evidence needs your confirmation. If another device supplies DHCP, confirm its actual gateway from a Mac on that LAN. A new profile needs a verified entrance unless it is shared-exit only. During refresh, missing, disabled or redirected DHCP evidence is shown separately from history. A conflicting router option blocks the update. Roaming uses local observations only.
+
+The agent and worker independently compare two fresh physical samples. The verified default gateway MAC and the exact authorized physical CIDR identify Base. The client and gateway may both change IP within that CIDR. A new mask or another network never inherits authority from the MAC. Legacy unscoped pairs require the original address and MAC until migration. Review duplicate legacy addresses explicitly. A disjoint network can be recognized even before all entrances are known, provided the full LAN scope was confirmed. Incomplete evidence waits. Conflicting gateways restrict private access. Recognition confers no route or exit authorization.
+
+Team members import a publisher-signed file without SSH. Shared-exit files omit LAN addresses, entrances and management pins. Older signed files remain readable. Upgrade the signing tool before issuing versioned identities. A previous publisher that rejects the new fields must continue using its existing key and revision state with a compatible signer.
+
+## Choosing a path
+
+New profiles start in automatic mode once bound and authorized. At Base, automatic mode uses the current verified local gateway. Away from Base, signed mainland China IPv4 prefixes use the local gateway and remaining public traffic uses the approved exit. Shared-exit profiles receive no Base LAN access. Overlapping private networks remain restricted. The IPv4 list cannot reproduce domain, application or IPv6 policy.
+
+- **Local direct** at Base restores automatic management. Elsewhere it lasts on the same physical prefix and gateway MAC across DHCP changes, sleep and restart. A confirmed network change consumes the override.
+- **Smart split** restores automatic management, including local access at Base.
+- **Full exit** persists across network changes until another choice. Confirmation requires the approved active exit, both IP families on the same tunnel and successful cleanup of Roamfin-owned exceptions.
+
+An explicit direct choice or automatic return to Base can release an offline exit after Roamfin verifies its selection, ownership, account and current authority. Roamfin retries failed changes and never releases an exit in response to a failed health check or expired rules. Three failed change attempts trigger a 90-second pause between attempts. Connectivity can be interrupted. This is not a kill switch. If Tailscale or the OS changes the actual path, the overview can show an unconfirmed or degraded state.
+
+## Upgrading
+
+On an installed Mac, preview and confirm the proposed identity, then use Network Diagnostics to stop the user agent while preserving the exit. Generate the identity upgrade package, review the digest and authorize it in the system installer. Refresh and activate the user agent after installation. An unchanged refresh leaves the existing authorization intact. Management commands require the current administrator binding and pinned host. A new worker epoch requires fresh takeover consent even after a same-Base upgrade. A subsequent manual choice invalidates an unused resume approval. The installer checks the previous binding and the successor epoch before switching profiles. If the commit helper exits unexpectedly, the installer checks the recorded user profile and ownership before choosing the old or new authority. Unrecognized changes retain the installation guard. Retain the previous helper archive and matching local profile for administrator rollback. Member recovery requires a current signed grant.
+
+Install matching background components through the separately authorized upgrade workflow before using the new controls. Opening the public application does not start services or change a route. A previous temporary IP/MAC override expires at the first stable observation because it contains no subnet evidence. Older explicitly persistent direct preferences still require a manual change. The obsolete fallback flag has no effect. A new choice writes scoped policy metadata that older components cannot interpret. Retain a compatible profile backup and a verified recovery path before migration.
+
+A Tailscale selection or release stays under manual control until explicitly resumed. For the same approved Base exit, choose Smart split and confirm takeover in Roamfin. The agent waits for stable network, identity, tunnel and signed rule evidence. You can withdraw consent while waiting. Once verified, the agent can reuse that exit away and release it at Base. Changing or clearing the selection stops management. Unrelated exits remain untouched. Existing preserve-exit authorization supports signed public IPv4 exceptions only and confers no ownership of the selected exit.
+
+## Reading the overview
+
+Only confirmed modes light up. Hovering previews five explanations without changing settings. Service indicators report process state independently of network reachability. While the overview is active and the path is verified, the app measures IPv4 HTTPS timings for Baidu and Google and ICMP RTT to a uniquely registered, authorized router. At Base the target is the current on-link default gateway. Away it must be separately designated by a pinned SSH review and reached through the authorized subnet publisher. A known address change invalidates the old target. Base and LAN share a sample when they refer to the same router and path. Missing or ambiguous evidence displays a dash. Partial route coverage and conflicting full-exit paths are degraded, not successful; router measurements require a matching authorized longest-prefix route. Animation indicates direction only.
+
+## Verification and distribution
+
+The public DMG installs the application only; privileged components require a separately authorized upgrade. The final source candidate passed the standard Apple silicon host checks and local DMG/PKG signature and digest verification. See the [offline acceptance report](v0.2.3-acceptance.md) for checks and exclusions. The previous field upgrade stop-worker observation remains unverified in this release. Physical roaming, DHCP behavior, dual-stack routing, multi-account use, deployment and recovery still require independent field verification. The [v0.2.2 release notes](release-v0.2.2.md) and [earlier field gaps](v0.2.1-acceptance-status.md) remain historical evidence.

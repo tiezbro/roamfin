@@ -1,6 +1,6 @@
 // Run from desktop in an isolated build directory:
 // tmp=$(mktemp -d); go build -o "$tmp/agent-v2" ./Agent
-// xcrun swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,Store,ServiceController,Tailnet,LocalLink}.swift Tests/ModelTests.swift -o "$tmp/models"
+// xcrun swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink,Topology,TopologyProbe}.swift Tests/ModelTests.swift -o "$tmp/models"
 // "$tmp/models" "$tmp/agent-v2"
 // RENDER skips Store's path monitor and saved settings. No real service or network calls.
 import Foundation

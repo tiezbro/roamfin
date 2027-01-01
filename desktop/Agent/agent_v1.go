@@ -28,6 +28,7 @@ type v1Agent struct {
 	u                  identity.User
 	store              config.Store
 	sample             agentSample
+	policy             rt.ModeSession
 	nextSync           time.Time
 	pendingUntil       time.Time
 	selectionAttempt   config.Ownership
@@ -263,7 +264,11 @@ func (a *v1Agent) step(ops agentOps) {
 		RulesFresh: ruleErr == nil, AllowFallback: pref.AllowFallback,
 		PreserveExitAllowed: worker.AllowPreservedExit, StablePhysical: link.ValidPhysical(now),
 	}
-	action := rt.DecideAgent(input)
+	event := rt.PolicyEvent{Network: rt.NetworkKey(physical.Prefix, physical.MAC), Authority: fp, Revision: pref.Revision}
+	action, changed := a.policy.Reconcile(event, input)
+	if changed {
+		a.resetRetry()
+	}
 	// Recheck after any blocking CLI work, including the final selection
 	// read in ChangeExitChecked. Do not act on a superseded preference.
 	current := func() bool {

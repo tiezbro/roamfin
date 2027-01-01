@@ -133,9 +133,9 @@ struct TopologyView:View {
     private var active:Bool {visible && phase == .active && s.page == .overview && !s.preview}
     private var plan:ProbePlan? {
         #if RENDER
-        return ProbePlan(r,epoch:s.networkEpoch)
+        return ProbePlan(r,epoch:s.measurementEpoch)
         #else
-        return active ? ProbePlan(r,epoch:s.networkEpoch):nil
+        return active ? ProbePlan(r,epoch:s.measurementEpoch):nil
         #endif
     }
     private func title(_ point:Point)->String {
@@ -148,45 +148,38 @@ struct TopologyView:View {
         case .lan:"内网访问"
         }
     }
-    private func status(_ point:Point,_ map:RouteMap,_ sample:PathSample?)->String {
-        switch point {
-        case .mac:return r.here=="—" ? "地址待确认":r.here
-        case .link:return r.device=="—" ? "接口待确认":r.device
-        case .lan:
-            if r.lanConflict {return "地址冲突"}
-            if r.genericProfile?.profileRole=="shared-exit" {return "仅共享出口"}
-            if sample?.milliseconds != nil {return "路由器可达"}
-            if map.subnet == .tunnel {return "已接收子网路由"}
-            if map.subnet == .local {return "Base 本地网络"}
-            return r.genericProfile?.profileLan?.isEmpty == false ? "已授权 · 待确认":"内网未确认"
-        case .base:
-            return map.base == .local ? "本地网关":map.base == .tunnel ? "经隧道":"路径待确认"
-        case .china,.internet:
-            guard let edge=map.links.first(where:{$0.to==point}),edge.kind != .unknown else{return "路径待确认"}
-            if edge.kind == .local {return point == .china && r.split ? "IPv4 本地直连":"本地直连"}
-            return edge.from == .base ? "经 Base 出口":"经隧道"
-        }
-    }
     private func timing(_ point:Point,_ sample:PathSample?)->String? {
         guard point != .mac && point != .link else{return nil}
+        if (point == .china && r.routeFaults.contains(.domestic)) ||
+            (point == .internet && r.routeFaults.contains(.foreign)) {return "正在复核"}
         if let sample {return sample.label}
-        if plan?.target(point) != nil {return "等待采样"}
+        if let plan,let target=plan.target(point) {
+            if !target.isRouter,let sample=samples.first(where:{$0.target==target && $0.fresh(plan,at:Date())}),
+               let branch=sample.branch,branch != (point == .china ? .domestic:.foreign) {return "目标走其他路径"}
+            return "等待采样"
+        }
         return ProbePlan.reason(for:point,in:r)
     }
     private func targetName(_ point:Point)->String {
         switch point {
         case .mac:return r.tsIP
         case .link:return r.gateway
-        case .china:return "Baidu"
+        case .china,.internet:
+            let branch:Reading.PublicBranch=point == .china ? .domestic:.foreign
+            let targets=Set(r.conflicts.keys.filter{$0.branch==branch}.map(\.target))
+            if targets.isEmpty {return point == .china ? "Baidu":"Google"}
+            return [targets.contains(.baidu) ? "Baidu":nil,targets.contains(.google) ? "Google":nil]
+                .compactMap{$0}.joined(separator:" / ")
         case .base:return r.genericProfile?.trustedRouter ?? ""
-        case .lan:return r.genericProfile?.routerLan ?? r.receivedLAN.first ?? ""
-        case .internet:return "Google"
+        case .lan:
+            if let cidr=r.genericProfile?.routerLan,r.isOffice || r.receivedLAN.contains(cidr) {return cidr}
+            return r.receivedLAN.first ?? ""
         }
     }
     private func node(_ item:Point,_ width:CGFloat,_ map:RouteMap,_ sample:PathSample?)->some View{
         let selectedHere=selected==item
         let failed=sample?.failed==true
-        let label=status(item,map,sample)
+        let label=map.status(item,in:r)
         let latency=timing(item,sample)
         return Button{selected=item} label:{
             VStack(spacing:3) {
@@ -202,7 +195,7 @@ struct TopologyView:View {
                 .shadow(color:.black.opacity(0.04),radius:4,y:2)
                 .overlay(RoundedRectangle(cornerRadius:14).fill(selectedHere ? Color.accentColor.opacity(0.07) : .clear))
                 .overlay(RoundedRectangle(cornerRadius:14).stroke(failed ? Color.red:selectedHere ? .accentColor:.hair,lineWidth:selectedHere ? 1.3:0.7))
-        }.buttonStyle(.plain).help([targetName(item),label,latency].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
+        }.buttonStyle(.plain).help([targetName(item),label,sample.map{$0.target.isRouter ? "ICMP RTT":"HTTPS"},latency].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
             .accessibilityLabel([title(item),label,latency].compactMap{$0}.joined(separator:"，"))
             .accessibilityAddTraits(selectedHere ? .isSelected:[])
     }
@@ -220,9 +213,12 @@ struct TopologyView:View {
                 HStack{
                     Text(title(selected)).fontWeight(.semibold)
                     if !targetName(selected).isEmpty {Text(targetName(selected)).foregroundStyle(.secondary)}
-                    Text(status(selected,map,sample)).foregroundStyle(.secondary)
+                    Text(map.status(selected,in:r)).foregroundStyle(.secondary)
                 }
                 Text(path).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                if selected == .lan && !r.lanDetail.isEmpty {
+                    Text(r.lanDetail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
             }
             Spacer(minLength:0)
             VStack(alignment:.trailing,spacing:5){
@@ -234,14 +230,15 @@ struct TopologyView:View {
         }.padding(.horizontal,16).padding(.vertical,12)
     }
     private func content(_ now:Date)->some View {
+        let map=RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound,now:now)
         var byPoint=[Point:PathSample]()
         if let plan {
             for point in Point.allCases {
-                byPoint[point]=samples.first{$0.target==plan.target(point) && $0.fresh(plan,at:now)}
+                byPoint[point]=map.sample(for:point,from:samples,plan:plan,now:now)
             }
         }
-        let map=RouteMap(r,profile:s.evidenceProfile,bound:s.evidenceBound,now:now,samples:byPoint)
-        let failures=Set(byPoint.filter{$0.value.failed}.keys)
+        var failures=Set(r.routeFaults.map{$0 == .domestic ? Point.china:.internet})
+        if r.lanConflict || map.lanFailure != nil {failures.insert(.lan)}
         return BoxGroup("网络拓扑"){
             GeometryReader { geo in
                 LinkArt(map:map,selection:selected,failures:failures,visible:active)
@@ -271,22 +268,20 @@ struct TopologyView:View {
                 #endif
             }
             #if !RENDER
-            .task(id:plan){
-                samples=[]
-                guard let key=plan,ProcessInfo.processInfo.environment["CI"]==nil else{return}
+            .task(id:plan?.scope){
+                guard let key=plan?.scope,ProcessInfo.processInfo.environment["CI"]==nil else{return}
                 let commands=ProbeCommands()
-                let probe=PathProbe(run:{commands.run($0,$1,$2)},onMismatch:{ observed in
-                    Task { @MainActor in
-                        if observed==plan {s.last.publicPathConflict=true}
-                    }
-                })
+                let probe=PathProbe(run:{commands.run($0,$1,$2)})
                 await withTaskCancellationHandler {
-                    while !Task.isCancelled && key==plan {
+                    while !Task.isCancelled,let current=plan,current.scope==key {
                         let start=Date()
-                        let values=await ProbeScheduler.shared.collect(key,using:probe,includeSkipped:true)
-                        guard !Task.isCancelled,key==plan else{return}
-                        samples=values
-                        do {try await Task.sleep(for:.seconds(max(1,17-Date().timeIntervalSince(start))))} catch{return}
+                        let values=await ProbeScheduler.shared.collect(current,using:probe,includeSkipped:true)
+                        guard !Task.isCancelled,key==plan?.scope else{return}
+                        s.recordRoutes(values)
+                        if !values.isEmpty {
+                            samples=values+samples.filter{old in old.fresh(current,at:Date()) && !values.contains{$0.target==old.target}}
+                        }
+                        do {try await Task.sleep(for:.seconds(values.isEmpty ? 1:max(1,ProbePlan.interval-Date().timeIntervalSince(start))))} catch{return}
                     }
                 } onCancel: {commands.cancel()}
             }

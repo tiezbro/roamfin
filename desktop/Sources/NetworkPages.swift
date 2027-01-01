@@ -1,17 +1,35 @@
 import SwiftUI
 
+// The cable.connector glyph depicts a plug. Draw the socket face and eight contacts.
+private struct EthernetPort:Shape {
+    func path(in rect:CGRect)->Path {
+        var p=Path(roundedRect:CGRect(x:1,y:2,width:26,height:22),cornerRadius:4)
+        p.addLines([CGPoint(x:5,y:7),CGPoint(x:23,y:7),CGPoint(x:23,y:17),
+                    CGPoint(x:18,y:17),CGPoint(x:18,y:20),CGPoint(x:10,y:20),
+                    CGPoint(x:10,y:17),CGPoint(x:5,y:17)])
+        p.closeSubpath()
+        var face=p.strokedPath(.init(lineWidth:1.65,lineJoin:.round))
+        for pin in 0..<8 {
+            face.addRect(CGRect(x:CGFloat(7+2*pin),y:7.8,width:1,height:3.5))
+        }
+        return face.applying(.init(scaleX:rect.width/28,y:rect.height/26))
+    }
+}
+
 // Keep the centre of each small coastal scene clear for the native symbol
 // and both labels. The illustration has no hover or network state of its own.
 private struct ModeArtwork:View {
     @Environment(\.colorScheme) private var scheme
     let mode:NetMode
     let selected:Bool
+    let localScene:ModePresentation.LocalScene
 
     var body:some View {
         let dark=scheme == .dark
         let sky=dark ? Color(red:0.23,green:0.19,blue:0.16):Color(red:1,green:0.988,blue:0.95)
         let horizon=dark ? Color(red:0.39,green:0.22,blue:0.12):Color(red:1,green:0.864,blue:0.70)
-        let orange=dark ? Color(red:1,green:0.61,blue:0.24):Color(red:0.96,green:0.41,blue:0.06)
+        let warm=dark ? Color(red:1,green:0.61,blue:0.24):Color(red:0.96,green:0.41,blue:0.06)
+        let orange = !selected && (mode == .direct || mode == .full) ? Color(red:0.67,green:0.59,blue:0.52):warm
         let teal=dark ? Color(red:0.34,green:0.84,blue:0.79):Color(red:0.08,green:0.62,blue:0.61)
         Canvas { context,size in
             context.scaleBy(x:size.width/204,y:size.height/132)
@@ -38,14 +56,12 @@ private struct ModeArtwork:View {
                 line(p,rim,0.8)
             }
             func city(_ x:CGFloat,_ y:CGFloat) {
-                if mode != .full {
-                    var bluff=Path()
-                    bluff.move(to:CGPoint(x:131,y:128))
-                    bluff.addCurve(to:CGPoint(x:205,y:y-5),control1:CGPoint(x:156,y:y-17),control2:CGPoint(x:165,y:y+5))
-                    bluff.addLine(to:CGPoint(x:205,y:132))
-                    bluff.closeSubpath()
-                    context.fill(bluff,with:.color(orange.opacity(0.15)))
-                }
+                var bluff=Path()
+                bluff.move(to:CGPoint(x:131,y:128))
+                bluff.addCurve(to:CGPoint(x:205,y:y-5),control1:CGPoint(x:156,y:y-17),control2:CGPoint(x:165,y:y+5))
+                bluff.addLine(to:CGPoint(x:205,y:132))
+                bluff.closeSubpath()
+                context.fill(bluff,with:.color(orange.opacity(0.15)))
                 for (index,height) in [CGFloat(10),21,15,27,12].enumerated() {
                     let left=x+CGFloat(index)*8
                     let block=CGRect(x:left,y:y-height,width:7,height:height)
@@ -56,27 +72,36 @@ private struct ModeArtwork:View {
                     }
                 }
             }
-            func cottage(_ y:CGFloat,_ color:Color) {
+            func building(_ x:CGFloat,_ y:CGFloat) {
+                let block=CGRect(x:x-11,y:y-32,width:22,height:32)
+                context.fill(Path(roundedRect:block,cornerRadius:2.5),with:.color(orange.opacity(0.76)))
+                for row in 0..<4 {
+                    for column in 0..<3 {
+                        let pane=CGRect(x:x-7+CGFloat(column)*5.5,y:y-28+CGFloat(row)*5,width:3,height:2.6)
+                        context.fill(Path(pane),with:.color(rim))
+                    }
+                }
+                context.fill(Path(CGRect(x:x-3,y:y-7,width:6,height:7)),with:.color(rim))
+            }
+            func cottage(_ y:CGFloat,_ color:Color,at x:CGFloat=26) {
                 var house=Path()
-                house.addLines([CGPoint(x:13,y:y),CGPoint(x:13,y:y-15),CGPoint(x:26,y:y-26),
-                                CGPoint(x:39,y:y-15),CGPoint(x:39,y:y)])
+                house.addLines([CGPoint(x:x-13,y:y),CGPoint(x:x-13,y:y-15),CGPoint(x:x,y:y-26),
+                                CGPoint(x:x+13,y:y-15),CGPoint(x:x+13,y:y)])
                 house.closeSubpath()
                 context.fill(house,with:.color(color.opacity(0.55)))
                 var roof=Path()
-                roof.addLines([CGPoint(x:10,y:y-14),CGPoint(x:26,y:y-28),CGPoint(x:42,y:y-14)])
+                roof.addLines([CGPoint(x:x-16,y:y-14),CGPoint(x:x,y:y-28),CGPoint(x:x+16,y:y-14)])
                 line(roof,color,2.8)
-                context.fill(Path(CGRect(x:23,y:y-11,width:6,height:11)),with:.color(rim))
+                context.fill(Path(CGRect(x:x-3,y:y-11,width:6,height:11)),with:.color(rim))
             }
 
             switch mode {
             case .direct:
-                dot(183,74,16,orange.opacity(0.28))
-                city(158,104)
-                cottage(103,orange)
-                for radius in [CGFloat(11),18,25] {
-                    var wave=Path()
-                    wave.addArc(center:CGPoint(x:26,y:73),radius:radius,startAngle:.degrees(221),endAngle:.degrees(319),clockwise:false)
-                    line(wave,orange.opacity(1-radius/33),1.8)
+                dot(180,76,15,orange.opacity(0.28))
+                switch localScene {
+                case .house:cottage(103,orange)
+                case .building:building(26,103)
+                case .unknown:break
                 }
                 coast(104,10,orange.opacity(0.25))
                 coast(114,10,orange.opacity(0.40))
@@ -100,21 +125,29 @@ private struct ModeArtwork:View {
                     line(far,orange.opacity(opacity),i==2 ? 2.8:1.5)
                 }
             case .full:
-                // Concentric tunnel arches recede towards a distant skyline.
-                for i in 1...5 {
-                    let r=CGFloat(i)*8
-                    var arch=Path()
-                    arch.addArc(center:CGPoint(x:177,y:85),radius:r,startAngle:.degrees(180),endAngle:.degrees(360),clockwise:false)
-                    line(arch,orange.opacity(0.52-Double(i)*0.075),2.2)
+                // Two public destinations at the roaming site share one path to Base.
+                coast(115,14,orange.opacity(0.16))
+                coast(126,10,orange.opacity(0.26))
+                building(21,79)
+                cottage(88,orange,at:178)
+                let join=CGPoint(x:85,y:119)
+                for (symbol,y) in [("globe.asia.australia",CGFloat(88)),("globe.americas",CGFloat(111))] {
+                    var route=Path()
+                    route.move(to:CGPoint(x:21,y:79))
+                    route.addQuadCurve(to:CGPoint(x:32,y:y),control:CGPoint(x:18,y:y))
+                    route.move(to:CGPoint(x:49,y:y))
+                    route.addCurve(to:join,control1:CGPoint(x:57,y:y),control2:CGPoint(x:60,y:119))
+                    line(route,orange.opacity(0.84),2)
+                    var globe=context.resolve(Image(systemName:symbol))
+                    globe.shading = .color(orange)
+                    context.draw(globe,in:CGRect(x:33,y:y-7.5,width:15,height:15))
                 }
-                city(158,85)
-                for i in 0...9 {
-                    let d=CGFloat(i)
-                    var ray=Path()
-                    ray.move(to:CGPoint(x:28*d-42,y:141))
-                    ray.addQuadCurve(to:CGPoint(x:169+d*2,y:86),control:CGPoint(x:169+d*2,y:119))
-                    line(ray,orange.opacity(i%3==0 ? 0.72:0.32),i%3==0 ? 2.2:1.2)
-                }
+                var exit=Path()
+                exit.move(to:join)
+                exit.addCurve(to:CGPoint(x:178,y:94),control1:CGPoint(x:144,y:119),control2:CGPoint(x:178,y:123))
+                exit.addLines([CGPoint(x:172,y:100),CGPoint(x:178,y:93),CGPoint(x:184,y:100)])
+                line(exit,orange,3)
+                dot(join.x,join.y,3.3,orange)
             }
         }
         .saturation(selected ? 1:0.24)
@@ -123,6 +156,9 @@ private struct ModeArtwork:View {
 }
 
 struct ModePage:View {
+    #if RENDER
+    var registerHover:((NetMode,@escaping (Bool)->Void)->Void)?
+    #endif
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var s:Store
     @State private var hover:NetMode?
@@ -133,26 +169,39 @@ struct ModePage:View {
         s.chooseMode(mode)
     }
     private func card(_ mode:NetMode)->some View {
-        let selected=model.actual==mode
+        let onHover:(Bool)->Void={hover=model.hoverAfter(mode,inside:$0)}
+        let state=model.state(mode,focus:focus)
+        let selected=state == .active
+        let highlight=Color.blue.opacity(scheme == .dark ? 0.58:0.42)
         let shape=RoundedRectangle(cornerRadius:16,style:.continuous)
         let accent=scheme == .dark ? Color(red:1,green:0.68,blue:0.34):Color(red:0.64,green:0.255,blue:0.025)
         return Button {choose(mode)} label:{
             VStack(spacing:9){
-                Image(systemName:mode.symbol).font(.system(size:25,weight:.medium)).frame(height:30)
+                Group {
+                    switch mode {
+                    case .direct:EthernetPort().frame(width:28,height:26)
+                    case .full:Image(systemName:"arrow.triangle.merge")
+                    case .split:Image(systemName:"arrow.triangle.branch")
+                    case .auto:Image(systemName:"arrow.triangle.2.circlepath")
+                    }
+                }.font(.system(size:25,weight:.medium)).frame(height:30).accessibilityHidden(true)
                 Text(mode.title).font(.system(size:15,weight:.semibold))
-                Text(selected ? "已生效":mode == .split ? model.splitCaption:mode == .full ? "持续使用":s.last.isOffice ? "恢复自动":"仅此网络")
+                Text(selected ? "已生效":mode == .split ? model.splitCaption:mode == .full ? "持续使用":model.directCaption)
                     .font(.callout).foregroundStyle(selected ? accent:Color.primary.opacity(0.68))
             }.frame(maxWidth:.infinity,minHeight:123)
-             .background{ModeArtwork(mode:mode,selected:selected).clipShape(shape)
+             .background{ModeArtwork(mode:mode,selected:selected,localScene:model.localScene).clipShape(shape)
                  .shadow(color:.orange.opacity(selected ? 0.18:0),radius:6,y:2)}
-             .overlay(shape.strokeBorder(selected ? Color.orange:focus==mode ? .accentColor:hover==mode ? .secondary:.hair,
-                                         lineWidth:selected || focus==mode ? 1.6:0.8))
+             .overlay(shape.strokeBorder(selected ? Color.orange:state == .highlighted ? highlight:.hair,
+                                         lineWidth:selected ? 1.6:state == .highlighted ? 1:0.8))
              .overlay(alignment:.topTrailing){
                  if selected {Image(systemName:"checkmark.circle.fill").foregroundStyle(accent).padding(12)}
              }.contentShape(Rectangle())
-        }.buttonStyle(.plain).focusable().focused($focus,equals:mode)
+        }.buttonStyle(.plain).focusable().focused($focus,equals:mode).focusEffectDisabled()
          .onKeyPress(keys:[.return,.space],phases:.down){_ in choose(mode);return .handled}
-         .onHover{inside in if inside {hover=mode} else if hover==mode {hover=nil}}
+         .onHover(perform:onHover)
+         #if RENDER
+         .onAppear{registerHover?(mode,onHover)}
+         #endif
          .accessibilityIdentifier("mode."+mode.rawValue).accessibilityAddTraits(selected ? .isSelected:[])
          .disabled(s.busy)
     }
@@ -173,7 +222,11 @@ struct ModePage:View {
                     HStack(spacing:12) {
                         Glyph(row.symbol)
                         Text(row.title).fontWeight(.medium).frame(width:65,alignment:.leading)
-                        Text(row.detail).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Group {
+                            if let help=model.splitHelp,row.title=="国内公网" || row.title=="国外公网" {
+                                Text(row.detail).help(help).accessibilityHint(help)
+                            }else{Text(row.detail)}
+                        }.foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         Spacer(minLength:0)
                     }.padding(.horizontal,16).padding(.vertical,8).frame(minHeight:55)
                 }
@@ -267,7 +320,7 @@ struct LANPage:View {
             if s.hasGeneric {
               BoxGroup("签名授权内网",foot:"只展示本机已核验配置中的范围。单个代表路径不等于服务权限或连通性。"){
                   if (s.genericProfile?.profileLan ?? []).isEmpty{Item("没有授权内网","仅共享出口不包含任何子网"){Tail("无")}}
-                  else{ForEach(s.genericProfile?.profileLan ?? [],id:\.self){cidr in Item(cidr,"签名授权范围"){Tail(cidr==s.evidenceProfile.officeCIDR ? s.last.subnet:"需单独检测")};Line()}}
+                  else{ForEach(s.genericProfile?.profileLan ?? [],id:\.self){cidr in Item(cidr,"签名授权范围"){Tail(s.last.lanStatus(cidr))};Line()}}
               }
             } else if s.readOnly { Integration() } else {
             BoxGroup("内网网段",foot:"Tailscale 的子网接收开关会影响所有已批准的子网。端口测试仅验证 TCP 连接，不验证登录权限。"){

@@ -71,6 +71,13 @@ func readWorkerInput(home string, uid uint32, o identity.Observation, now time.T
 	if e = p.Validate(uid, o, now); e != nil {
 		return WorkerInput{}, e
 	}
+	// The agent publishes the cache before leasing its revision. Read the
+	// lease first so a concurrent sync can only leave us with a newer cache,
+	// never a new lease paired with an earlier read of the old cache.
+	lease, e := readUserBytes(st, "lease-v1.json", 16384, uid)
+	if e != nil {
+		return WorkerInput{}, e
+	}
 	// Match the user cache format strictly. Never trust cache revision
 	// metadata; the worker will independently verify the signed current bytes.
 	raw, e := readUserBytes(st, "rules-cache.json", 3*contract.MaxWire, uid)
@@ -87,10 +94,6 @@ func readWorkerInput(home string, uid uint32, o identity.Observation, now time.T
 	roundtrip, e := json.Marshal(cache)
 	if e != nil || !bytes.Equal(raw, roundtrip) {
 		return WorkerInput{}, errors.New("noncanonical user rule cache")
-	}
-	lease, e := readUserBytes(st, "lease-v1.json", 16384, uid)
-	if e != nil {
-		return WorkerInput{}, e
 	}
 	return WorkerInput{Profile: p, SignedRules: cache.Current, Lease: lease}, nil
 }

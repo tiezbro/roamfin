@@ -81,6 +81,7 @@ type WorkerStatus struct {
 	RoutesCleared      bool      `json:"routesCleared,omitempty"`
 	ActiveDigest       string    `json:"activeDigest,omitempty"`
 	ActiveRevision     uint64    `json:"activeRevision,omitempty"`
+	ActiveUntil        int64     `json:"activeUntil,omitempty"`
 
 	Coverage *RouteCoverage `json:"routeCoverage,omitempty"`
 

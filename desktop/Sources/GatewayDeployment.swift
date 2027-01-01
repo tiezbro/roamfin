@@ -402,10 +402,10 @@ struct GenericManagementAliases: View {
             }
             if router != oldRouter || exit != oldExit {
                 Line()
-                BaseIdentityReview(arguments:["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit], issue:GatewayDeploymentState.aliasIssue(router,exit), busy:$busy){
+                BaseIdentityReview(arguments:["management-aliases","--old-router",oldRouter,"--old-exit",oldExit,"--router",router,"--exit",exit], issue:GatewayDeploymentState.aliasIssue(router,exit), busy:$busy){ receipt in
                     oldRouter=router
                     oldExit=exit
-                    message="管理别名已核对并保存。"
+                    message="管理别名已核对。"+receipt
                 }
             }
             if !message.isEmpty{Hint(message).padding(12)}

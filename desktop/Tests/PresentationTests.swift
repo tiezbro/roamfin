@@ -3,10 +3,10 @@ import Foundation
 // RENDER prevents Store from subscribing to live events or reading preferences.
 @main struct PresentationTests {
     static let profile = Profile()
-    static let now = Int64(Date().timeIntervalSince1970)
+    static let now:Int64 = 1_800_000_000
     static func status(_ changes:[String:Any] = [:]) throws -> GenericProfileStatus {
         var fields:[String:Any] = [
-            "protocol":1, "profileStatus":"profile-saved", "profileRole":"team-member",
+            "protocol":1, "deviceId":"me", "profileStatus":"profile-saved", "profileRole":"team-member",
             "profileExitId":profile.exitID, "profileExitIPv4":profile.exitIP,
             "routeCoverage":["managed":0,"covered":1,"conflicts":0],"rulesApplied":true,"ownedExit":true,"networkGeneration":1,"profileRevision":4,
             "observedPrefix":profile.officeCIDR,"observedInterface":"en0","observedSource":"192.168.50.8","networkPolicy":true,
@@ -20,9 +20,9 @@ import Foundation
     }
     static func reading(selected:Bool = true,online:Bool = true) throws -> Reading {
         var r = Reading()
-        r.stamp = Date()
+        r.stamp = Reading.evidenceTime
         r.device = "en0"; r.branch = "en0"; r.internet = selected ? "utun7":"en0"
-        r.physicalPrefix=profile.officeCIDR;r.here="192.168.50.8";r.branchGateway=profile.officeGateway;r.defaultGateway=profile.officeGateway
+        r.physicalPrefix=profile.officeCIDR;r.here="192.168.50.8";r.branchGateway=profile.officeGateway;r.defaultGateway=selected ? "":profile.officeGateway
         r.gateway = profile.officeGateway; r.mac = profile.officeMAC
         r.exit = selected ? profile.exitID:""
         var root:[String:Any] = ["BackendState":"Running","Self":["ID":"me","Online":true],
@@ -31,7 +31,55 @@ import Foundation
         r.tailnet = Tailnet.parse(try JSONSerialization.data(withJSONObject:root),via:"utun7")
         return r
     }
-    @MainActor static func main() throws {
+    @MainActor static func conflictScope() throws {
+        let store=Store()
+        var split=try reading()
+        let rules:[String:Any]=["directPrefixes":["1.1.1.0/24"]]
+        split.genericProfile=try status(rules)
+        store.observe(split)
+        let direct=Reading.RouteConflict(target:.google,branch:.domestic,ip:"1.1.1.8",viaExit:false)
+        let tunnel=Reading.RouteConflict(target:.google,branch:.foreign,ip:"8.8.8.8",viaExit:true)
+        var faults=split
+        faults.conflicts=[direct:Reading.evidenceTime,tunnel:Reading.evidenceTime]
+        store.observe(faults)
+        var gap=split
+        gap.tailnet=Tailnet(state:.unavailable);gap.exit=""
+        store.observe(gap)
+        precondition(store.last.conflicts==faults.conflicts && store.last.workerHealth == .normal)
+        gap=split
+        gap.genericProfile=try status(["profileLocation":"waiting","profileMode":"full","profileRevision":5])
+        store.observe(gap)
+        precondition(store.last.conflicts==faults.conflicts && store.last.decision?.mode == .split)
+        var changed=split
+        changed.genericProfile=try status(["profileRevision":5,"identityRevision":2,"ruleRevision":10,
+                                           "directPrefixes":["1.1.1.0/24"]])
+        store.observe(changed)
+        precondition(store.last.conflicts==faults.conflicts && store.networkEpoch==0)
+        changed.genericProfile=try status(["directPrefixes":["1.1.1.0/24","8.8.8.0/24"],"ruleCount":2,
+                                           "routeCoverage":["managed":0,"covered":2,"conflicts":0]])
+        store.observe(changed)
+        precondition(Set(store.last.conflicts.keys)==[direct],"rule change cleared an unrelated address")
+        store.observe(faults)
+        var released=try reading(selected:false)
+        released.genericProfile=try status(["agentState":"respect-manual","ownedExit":false,"rulesApplied":false,
+            "runtimeState":"profile-or-lease-unavailable","routesCleared":true])
+        store.observe(released)
+        precondition(Set(store.last.conflicts.keys)==[direct] && store.last.manualSelection)
+        let manual=ModePresentation(reading:store.last)
+        precondition(manual.policy=="手动管理" && manual.actual==nil && manual.shown==nil)
+        let resume=try manual.request(.split)
+        precondition(resume.contains("--resume") && !resume.contains("--takeover"))
+        store.observe(split)
+        precondition(Set(store.last.conflicts.keys)==[direct] && store.networkEpoch==0)
+        store.observe(faults)
+        changed.genericProfile=try status(["profileMode":"full","profileRevision":5])
+        store.observe(changed)
+        precondition(store.last.conflicts.isEmpty && store.networkEpoch==1 && store.last.decision?.mode == .full)
+        precondition(store.last.actualMode==nil,"new preference is not proof of a working path")
+    }
+    @MainActor static func main() async throws {
+        Reading.fixtureTime=Date(timeIntervalSince1970:Double(now))
+        try conflictScope()
         let store = Store()
         store.last = try reading()
         var failures = [String]()
@@ -66,9 +114,9 @@ import Foundation
         check(valid.runtime(in:store.last,now:oldWorker) == .unconfirmed, "agent no longer accepts this worker")
         let expired = Date(timeIntervalSince1970:Double(now+26))
         check(valid.runtime(in:store.last,now:expired) == .unconfirmed, "stale runtime still active")
-        store.last.stamp=Date().addingTimeInterval(-91)
+        store.last.stamp=Reading.evidenceTime.addingTimeInterval(-91)
         check(!store.last.usingExit && store.last.exitDisplay != "使用中" && !store.last.headline.contains("正在使用"), "old snapshot still claimed an active exit")
-        store.last.stamp=Date()
+        store.last.stamp=Reading.evidenceTime
         let invalid:[[String:Any]] = [
             ["workerObservedAt":now-26], ["agentObservedAt":now-26], ["agentObservedAt":now+300],
             ["workerObservedAt":now+300], ["profileObservedMac":"02:00:00:00:50:02"],
@@ -119,6 +167,41 @@ import Foundation
         check(!store.last.isOffice, "stopped worker confirmed Base location")
         store.last.genericProfile = try status(["agentState":"wait","profileFallback":true])
         check(!store.last.autoStatus.contains("回退"), "fallback preference alone claimed recovery")
+        var roaming=try reading(selected:false)
+        roaming.genericProfile=try status(["profileMode":"direct","profileLocation":"away","agentState":"wait",
+            "runtimeState":"profile-or-lease-unavailable","routesCleared":true,"ownedExit":false])
+        let direct=ModePresentation(reading:roaming)
+        check(direct.localScene == .building && direct.splitHelp==nil,"roaming artwork or split help")
+        check(direct.actual == .direct && direct.policy=="手动 · 仅此网络" &&
+              direct.rows[0].detail==direct.rows[1].detail && direct.rows[0].detail.contains("物理网关") &&
+              direct.rows[3].detail.contains("网关 MAC 和网段") && direct.rows[4].detail.contains("换网"),"roaming local policy")
+        var base=try reading(selected:false)
+        base.genericProfile=try status(["profileMode":"auto","profileLocation":"base","agentState":"wait",
+            "runtimeState":"profile-or-lease-unavailable","routesCleared":true,"ownedExit":false])
+        let automatic=ModePresentation(reading:base)
+        check(automatic.rows[3].detail.contains("恢复自动策略") && automatic.rows[4].detail.contains("离开 Base"),"Base automatic direct")
+        let gaps:[GenericProfileStatus?]=[nil,try status(["profileMode":NSNull()]),
+            try status(["profileStatus":"identity-or-profile-invalid","profileMode":"direct","networkPolicy":false])]
+        for initial in [base,roaming] {
+            let observed=Store()
+            observed.observe(initial)
+            check(observed.last.actualMode == .direct,"missing initial direct path")
+            for evidence in gaps {
+                var gap=initial
+                gap.genericProfile=evidence
+                observed.observe(gap)
+                let retained=ModePresentation(reading:observed.last)
+                check(retained.actual==nil && retained.shown == .direct &&
+                      retained.rows.suffix(2).allSatisfy{$0.detail.contains("直连偏好待确认")},
+                      "lost direct preference evidence on "+initial.link+" / "+(evidence?.profileStatus ?? "nil"))
+            }
+        }
+        var legacy=roaming
+        legacy.genericProfile=try status(["profileMode":"direct","networkPolicy":NSNull(),"agentState":"wait",
+            "runtimeState":"profile-or-lease-unavailable","routesCleared":true,"ownedExit":false])
+        let pinned=ModePresentation(reading:legacy)
+        check(pinned.rows[3].detail.contains("沿用旧版直连偏好") && pinned.rows[4].detail.contains("重新选择模式"),"legacy direct")
+        check(ModePresentation(reading:legacy,hover:.direct).rows.map(\.detail)==direct.rows.map(\.detail),"legacy direct preview")
         for location in ["base","away","conflict","waiting"] {
             var network=try reading(selected:location != "base")
             var fields:[String:Any]=["profileLocation":location,"profileMode":"auto"]
@@ -127,17 +210,41 @@ import Foundation
             var model=ModePresentation(reading:network)
             let expected:NetMode?=location=="base" ? .direct:location=="waiting" ? nil:.split
             check(model.actual==expected && model.shown==expected,"actual mode "+location)
+            let scene:ModePresentation.LocalScene=location=="base" ? .house:location=="away" ? .building:.unknown
+            check(model.localScene==scene,"local scene "+location)
+            check(model.state(.full,focus:.full) == .highlighted && model.shown==expected,"focus selected or previewed full exit")
+            check(model.state(.direct,focus:.full) == (location=="base" ? .active:.idle),"idle border")
+            if let expected {check(model.state(expected,focus:expected) == .active,"focus hid active mode")}
+            let original=model.rows.map(\.detail)
+            if location=="away" {
+                check(original[0]=="分流规则内的国内网址走本地网关" && original[1]=="非国内网址经 Base Network 出口","split public copy")
+                let help=model.splitHelp ?? ""
+                check(["签名","IPv4","不按域名","未命中直连规则","signed","not domain names","Other public traffic"].allSatisfy{help.contains($0)},"split rule limits")
+                check(original[2].contains("路径未确认"),"split implied a LAN path")
+            }
             for choice in ModePresentation.cards {
-                model.hover=choice
+                model.hover=model.hoverAfter(choice,inside:true)
+                let other:NetMode=choice == .full ? .direct:.full
+                model.hover=model.hoverAfter(other,inside:false)
+                check(model.state(choice,focus:.full) == (choice==expected ? .active:.highlighted),"hover border")
+                if choice==expected {check(model.state(.full,focus:.full) == .highlighted,"hovering the active card hid keyboard focus")}
+                check(model.localScene==scene && (model.splitHelp != nil)==(choice == .split && location != "base"),"hover changed location or leaked help")
                 check(model.shown==choice && model.actual==expected && model.heading.contains("模式预览"),"hover changed mode")
                 check(model.rows.map(\.symbol)==["globe.asia.australia","globe.americas","server.rack","arrow.triangle.2.circlepath","arrow.uturn.backward"],"row layout")
                 if location=="conflict" {check(model.rows[2].detail.contains("冲突"),"overlap")}
                 if location=="base" && choice == .split {check(model.rows[0].detail.contains("Base"),"Base preview")}
                 if location=="waiting" && choice == .direct {check((try? model.request(choice))==nil,"ambiguous direct")}
-                model.hover=nil
-                check(model.shown==expected,"hover did not restore")
+                if choice == .full {
+                    check(model.rows[0].detail.contains("Base") && model.rows[1].detail.contains("同一出口") &&
+                          model.rows[3].detail.contains("重启后保留"),"full preview lost persistent exit")
+                }
+                model.hover=model.hoverAfter(choice,inside:false)
+                check(model.shown==expected && model.rows.map(\.detail)==original,"hover did not restore")
             }
         }
+        Reading.fixtureTime=Reading.evidenceTime.addingTimeInterval(21)
+        check(direct.localScene == .unknown && direct.directCaption=="等待识别" && direct.actual==nil,"expired evidence retained a location or checkmark")
+        Reading.fixtureTime=Date(timeIntervalSince1970:Double(now))
         store.last=try reading()
         store.last.genericProfile=try status(["runtimeState":"route-partial","rulesApplied":false,
             "routeCoverage":["managed":0,"covered":0,"conflicts":1]])
@@ -151,9 +258,9 @@ import Foundation
         check(complete.actualMode==nil,"unknown IPv4 path")
         complete.branch="utun7"
         check(complete.actualMode == .full && complete.headline=="全量出口","verified full")
-        complete.publicPathConflict=true
+        complete.conflicts=[.init(target:.google,branch:.foreign,ip:"8.8.8.8",viaExit:true):Reading.evidenceTime]
         check(complete.actualMode==nil,"topology conflict still presented as full")
-        complete.publicPathConflict=false
+        complete.conflicts=[:]
         complete.defaultGateway=complete.gateway
         check(complete.actualMode==nil,"contradictory default gateway")
         complete.defaultGateway=""
@@ -229,9 +336,96 @@ import Foundation
         }
         let resume=try ModePresentation(reading:manual).request(.split)
         check(resume.contains("--resume") && resume.contains("auto"),"explicit resume")
+        let stable=Store()
+        var cycle=try reading()
+        cycle.defaultGateway=""
+        func snapshot(_ revision:Int) throws -> GenericProfileStatus {
+            try status(["ruleRevision":revision,"ruleCacheKey":"file-\(revision)","ruleDigest":"signed",
+                        "ruleIssued":now-10,"directPrefixes":["1.1.1.0/24"]])
+        }
+        cycle.genericProfile=try snapshot(7)
+        stable.observe(cycle)
+        stable.preview=false
+        stable.healthOutput={file,args in
+            switch file {
+            case "/usr/sbin/netstat":return args.last=="inet" ? "default 192.168.50.2 UGSc en0":""
+            case "/usr/sbin/arp":return "? (192.168.50.2) at 2:0:0:0:50:1 on en0"
+            case "/usr/sbin/ipconfig":return "192.168.50.8"
+            case "/sbin/ifconfig":return "inet 192.168.50.8 netmask 0xffffff00"
+            case "/sbin/route":return args.last=="1.1.1.0" ? "interface: en0\ngateway: 192.168.50.2":"interface: utun7"
+            case "/usr/sbin/scutil":return "Connected"
+            case Local.ts:
+                if args.first=="get" {return "{}"}
+                return #"{"BackendState":"Running","Self":{"ID":"me","Online":true},"ExitNodeStatus":{"ID":"nExampleGateway","Online":true},"Peer":{"p":{"ID":"nExampleGateway","ExitNodeOption":true,"AllowedIPs":["0.0.0.0/0","::/0"],"TailscaleIPs":["100.101.102.1"],"Online":true}}}"#
+            default:preconditionFailure(file)
+            }
+        }
+        for elapsed in stride(from:0,through:100,by:5) {
+            let tick=now+Int64(elapsed),rev=7+elapsed/20
+            let stamp=Date(timeIntervalSince1970:Double(tick))
+            Reading.fixtureTime=stamp
+            let heartbeat:[String:Any]=["workerObservedAt":tick,"agentObservedAt":tick-5,"activeUntil":tick+10]
+            let light=try status(heartbeat.merging(["ruleCacheKey":"file-\(rev)","workerRuleDigest":"signed",
+                "workerRuleRevision":rev,"workerRulesApplied":true,"rulesApplied":NSNull(),"ruleSample":NSNull(),
+                "ruleRevision":NSNull(),"ruleExpires":NSNull(),"ruleCount":NSNull()]){_,value in value})
+            let fullReport=try status(heartbeat.merging(["ruleCacheKey":"file-\(rev)","ruleDigest":"signed",
+                "ruleRevision":rev,"ruleIssued":now-10,"directPrefixes":["1.1.1.0/24"]]){_,value in value})
+            let calls=InspectionCalls()
+            stable.healthReport={args in
+                calls.append(args)
+                return args.last=="--health" ? light:fullReport
+            }
+            if elapsed==0 {
+                stable.scheduleNetworkRefresh()
+                stable.scheduleNetworkRefresh()
+                stable.scheduleNetworkRefresh(wake:true)
+            }else{stable.refresh(healthOnly:true)}
+            await stable.waitForRefresh()
+            let replaced=elapsed>0 && elapsed%20==0
+            check(calls.values==([["inspect","--health"]]+(replaced ? [["inspect","--include-rules"]]:[])),"unexpected snapshot reads")
+            check(stable.last.actualMode == .split && stable.networkEpoch==0 && stable.last.stamp==stamp &&
+                  stable.last.genericProfile?.agentObservedAt==tick-5 && stable.last.genericProfile?.ruleRevision==UInt64(rev),
+                  "async heartbeat lost split at \(elapsed)")
+            check(stable.last.genericProfile?.runtime(in:stable.last,now:stamp.addingTimeInterval(10)) != .split,"expired authorization")
+        }
+        Reading.fixtureTime=Date(timeIntervalSince1970:Double(now))
+        stable.preview=true
+        let prior=try snapshot(7)
+        let live:[String:Any]=["ruleCacheKey":"file-7","workerRuleDigest":"signed","workerRuleRevision":7,"workerRulesApplied":true]
+        for change:[String:Any] in [["workerRuleDigest":"changed"],["workerRuleRevision":8],["workerRuleRevision":6],
+                                   ["deviceId":"replaced"],["routeCoverage":["managed":0,"covered":2,"conflicts":0]]] {
+            let changed=try status(live.merging(change){_,value in value})
+            let rejected=GenericProfileStatus.read(healthOf:prior){$0.last=="--health" ? changed:nil}
+            check(rejected==nil,"mismatched health reused rule list")
+        }
+        let renewal=try status(live.merging(["workerRuleRevision":6,"activeUntil":now+5]){_,value in value})
+        let reused=GenericProfileStatus.read(healthOf:prior){$0.last=="--health" ? renewal:nil}
+        check(reused?.rulesApplied==true && reused?.ruleRevision==7,"live same-content renewal rejected")
+        for boundary in [now-11,now+3600] {
+            Reading.fixtureTime=Date(timeIntervalSince1970:Double(boundary))
+            check(GenericProfileStatus.read(healthOf:prior){$0.last=="--health" ? renewal:nil}==nil,"invalid rule deadline reused")
+        }
+        Reading.fixtureTime=Date(timeIntervalSince1970:Double(now))
+        cycle.here="192.168.50.11";cycle.gateway="192.168.50.12";cycle.branchGateway=cycle.gateway
+        var updates:[String:Any]=["observedSource":cycle.here,"profileObservedGateway":cycle.gateway,"networkGeneration":2,"ruleRevision":9]
+        cycle.genericProfile=try status(updates)
+        stable.observe(cycle)
+        check(stable.networkEpoch==0 && stable.last.actualMode == .split,"DHCP changed policy")
+        cycle.conflicts=[.init(target:.google,branch:.foreign,ip:"8.8.8.8",viaExit:true):Reading.evidenceTime]
+        stable.observe(cycle)
+        check(stable.last.runtime == .degraded && stable.networkEpoch==0,"fault changed mode choice")
+        cycle.conflicts=[:]
+        cycle.mac="02:00:00:00:50:04";updates["profileObservedMac"]=cycle.mac
+        cycle.genericProfile=try status(updates)
+        stable.observe(cycle)
+        check(stable.networkEpoch==1 && stable.last.actualMode == .split,"new network not recognized")
+        updates["profileRevision"]=5;updates["profileMode"]="full"
+        cycle.genericProfile=try status(updates)
+        stable.observe(cycle)
+        check(stable.networkEpoch==2 && stable.last.actualMode==nil,"manual preference claimed effective")
         store.last=complete
         store.invalidateNetwork()
-        check(store.last.actualMode==nil && store.networkEpoch==1,"wake invalidation")
+        check(store.last.actualMode==nil && store.networkEpoch==0 && store.measurementEpoch==1,"pending choice claimed a confirmed change")
         let start = Date(timeIntervalSince1970:1000)
         var fin = FinPlayback()
         for (system, app) in [(true,false),(false,true),(true,true)] {
@@ -255,6 +449,13 @@ import Foundation
             FileHandle.standardError.write(Data(("FAIL  "+failures.joined(separator:", ")+"\n").utf8))
             exit(1)
         }
-        print("PASS  generic route evidence, member permissions, reduced motion and overlapping fin playback")
+        print("PASS  mode scenes, focus, hover restoration, bilingual split limits, generic route evidence, member permissions, reduced motion and overlapping fin playback")
     }
+}
+
+private final class InspectionCalls:@unchecked Sendable {
+    private let lock=NSLock()
+    private var commands=[[String]]()
+    var values:[[String]] {lock.withLock{commands}}
+    func append(_ args:[String]) {lock.withLock{commands.append(args)}}
 }

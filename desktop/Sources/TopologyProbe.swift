@@ -10,7 +10,9 @@ struct ProbePlan:Hashable,Sendable {
         }
         var isRouter:Bool {if case .router=self {return true};return false}
     }
+    static let interval:TimeInterval=17
     let epoch:Int
+    let pending:Set<Reading.RouteConflict>
     let generation,revision:UInt64
     let device,gateway,mac,source,tunnel,selected,defaultInterface,defaultGateway:String
     let router,routerInterface,lan,prefix:String
@@ -18,14 +20,32 @@ struct ProbePlan:Hashable,Sendable {
     // neither a full-exit assertion nor permission to change that selection.
     let mode:NetMode?
     let localID,peerID,peerIP:String
-    let directPrefixes:[String]?
+    let directPrefixes:[IPv4Prefix]?
     let expires:Int64?
-    let rules:UInt64?
+    let validUntil:Date
+    // Refresh credentials on every round. Only a change to what is measured
+    // or how it is routed cancels an in-flight round.
+    struct Scope:Equatable {
+        let plan:ProbePlan
+        static func ==(a:Self,b:Self)->Bool {
+            let x=a.plan,y=b.plan
+            return x.epoch==y.epoch && x.generation==y.generation && x.revision==y.revision &&
+                x.localID==y.localID && x.peerID==y.peerID && x.peerIP==y.peerIP && x.mode==y.mode &&
+                x.device==y.device && x.source==y.source && x.gateway==y.gateway && x.mac==y.mac &&
+                x.prefix==y.prefix && x.tunnel==y.tunnel && x.selected==y.selected &&
+                x.defaultInterface==y.defaultInterface && x.defaultGateway==y.defaultGateway &&
+                x.router==y.router && x.routerInterface==y.routerInterface && x.lan==y.lan &&
+                x.directPrefixes==y.directPrefixes
+        }
+    }
+    var scope:Scope {Scope(plan:self)}
     let targets:[Target]
-    init?(_ r:Reading,epoch:Int) {
+    init?(_ reading:Reading,epoch:Int) {
+        let r=reading.forPathCheck
+        pending=Set(reading.conflicts.keys)
         guard let p=r.genericProfile,p.matchesNetwork(r),let generation=p.networkGeneration,let revision=p.profileRevision,
               r.tailnet.state == .running,let local=r.tailnet.local,local.online,
-              p.deviceId==nil || p.deviceId==local.id,
+              p.deviceId==local.id,
               let peer=p.profileExitId,let ip=p.profileExitIPv4 else{return nil}
         let actual=r.actualMode
         if actual == nil {
@@ -39,11 +59,12 @@ struct ProbePlan:Hashable,Sendable {
         }
         self.epoch=epoch;self.generation=generation;self.revision=revision
         localID=local.id;peerID=peer;peerIP=ip
-        rules=p.ruleRevision
+        guard let agent=p.agentObservedAt,let worker=p.workerObservedAt else{return nil}
+        validUntil=Date(timeIntervalSince1970:min(Double(agent)+15,Double(worker)+20,Double(p.activeUntil ?? .max)))
         device=r.device;gateway=r.gateway;mac=r.mac;source=r.here;prefix=r.physicalPrefix
         tunnel=r.tailnet.tunnel ?? "";selected=r.exit;defaultInterface=r.internet;defaultGateway=r.defaultGateway
         mode=actual
-        directPrefixes=actual == .split && p.directPrefixes?.count==p.ruleCount ? p.directPrefixes:nil
+        directPrefixes=actual == .split && p.directPrefixes?.values.count==p.ruleCount ? p.directPrefixes?.values:nil
         expires=actual == .split ? p.ruleExpires:nil
         let nearby=r.isOffice && r.subnet==r.device && p.trustedRouter==r.gateway && p.routerLan==r.physicalPrefix
         if p.trustedSampleCount != 0,let ip=p.trustedRouter,let cidr=p.routerLan,p.profileLan?.contains(cidr)==true,
@@ -86,13 +107,8 @@ struct ProbePlan:Hashable,Sendable {
         case .full:return tunnel
         case nil:return tunnel // The manual observation permits only the verified IPv4 tunnel.
         case .split:
-            guard let directPrefixes,!directPrefixes.isEmpty,let expires,Double(expires)>Date().timeIntervalSince1970 else{return nil}
-            var direct=false
-            for text in directPrefixes {
-                guard let prefix=IPv4Prefix(text),(8...32).contains(prefix.bits) else{return nil}
-                if prefix.contains(address) {direct=true}
-            }
-            return direct ? device:tunnel
+            guard let directPrefixes,!directPrefixes.isEmpty,let expires,Double(expires)>Reading.evidenceTime.timeIntervalSince1970 else{return nil}
+            return directPrefixes.contains{$0.contains(address)} ? device:tunnel
         case .auto:return nil
         }
     }
@@ -104,10 +120,29 @@ struct ProbePlan:Hashable,Sendable {
         let mask=UInt32.max << (32-bits)
         return a & mask == base && a != base && a != base | ~mask
     }
+    private static let benchmark=IPv4Prefix("198.18.0.0/15")!
+    // Only a fixed HTTPS target resolved by the system may use this exception.
+    // This never converts a benchmark address into an ordinary public host.
+    fileprivate func dnsInterface(_ ip:String,for target:Target)->String? {
+        guard !target.isRouter,let address=IPv4Prefix.address(ip) else{return nil}
+        if !Self.benchmark.contains(address) {return publicInterface(ip)}
+        guard mode != .direct,selected==peerID,!selected.isEmpty,tunnel.hasPrefix("utun"),
+              defaultInterface==tunnel,defaultGateway != gateway else{return nil}
+        if mode == .split {
+            guard let directPrefixes,!directPrefixes.isEmpty,let expires,Double(expires)>Reading.evidenceTime.timeIntervalSince1970 else{return nil}
+            guard !directPrefixes.contains(where:{$0.contains(address)}) else{return nil}
+        }
+        return tunnel
+    }
+    func route(for target:Target,ip:String)->Reading.RouteConflict? {
+        guard let expected=dnsInterface(ip,for:target) else{return nil}
+        let domestic=mode == .split ? expected==device:target == .baidu
+        return .init(target:target,branch:domestic ? .domestic:.foreign,ip:ip,viaExit:expected==tunnel)
+    }
     static func publicHost(_ ip:String)->Bool {
         guard let a=IPv4Prefix.address(ip) else{return false}
         return ![0,10,127].contains(a>>24) && a>>24<224 && a>>22 != 0x191 &&
-            a>>16 != 0xa9fe && a>>20 != 0xac1 && a>>16 != 0xc0a8 && a>>15 != 0x18c24 &&
+            a>>16 != 0xa9fe && a>>20 != 0xac1 && a>>16 != 0xc0a8 && !benchmark.contains(a) &&
             ![0xc00000,0xc00002,0xc05863,0xc63364,0xcb0071].contains(a>>8)
     }
 }
@@ -118,14 +153,64 @@ struct PathSample:Sendable {
     let ip,interface:String
     let at:Date
     let milliseconds:Double?
-    var skippedReason:String?=nil
+    let skippedReason:String?
+    let routeMismatch:Bool
+    let route:Reading.RouteConflict?
+    var branch:Reading.PublicBranch? {route?.branch}
+    init(plan:ProbePlan,target:ProbePlan.Target,ip:String,interface:String,at:Date,milliseconds:Double?,
+         skippedReason:String?=nil,routeMismatch:Bool=false) {
+        self.plan=plan;self.target=target;self.ip=ip;self.interface=interface;self.at=at
+        self.milliseconds=milliseconds;self.skippedReason=skippedReason;self.routeMismatch=routeMismatch
+        // Keep the policy path at resolution time, independently of the
+        // observed interface. Only split has distinct public routes.
+        route=plan.route(for:target,ip:ip)
+    }
     var failed:Bool {skippedReason==nil && milliseconds==nil}
     func fresh(_ current:ProbePlan?,at now:Date)->Bool {
-        plan==current && (0..<20).contains(now.timeIntervalSince(at))
+        guard let current,plan.scope==current.scope,(0..<20).contains(now.timeIntervalSince(at)) else{return false}
+        return current.expires.map{Double($0)>now.timeIntervalSince1970} ?? true
     }
     var label:String {
         guard let milliseconds else{return skippedReason ?? "探测失败"}
-        return (target.isRouter ? "RTT ":"HTTPS ")+String(format:"%.0f ms",milliseconds)
+        return String(format:"%.0f ms",milliseconds)
+    }
+}
+
+extension RouteMap {
+    func sample(for point:Point,from samples:[PathSample],plan:ProbePlan,now:Date)->PathSample? {
+        guard let target=plan.target(point),
+              let value=samples.filter({$0.target==target && $0.fresh(plan,at:now)}).max(by:{$0.at<$1.at}) else{return nil}
+        if value.target.isRouter {
+            if point == .lan && (subnet == .unknown || (subnet == .tunnel && !receivedCIDRs.contains(plan.lan))) {return nil}
+            return value
+        }
+        if value.ip.isEmpty {return value.skippedReason == nil ? nil:value}
+        guard value.branch == (point == .china ? .domestic:.foreign) else{return nil}
+        if value.skippedReason != nil {return value.routeMismatch ? nil:value}
+        let kind=point == .china ? domestic:egress
+        guard kind != .unknown,value.interface == (kind == .local ? plan.device:plan.tunnel) else{return nil}
+        return value
+    }
+}
+
+extension Reading.RouteConflict {
+    // Stop probing new addresses in a full bucket. Never evict an unresolved
+    // mismatch or let a rotating hostname starve another target or branch.
+    func admitted(in pending:Set<Self>)->Bool {
+        pending.contains(self) || pending.lazy.filter{$0.target==target && $0.branch==branch}.count < Self.addressLimit
+    }
+}
+
+extension Reading {
+    mutating func recordRoutes(_ values:[PathSample]) {
+        for value in values {
+            guard let route=value.route, value.at >= (conflicts[route] ?? .distantPast) else{continue}
+            if value.routeMismatch {
+                if route.admitted(in:Set(conflicts.keys)) {conflicts[route]=value.at}
+            } else if value.skippedReason==nil,value.interface==(route.viaExit ? value.plan.tunnel:value.plan.device) {
+                conflicts[route]=nil
+            }
+        }
     }
 }
 
@@ -133,24 +218,59 @@ struct PathProbe:Sendable {
     typealias Target=ProbePlan.Target
     typealias Runner=@Sendable (String,[String],Double) -> (Int32,String)?
     let run:Runner
-    var onMismatch:(@Sendable (ProbePlan)->Void)?
     private struct Path:Equatable {
         let device:String
         let gateway:String?
     }
-    func sample(_ plan:ProbePlan,_ target:Target,includeSkipped:Bool=false)->PathSample? {
-        guard !Task.isCancelled,plan.targets.contains(target) else{return nil}
-        func skipped(_ reason:String)->PathSample? {
-            guard includeSkipped,!Task.isCancelled else{return nil}
-            return PathSample(plan:plan,target:target,ip:"",interface:"",at:Date(),milliseconds:nil,skippedReason:reason)
+    private enum Evidence {case verified,conflict,unknown}
+    private static func overrides(_ ip:String,in table:String,tunnel:String)->Evidence {
+        guard let address=IPv4Prefix.address(ip) else{return .unknown}
+        var result=Evidence.verified
+        for line in table.split(separator:"\n") {
+            let fields=line.split(whereSeparator:\.isWhitespace)
+            guard let dst=fields.first,dst.first?.isNumber==true,!dst.contains(":") else{continue}
+            guard fields.count>=4,let prefix=IPv4Prefix(String(dst),compact:true) else{return .unknown}
+            if prefix.contains(address) && prefix.bits>0 {
+                if prefix.bits != 1 || fields[3] != tunnel || !fields[2].contains("U") ||
+                    fields[2].contains(where:{"RBI".contains($0)}) {result = .conflict}
+            }
         }
-        let ip:String
-        if target.isRouter {ip=plan.router}
+        return result
+    }
+    private enum Result {case checked, sample(PathSample)}
+    func sample(_ plan:ProbePlan,_ target:Target,includeSkipped:Bool=false)->PathSample? {
+        guard case let .sample(value)?=evaluate(plan,target,includeSkipped:includeSkipped,recheck:nil) else{return nil}
+        return value
+    }
+    // Health refresh checks only the exact conflicting address, without
+    // resolving a name or sending HTTP/ICMP traffic.
+    func recovered(_ plan:ProbePlan,_ route:Reading.RouteConflict)->Bool {
+        guard plan.route(for:route.target,ip:route.ip)==route,
+              case .checked?=evaluate(plan,route.target,includeSkipped:false,recheck:route.ip) else{return false}
+        return true
+    }
+    private func evaluate(_ plan:ProbePlan,_ target:Target,includeSkipped:Bool,recheck:String?)->Result? {
+        guard !Task.isCancelled,Date()<=plan.validUntil,plan.targets.contains(target) else{return nil}
+        var mismatch=false,ip="",observedDevice=""
+        func conflict()->Bool {
+            mismatch=true
+            return false
+        }
+        func skipped(_ reason:String)->Result? {
+            guard includeSkipped,!Task.isCancelled else{return nil}
+            return .sample(PathSample(plan:plan,target:target,ip:ip,interface:observedDevice,at:Date(),milliseconds:nil,skippedReason:mismatch ? "路径不符":reason,routeMismatch:mismatch))
+        }
+        if let recheck {
+            guard plan.dnsInterface(recheck,for:target) != nil else{return nil}
+            ip=recheck
+        }else if target.isRouter {ip=plan.router}
         else {
             guard case let (0,dns)?=run("/usr/bin/dscacheutil",["-q","host","-a","name",target.host],3),
-                  let address=Local.field(dns,"ip_address:"),ProbePlan.publicHost(address) else{return skipped("公网解析未确认")}
+                  let address=Local.field(dns,"ip_address:"),let route=plan.route(for:target,ip:address) else{return skipped("公网解析未确认")}
             ip=address
+            guard route.admitted(in:plan.pending) else{return skipped("正在复核")}
         }
+        let synthetic = !target.isRouter && !ProbePlan.publicHost(ip)
         func currentSelection(_ json:String)->Bool {
             let remote=target.isRouter && plan.routerInterface==plan.tunnel
             var table=""
@@ -168,26 +288,35 @@ struct PathProbe:Sendable {
             if plan.selected.isEmpty {return live.exitState == .inactive}
             guard live.exitState == .active,let exit=live.exit,exit.id==plan.selected,exit.id==plan.peerID,exit.ipv4==plan.peerIP,
                   exit.exitCapable,!exit.expired else{return false}
-            if !target.isRouter && plan.publicInterface(ip)==plan.tunnel {
+            if !target.isRouter && plan.dnsInterface(ip,for:target)==plan.tunnel {
                 // Sharing the same utun does not prove which peer carries this IP.
                 guard live.routingUnambiguous,exit.allowed.contains("0.0.0.0/0"),
                       let address=IPv4Prefix.address(ip) else{return false}
                 for peer in live.devices {
-                    if peer.ipv4==ip || (peer.ipv4==plan.peerIP && peer.id != plan.peerID) {return false}
+                    if peer.ipv4==ip || (peer.ipv4==plan.peerIP && peer.id != plan.peerID) {return conflict()}
                     for text in Set(peer.allowed+peer.primary) where !text.contains(":") {
                         guard let prefix=IPv4Prefix(text) else{return false}
-                        if prefix.contains(address) && (prefix.bits>0 || peer.id != plan.peerID) {return false}
+                        if prefix.contains(address) && (prefix.bits>0 || peer.id != plan.peerID) {return conflict()}
                     }
                 }
             }
             return plan.mode != .full || (exit.allowed.contains("0.0.0.0/0") && exit.allowed.contains("::/0"))
         }
+        func noOverride(_ table:String)->Bool {
+            guard synthetic else{return true}
+            switch Self.overrides(ip,in:table,tunnel:plan.tunnel) {
+            case .verified:return true
+            case .conflict:return conflict()
+            case .unknown:return false
+            }
+        }
         func path()->Path? {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled,Date()<=plan.validUntil,
                   case let (0,json)?=run(Local.ts,["status","--json"],3),
                   currentSelection(json),
                   case let (0,table)?=run("/usr/sbin/netstat",["-rn","-f","inet"],2),
                   Local.defaultMatches(table,gateway:plan.gateway,device:plan.device),
+                  noOverride(table),
                   case let (0,arp)?=run("/usr/sbin/arp",["-n",plan.gateway],2),
                   Local.gatewayMAC(arp,gateway:plan.gateway,device:plan.device)==plan.mac,
                   case let (0,addresses)?=run("/sbin/ifconfig",[plan.device],2),
@@ -196,6 +325,7 @@ struct PathProbe:Sendable {
                   case let (0,def)?=run("/sbin/route",["-n","get","default"],2),Local.field(def,"interface:")==plan.defaultInterface,
                   (Local.field(def,"gateway:") ?? "")==plan.defaultGateway,
                   case let (0,route)?=run("/sbin/route",["-n","get",ip],2),let dev=Local.field(route,"interface:") else{return nil}
+            observedDevice=dev
             if dev==plan.tunnel {
                 guard case let (0,ts)?=run("/sbin/route",["-n","get","100.100.100.100"],2),
                       Local.field(ts,"interface:")==dev else{return nil}
@@ -210,19 +340,22 @@ struct PathProbe:Sendable {
                 } else if dev != plan.tunnel {return nil}
                 return observed
             }
-            guard let expected=plan.publicInterface(ip) else{return nil}
+            guard let expected=plan.dnsInterface(ip,for:target) else{return nil}
+            if dev==plan.device && gateway==nil {return nil}
             guard dev==expected, dev==plan.device ? gateway==plan.gateway :
                     (dev==plan.tunnel && dev==plan.defaultInterface && !plan.selected.isEmpty && gateway != plan.gateway) else{
-                if plan.mode != nil {onMismatch?(plan)}
+                mismatch=true
                 return nil
             }
             if plan.mode == .full {
                 guard case let (0,v6)?=run("/sbin/route",["-n","get","-inet6","default"],2),
-                      Local.field(v6,"interface:")==plan.tunnel else{onMismatch?(plan);return nil}
+                      let iface=Local.field(v6,"interface:") else{return nil}
+                guard iface==plan.tunnel else{mismatch=true;return nil}
             }
             return observed
         }
-        guard let before=path(),!Task.isCancelled else{return skipped("路径待确认")}
+        guard let before=path(),!Task.isCancelled,Date()<=plan.validUntil else{return skipped("路径待确认")}
+        if recheck != nil {return .checked}
         let start=Date()
         var ms:Double?
         if target.isRouter {
@@ -236,18 +369,18 @@ struct PathProbe:Sendable {
         }else{
             let url="https://"+target.host+(target == .google ? "/generate_204":"/")
             let args=["-q","--noproxy","*","--interface","if!"+before.device,"-4","-s","--max-time","5","--connect-timeout","3",
-                      "--resolve",target.host+":443:"+ip,"-o","/dev/null","-w","%{http_code} %{remote_ip} %{time_total}",url]
+                      "--resolve",target.host+":443:"+ip,"-o","/dev/null","-w","%{http_code} %{remote_ip} %{time_total} %{ssl_verify_result}",url]
             guard let (rc,text)=run("/usr/bin/curl",args,6) else{return skipped("HTTPS 未执行")}
             let fields=text.split(separator:" ")
             if rc==0 {
-                guard fields.count==3,let seconds=Double(fields[2]) else{return skipped("HTTPS 响应异常")}
+                guard fields.count==4,fields[3]=="0",let seconds=Double(fields[2]) else{return skipped("HTTPS 响应异常")}
                 guard fields[1]==ip else{return skipped("目标地址不符")}
                 if ["200","204","301","302","307","308"].contains(fields[0]) {ms=seconds*1000}
             }
         }
-        guard path()==before,!Task.isCancelled,(0..<10).contains(Date().timeIntervalSince(start)) else{return skipped("路径复核未通过")}
+        guard path()==before,!Task.isCancelled,Date()<=plan.validUntil,(0..<10).contains(Date().timeIntervalSince(start)) else{return skipped("路径复核未通过")}
         if let ms, !ms.isFinite || ms<0 || ms>6000 {return skipped("耗时无效")}
-        return PathSample(plan:plan,target:target,ip:ip,interface:before.device,at:start,milliseconds:ms)
+        return .sample(PathSample(plan:plan,target:target,ip:ip,interface:before.device,at:Date(),milliseconds:ms))
     }
 }
 

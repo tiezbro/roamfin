@@ -206,6 +206,7 @@ func workerV1() error {
 			ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}
 		if state == "route-active" {
 			sink.reportRoutes(&report, controller.Floor, preferenceRevision)
+			report.ActiveUntil = controller.ActiveUntil()
 		}
 		if e := rt.PublishSystemStatus(report); e != nil {
 			log.Print("v1 worker status unavailable")
@@ -252,10 +253,8 @@ func workerV1() error {
 			fail("network-settling")
 			return
 		}
-		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, ModePolicy: true, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: "observing", Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
-			fail("status-unavailable")
-			return
-		}
+		// Publish one completed observation per tick. An intermediate
+		// "observing" write races readers and drops valid coverage on renewal.
 		now := time.Now()
 		input, e := cfg.LoadWorkerInput(a.UID, o, now)
 		if e != nil {

@@ -16,9 +16,10 @@ type NetworkIdentity struct {
 	RouterPin  string `json:"routerPin,omitempty"`
 	ExitPin    string `json:"exitPin,omitempty"`
 	Complete   bool   `json:"complete"`
-	// A separate, explicitly reviewed SSH router for remote measurements.
-	// Historical sample addresses alone never nominate a target.
+	// A measurement target grants no entrance or access. A missing scope
+	// retains the original pinned SSH sample validation for old documents.
 	ProbeRouter string `json:"probeRouter,omitempty"`
+	ProbeLAN    string `json:"probeLan,omitempty"`
 }
 
 var hostPin = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -88,6 +89,14 @@ func (b BaseNetwork) validateIdentity() error {
 		return errors.New("complete network identity requires a LAN")
 	}
 	confirmed := id.ProbeRouter == ""
+	if id.ProbeLAN != "" {
+		p, ok := lan[id.ProbeLAN]
+		ip, err := netip.ParseAddr(id.ProbeRouter)
+		if !ok || err != nil || !ip.Is4() || !ip.IsPrivate() || !p.Contains(ip) || ip == p.Addr() || !p.Contains(ip.Next()) || id.ProbeRouter == b.ExitIPv4 || !id.Complete {
+			return errors.New("probe router must be a usable private host on the exact approved LAN")
+		}
+		confirmed = true
+	}
 	last := ""
 	for _, s := range b.Samples {
 		ip := netip.MustParseAddr(s.Gateway)

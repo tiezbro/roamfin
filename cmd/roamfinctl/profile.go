@@ -42,6 +42,7 @@ func (observations modeObservations) profileCommand(command string, args []strin
 	var req identityRequest
 	var oldRouter, oldExit, alias, separate string
 	if command != "mode" {
+		f.StringVar(&req.probeRouter, "probe-router", "", "review a private router for measurement only")
 		f.BoolVar(&req.preview, "preview", false, "review LAN identity before saving")
 		f.StringVar(&req.confirm, "confirm", "", "exact identity preview token")
 		f.BoolVar(&req.acceptInterface, "accept-interface", false, "confirm the displayed LAN interfaces are client gateways")

@@ -81,9 +81,12 @@ struct BaseIdentityReview: View {
     let arguments: [String]
     var issue: String?
     @Binding var busy: Bool
-    var saved: () -> Void = {}
+    var saved: (String) -> Void = { _ in }
     @State private var evidence: BaseIdentityPreview?
+    @State private var receipt = ""
     @State private var acceptInterface = false
+    @State private var probeAddress = ""
+    private var reviewArgs:[String] {BaseIdentityPreview.reviewArguments(arguments,router:probeAddress)}
     @State private var message = ""
     @State private var generation = UUID()
 
@@ -96,6 +99,7 @@ struct BaseIdentityReview: View {
     private func request(_ args: [String], saving: Bool) {
         guard !busy, !s.preview, issue == nil, s.canConfigureGateway else { return }
         reset()
+        receipt = ""
         let token = generation
         busy = true
         Task {
@@ -118,8 +122,8 @@ struct BaseIdentityReview: View {
                     s.refresh()
                     return
                 }
-                message = detail
-                if result.status == "profile-saved" { saved() }
+                receipt = detail
+                if result.status == "profile-saved" { saved(detail) }
                 s.refresh()
             } else if let value = try? JSONDecoder().decode(BaseIdentityPreview.self, from: data),
                       value.status == "identity-preview", !value.confirmation.isEmpty {
@@ -130,11 +134,19 @@ struct BaseIdentityReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
+                Text("外部延迟探测目标（可选）")
+                TextField("已确认的内网路由器 IPv4",text:$probeAddress).textFieldStyle(.roundedBorder)
+            }
+            Hint(arguments.first == "init-admin"
+                 ? "仅填写获批内网的真实路由器。留空则不登记外部探测目标。"
+                 : "留空会移除已有的外部探测目标，即使只修改管理别名。要保留目标，请重新填写并核对获批内网的路由器地址。")
+            if !receipt.isEmpty { Hint(receipt) }
+            HStack {
                 if busy { ProgressView().controlSize(.small) }
-                Text(issue ?? (message.isEmpty && evidence == nil ? "只读采集，核对后再保存。" : message)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(issue ?? (message.isEmpty && evidence == nil && receipt.isEmpty ? "只读采集，核对后再保存。" : message)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Spacer()
                 Button(evidence == nil ? "采集并核对身份" : "重新采集") {
-                    request(arguments + ["--preview"], saving:false)
+                    request(reviewArgs + ["--preview"], saving:false)
                 }.disabled(issue != nil)
             }
             if let value = evidence {
@@ -166,24 +178,28 @@ struct BaseIdentityReview: View {
                     Toggle("我确认上述待确认接口都是客户端实际网关", isOn:$acceptInterface).toggleStyle(.checkbox)
                     Hint("直连接口缺少 DHCP 网关证据。旁路由或仅提供出口的设备不能据此登记。缺少可信入口时，须确认真实网关或重新采集。")
                 }
-                if let target=value.probeRouter(acceptInterface:acceptInterface) {
-                    Hint("外部网络仅在授权子网路径核实后探测路由器 " + target + "。")
+                Text(value.probeSummary).font(.callout).textSelection(.enabled)
+                if value.removesProbe == true {
+                    Hint("新档案生效后将移除旧目标，停止从外部网络探测该路由器。")
+                } else if value.probeRouter != nil {
+                    Hint("仅在授权子网路径核实后探测。此地址不用于识别入口或管理设备。")
                 }
                 HStack {
                     Text("请核对内网范围和入口。已安装的后台须重新授权后才能切换档案。")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     Spacer()
                     Button("取消"){reset()}
-                    Button("确认范围并保存") {
-                        if let args = value.confirmed(arguments, acceptInterface:acceptInterface) {
+                    Button(value.confirmTitle) {
+                        if let args = value.confirmed(reviewArgs, acceptInterface:acceptInterface) {
                             request(args, saving:true)
                         }
                     }.buttonStyle(.borderedProminent)
-                    .disabled(value.confirmed(arguments, acceptInterface:acceptInterface) == nil)
+                    .disabled(value.confirmed(reviewArgs, acceptInterface:acceptInterface) == nil)
                 }
             }
         }.padding(15).disabled(busy || s.preview || !s.canConfigureGateway)
          .onChange(of:arguments) { reset() }
+         .onChange(of:probeAddress) { reset() }
          .onChange(of:issue) { reset() }
     }
 }
@@ -312,7 +328,7 @@ struct GenericTrustEntrance: View {
                                 .toggleStyle(.checkbox).disabled(busy || s.preview)
                         }.padding(.horizontal,15)
                     }
-                    BaseIdentityReview(arguments:arguments, issue:issue, busy:$busy) {lan="";replaceEntrances=false;here=false}
+                    BaseIdentityReview(arguments:arguments, issue:issue, busy:$busy) { _ in lan="";replaceEntrances=false;here=false}
                 }
             }
         }

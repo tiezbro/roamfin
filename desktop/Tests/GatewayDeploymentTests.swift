@@ -81,6 +81,23 @@ import Foundation
         let expected = request + ["--confirm","fixture"]
         precondition(direct.confirmed(request,acceptInterface:false) == nil)
         precondition(direct.confirmed(request,acceptInterface:true) == expected + ["--accept-interface"])
+        let reviewed=try JSONDecoder().decode(BaseIdentityPreview.self,from:Data("""
+        {"status":"identity-preview","revision":2,"confirmation":"fixture","samples":[],"candidates":[\(sample)],
+         "missing":[],"lan":["192.168.2.0/24"],"probeRouter":"192.168.2.1","probeLan":"192.168.2.0/24",
+         "previousProbeRouter":"192.168.2.3","previousProbeLan":"192.168.2.0/24"}
+        """.utf8))
+        let args=BaseIdentityPreview.reviewArguments(request,router:"192.168.2.1")
+        precondition(reviewed.confirmed(args,acceptInterface:true)==args+["--confirm","fixture","--accept-interface"])
+        precondition(reviewed.confirmed(request,acceptInterface:true)==nil)
+        precondition(reviewed.probeSummary.contains("192.168.2.3") && reviewed.probeSummary.contains("192.168.2.1") && !reviewed.confirmTitle.contains("移除"))
+        let aliases = ["management-aliases","--old-router","previous","--router","reviewed"]
+        let omitted = try JSONDecoder().decode(BaseIdentityPreview.self, from: Data("""
+        {"status":"identity-preview","revision":2,"confirmation":"fixture","samples":[],"candidates":[\(sample)],
+         "missing":[],"lan":["192.168.2.0/24"],"previousProbeRouter":"192.168.2.9","removesProbe":true}
+        """.utf8))
+        precondition(omitted.probeSummary.contains("192.168.2.9") && omitted.probeSummary.contains("旧版") && omitted.probeSummary.contains("拟用探测目标 · 无"))
+        precondition(omitted.confirmTitle.contains("移除") && omitted.confirmed(aliases,acceptInterface:true) == aliases + ["--confirm","fixture","--accept-interface"])
+        precondition(omitted.confirmed(aliases+["--probe-router","192.168.2.9"],acceptInterface:true) == nil)
         let absent = try preview()
         precondition(!absent.hasCandidates && absent.confirmed(request,acceptInterface:true) == nil)
         precondition(absent.confirmed(request,acceptInterface:false) == nil)
@@ -104,13 +121,24 @@ import Foundation
             precondition((review.confirmed(request,acceptInterface:false) != nil)==fresh)
             precondition((review.confirmed(request,acceptInterface:true) != nil)==(!fresh && !conflict))
             precondition((review.blockingReason != nil)==conflict && review.history?.count==1)
-            precondition((review.probeRouter(acceptInterface:false) != nil)==fresh)
+            precondition(review.probeRouter==nil,"DHCP alone cannot nominate a measurement target")
         }
         precondition(BaseIdentityPreview.failure("duplicate legacy gateway").contains("多个 MAC"))
         let digest = String(repeating:"a",count:64)
-        precondition(BaseIdentityChange(status:"identity-staged",identityDigest:digest).message?.contains("暂存") == true)
-        precondition(BaseIdentityChange(status:"identity-staged",identityDigest:nil).message == nil)
-        precondition(BaseIdentityChange(status:"unknown",identityDigest:digest).message == nil)
+        func removal(_ status: String) throws -> String {
+            let response = try JSONDecoder().decode(BaseIdentityChange.self, from: Data("""
+            {"status":"\(status)","identityDigest":"\(digest)","previousProbeRouter":"192.168.2.9","removesProbe":true}
+            """.utf8))
+            return response.message ?? ""
+        }
+        let saved = try removal("profile-saved")
+        let staged = try removal("identity-staged")
+        precondition(saved.contains("已移除") && saved.contains("192.168.2.9"), "saving an omitted target failed to report removal")
+        precondition(staged.contains("生效后") && staged.contains("移除") && staged.contains("192.168.2.9") && !staged.contains("已移除"))
+        precondition(staged.contains("暂存"))
+        let incomplete = try JSONDecoder().decode(BaseIdentityChange.self, from: Data(#"{"status":"identity-staged"}"#.utf8))
+        let unknown = try removal("unknown")
+        precondition(incomplete.message == nil && unknown.isEmpty)
         precondition(BaseIdentityPreview.failure("SSH host key changed: secret").contains("指纹"))
         precondition(BaseIdentityPreview.failure("conflicting LAN gateway evidence").contains("冲突"))
         precondition(!BaseIdentityPreview.failure("SSH host key changed: secret").contains("secret"))

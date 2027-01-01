@@ -24,6 +24,7 @@ FILES = (
     "internal/ruleservice/persist.go", "internal/ruleservice/sync_profile.go",
     "internal/ruleservice/sign.go", "internal/ruleservice/enrollment.go",
     "internal/contract/contract.go", "internal/contract/enrollment.go", "internal/contract/effective.go", "internal/contract/cache.go",
+    "internal/contract/cache_key_darwin.go", "internal/contract/cache_key_linux.go",
     "mac/main.go", "mac/worker.go", "mac/worker_v1.go", "mac/policy.go", "mac/agent.plist", "mac/worker.plist",
     "scripts/build-gateway.sh", "cmd/roamfin-rules/main.go", "cmd/roamfin-rules/admin_wire.go", "cmd/roamfin-rules/collect.go", "cmd/roamfin-rules/enrollment.go", "cmd/roamfin-rules/service.go", "cmd/roamfin-rules/watch.go", "cmd/roamfin-rules/team.go", "cmd/roamfin-rules/snapshot.go", "cmd/roamfin-rules/install_linux.go", "cmd/roamfin-rules/install_darwin.go", "internal/ruleservice/health.go",
     "desktop/build.sh", "desktop/package-release.sh",

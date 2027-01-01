@@ -473,9 +473,25 @@ func TestTakeoverCoverageMustMatchPreference(t *testing.T) {
 	for _, rev := range []uint64{0, 3, 4, 5} {
 		v := inspector{ProfileRevision: 4, RuleRevision: 7, RuleCount: 1}
 		w := rt.WorkerStatus{State: "route-active", ActivePreferenceRevision: rev, ActiveDigest: "fixture", ActiveRevision: 7, Coverage: &rt.RouteCoverage{Covered: 1}}
-		v.inspectCoverage(w, "fixture", true)
+		v.inspectCoverage(w, "fixture", true, time.Now())
 		if v.RulesApplied != (rev == 4) || (v.Coverage != nil) != (rev == 4) {
 			t.Fatal("stale coverage", rev)
+		}
+	}
+}
+
+func TestCoverageDuringIdenticalSignedRenewal(t *testing.T) {
+	now := time.Unix(4000, 0)
+	w := rt.WorkerStatus{State: "route-active", ActiveDigest: "same", ActivePreferenceRevision: 4, ActiveRevision: 7, ActiveUntil: now.Unix() + 5, Coverage: &rt.RouteCoverage{Covered: 1}}
+	for _, tc := range []struct {
+		digest string
+		delta  int
+		want   bool
+	}{{"same", 0, true}, {"other", 0, false}, {"same", 5, false}} {
+		v := inspector{ProfileRevision: 4, RuleRevision: 8, RuleCount: 1}
+		v.inspectCoverage(w, tc.digest, true, now.Add(time.Duration(tc.delta)*time.Second))
+		if v.RulesApplied != tc.want {
+			t.Fatal("renewal state", tc, v)
 		}
 	}
 }

@@ -4,6 +4,8 @@ package contract
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,6 +69,26 @@ func privateOpen(path string, flags int) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// InspectionKey is a change detector for the desktop's verified, in-memory
+// rule list only. It never authenticates a snapshot or authorizes a lease.
+// Atomic replacement changes the inode, and ctime catches in-place edits
+// even when both the size and modification time have been restored.
+func (c Cache) InspectionKey(binding string) string {
+	dir, err := c.checkDir()
+	if err != nil || binding == "" {
+		return ""
+	}
+	fi, err := os.Lstat(filepath.Join(c.Dir, "rules-cache.json"))
+	if err != nil || !ownerOnly(fi, false) || fi.Size() <= 0 || fi.Size() > cacheLimit || c.checkSameDir(dir) != nil {
+		return ""
+	}
+	parent, file := dir.Sys().(*syscall.Stat_t), fi.Sys().(*syscall.Stat_t)
+	raw, _ := json.Marshal([]any{binding, parent.Dev, parent.Ino, file.Dev, file.Ino, fi.Size(), fi.ModTime().UnixNano(), cacheChangeTime(file)})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func (c Cache) load() (cacheData, error) {
 	var d cacheData
 	f, e := privateOpen(filepath.Join(c.Dir, "rules-cache.json"), os.O_RDONLY)

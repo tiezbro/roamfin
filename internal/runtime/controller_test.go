@@ -113,3 +113,136 @@ func TestSignedSplitFromCIDRToRouteSink(t *testing.T) {
 		t.Fatal("reused pre-switch lease")
 	}
 }
+
+func TestSameContentRenewalDuringActiveLease(t *testing.T) {
+	f := setup(t)
+	pub, key, _ := ed25519.GenerateKey(nil)
+	f.a.PublisherKey, f.b.PublisherKey = pub, pub
+	s := contract.RuleSnapshot{Schema: 1, BaseID: f.base.ID, Revision: 4, Issued: f.now.Unix() - 1, Expires: f.now.Unix() + 60, Source: "cidr-file", Direct: []string{"1.1.1.0/24"}, Exceptions: []string{"1.1.1.1/32"}}
+	s.Digest = s.ContentDigest()
+	sink := &fakeSink{}
+	c := Controller{Floor: Gate{Epoch: 2}, Sink: sink, Persist: func(Gate) error { return nil }}
+	tick := func() error {
+		wire, err := contract.SignRules(s, key, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := f.lease.Encode()
+		return c.Tick(f.a, f.base, f.b, f.o, f.l, raw, wire, f.now)
+	}
+	if err := tick(); err != nil {
+		t.Fatal(err)
+	}
+	s.Revision++
+	s.Expires += 60
+	if err := tick(); err != nil || c.Floor.Revision != 4 || sink.clears != 0 {
+		t.Fatal("renewal interrupted still authorized lease", err)
+	}
+	f.lease.Sequence++
+	f.lease.RulesRevision++
+	if err := tick(); err != nil || c.Floor.Revision != 5 || sink.applies != 1 {
+		t.Fatal("renewal reapplied routes", err)
+	}
+	s.Revision++
+	s.Direct = []string{"8.8.8.0/24"}
+	s.Digest = s.ContentDigest()
+	if err := tick(); err == nil || sink.clears != 1 {
+		t.Fatal("changed rules bypassed lease")
+	}
+}
+
+func TestPendingLeaseRenewalRequiresBothSnapshotsAndIndependentEvidence(t *testing.T) {
+	for _, tc := range []string{
+		"expired original", "expired renewal", "invalid signature", "other publisher", "other base",
+		"changed content", "same revision", "older revision", "wrong digest", "unseen revision",
+		"mutated replay", "stale sequence", "expired lease", "wrong generation", "lost exit",
+		"changed link", "clock rollback", "restart", "persist failure",
+	} {
+		t.Run(tc, func(t *testing.T) {
+			f := setup(t)
+			pub, key, _ := ed25519.GenerateKey(nil)
+			f.a.PublisherKey, f.b.PublisherKey = pub, pub
+			s := contract.RuleSnapshot{Schema: 1, BaseID: f.base.ID, Revision: 4, Issued: f.now.Unix(), Expires: f.now.Unix() + 9, Source: "cidr-file", Direct: []string{"1.1.1.0/24"}, Exceptions: []string{"1.1.1.1/32"}}
+			s.Digest = s.ContentDigest()
+			sign := func() []byte {
+				t.Helper()
+				wire, e := contract.SignRules(s, key, time.Unix(s.Issued, 0))
+				if e != nil {
+					t.Fatal(e)
+				}
+				return wire
+			}
+			sink := &fakeSink{}
+			c := Controller{Floor: Gate{Epoch: 2}, Sink: sink, Persist: func(Gate) error { return nil }}
+			tick := func(wire []byte) error {
+				t.Helper()
+				raw, e := f.lease.Encode()
+				if e != nil {
+					t.Fatal(e)
+				}
+				return c.Tick(f.a, f.base, f.b, f.o, f.l, raw, wire, f.now)
+			}
+			f.lease.Sequence = 2
+			if e := tick(sign()); e != nil {
+				t.Fatal(e)
+			}
+			f.lease.Sequence++
+			f.now = f.now.Add(3 * time.Second)
+			s.Revision++
+			s.Expires += 60
+			switch tc {
+			case "expired original":
+				f.now = f.now.Add(6 * time.Second)
+			case "expired renewal":
+				s.Expires = f.now.Unix()
+			case "other publisher":
+				_, key, _ = ed25519.GenerateKey(nil)
+			case "other base":
+				s.BaseID = "00000000000000000000000000000002"
+			case "changed content":
+				s.Direct = []string{"8.8.8.0/24"}
+				s.Digest = s.ContentDigest()
+			case "same revision":
+				s.Revision = 4
+			case "older revision":
+				s.Revision = 3
+			case "wrong digest":
+				f.lease.RulesDigest = "wrong"
+			case "unseen revision":
+				f.lease.RulesRevision = 3
+			case "mutated replay":
+				f.lease.Sequence = 2
+				f.lease.ExpiresAt = f.lease.ExpiresAt.Add(-time.Second)
+			case "stale sequence":
+				f.lease.Sequence = 1
+			case "expired lease":
+				f.lease.ExpiresAt = f.now
+			case "wrong generation":
+				f.l.Generation++
+			case "lost exit":
+				f.l.ExitOnline = false
+			case "changed link":
+				f.l.Gateway = "1.1.1.1"
+				f.l.Source = "1.1.1.2"
+				f.l.Prefix = "1.1.1.0/24"
+			case "clock rollback":
+				f.now = f.now.Add(-4 * time.Second)
+				s.Issued = f.now.Unix()
+				f.lease.IssuedAt = f.now
+				f.l.ObservedAt = f.now
+			case "restart":
+				c = Controller{Floor: c.Floor, Sink: sink, Persist: c.Persist}
+			case "persist failure":
+				c.Persist = func(Gate) error { return errors.New("full") }
+			}
+			wire := sign()
+			if tc == "invalid signature" {
+				wire[len(wire)-5] ^= 1
+			}
+			before := c.Floor
+			if err := tick(wire); err == nil || c.Floor != before || sink.applies != 1 || sink.clears != 1 {
+				t.Fatalf("accepted unauthorized renewal: %v, floor=%+v, sink=%+v", err, c.Floor, sink)
+			}
+		})
+	}
+}
