@@ -32,9 +32,25 @@ func parsePhysicalDefaults(text string) (string, string, error) {
 func readPhysicalV1() (physicalPath, error) { return identity.ObservePhysical() }
 func observedTunnel(ip string) bool         { return identity.DefaultTunnel(ip) }
 
+type workerNetwork struct {
+	path   physicalPath
+	local  identity.Observation
+	exit   identity.ExitObservation
+	tunnel bool
+}
+
+func (n workerNetwork) stableAfter(previous workerNetwork, previousAt, started, now time.Time) bool {
+	return n == previous && !started.Before(previousAt) && !now.Before(started) && now.Sub(previousAt) <= rt.EvidenceLifetime
+}
+
+func (n workerNetwork) matchesCandidate(c rt.Candidate, live workerNetwork, now time.Time) bool {
+	return now.Before(c.ExpiresAt) && n == live && live.local.Online && live.exit.Online && live.tunnel &&
+		live.path.Gateway == c.Gateway && live.path.Interface == c.Interface && live.path.Source == c.Source
+}
+
 type v1Sink struct {
-	uid                                 uint32
-	exitID, exitIP, deviceID, tailnetID string
+	uid     uint32
+	network workerNetwork
 }
 
 func (s *v1Sink) matches(c rt.Candidate) bool {
@@ -42,11 +58,15 @@ func (s *v1Sink) matches(c rt.Candidate) bool {
 		return false
 	}
 	path, e := readPhysicalV1()
-	if e != nil || path.Gateway != c.Gateway || path.Interface != c.Interface || path.Source != c.Source {
+	if e != nil || path != s.network.path {
 		return false
 	}
 	obs, exit, e := identity.ObserveAsUID(s.uid)
-	return e == nil && obs.DeviceID == s.deviceID && obs.TailnetID == s.tailnetID && exit.Online && exit.ID == s.exitID && exit.IPv4 == s.exitIP && observedTunnel(obs.IPv4.String())
+	if e != nil {
+		return false
+	}
+	live := workerNetwork{path, obs, exit, observedTunnel(obs.IPv4.String())}
+	return s.network.matchesCandidate(c, live, time.Now())
 }
 func (s *v1Sink) Apply(c rt.Candidate) error {
 	if len(c.Prefixes) == 0 || !s.matches(c) {
@@ -92,10 +112,8 @@ func workerV1() error {
 	}
 	sink := &v1Sink{uid: a.UID}
 	controller := rt.Controller{Floor: floor, Sink: sink, Persist: rt.SaveSystemFloor}
-	var last physicalPath
-	var lastObs identity.Observation
-	var lastExit identity.ExitObservation
-	var lastTunnel bool
+	var last workerNetwork
+	var lastAt time.Time
 	generation := uint64(1)
 	status := func(state string) {
 		if e := rt.PublishSystemStatus(rt.WorkerStatus{Protocol: rt.Protocol, Epoch: a.PolicyEpoch, Sequence: controller.Floor.Sequence, Generation: generation, State: state, Build: buildID, BindingFingerprint: rt.BindingFingerprint(a), ObservedAt: time.Now(), AllowPreservedExit: a.AllowPreservedExit}); e != nil {
@@ -110,23 +128,28 @@ func workerV1() error {
 			fail("attestation-changed")
 			return
 		}
+		// Use wall time from before sampling. A monotonic clock can pause
+		// during sleep, including while an observation is in progress.
+		started := time.Now().UTC()
 		o, exit, e := identity.ObserveAsUID(a.UID)
 		if e != nil {
-			last = physicalPath{}
+			last = workerNetwork{}
 			generation++
 			fail("identity-unavailable")
 			return
 		}
 		p, e := readPhysicalV1()
 		if e != nil {
-			last = physicalPath{}
+			last = workerNetwork{}
 			generation++
 			fail("network-waiting")
 			return
 		}
 		tunnel := observedTunnel(o.IPv4.String())
-		if p != last || o != lastObs || exit != lastExit || tunnel != lastTunnel {
-			last, lastObs, lastExit, lastTunnel = p, o, exit, tunnel
+		network := workerNetwork{p, o, exit, tunnel}
+		stable := network.stableAfter(last, lastAt, started, time.Now())
+		last, lastAt = network, started
+		if !stable {
 			generation++
 			fail("network-settling")
 			return
@@ -147,8 +170,8 @@ func workerV1() error {
 			fail("mode-does-not-authorize-split")
 			return
 		}
-		link := rt.LinkEvidence{Gateway: p.Gateway, MAC: p.MAC, Interface: p.Interface, Source: p.Source, Prefix: p.Prefix, Generation: generation, ObservedAt: now, Stable: true, DefaultTailscale: tunnel, ExitID: exit.ID, ExitIPv4: exit.IPv4, ExitOnline: exit.Online}
-		sink.exitID, sink.exitIP, sink.deviceID, sink.tailnetID = input.Profile.Base.ExitID, input.Profile.Base.ExitIPv4, o.DeviceID, o.TailnetID
+		link := rt.LinkEvidence{Gateway: p.Gateway, MAC: p.MAC, Interface: p.Interface, Source: p.Source, Prefix: p.Prefix, Generation: generation, ObservedAt: started, Stable: true, DefaultTailscale: tunnel, ExitID: exit.ID, ExitIPv4: exit.IPv4, ExitOnline: exit.Online}
+		sink.network = network
 		if e = controller.Tick(a, input.Profile.Base, input.Profile.Binding, o, link, input.Lease, input.SignedRules, time.Now()); e != nil {
 			status("route-not-authorized")
 			return

@@ -153,7 +153,7 @@
             try agent.change(.restore)
             precondition(daemon.loaded && agent.generation() == "legacy")
             try agent.change(.uninstall)
-            precondition(!daemon.loaded && agent.generation() == "missing")
+            precondition(!daemon.loaded && daemon.disabled && agent.generation() == "missing")
             let userlist = root.appendingPathComponent("cn4.txt")
             if fm.fileExists(atPath: userlist.path) { try fm.removeItem(at: userlist) }
             // The public checkout has no production list. Refuse both an empty

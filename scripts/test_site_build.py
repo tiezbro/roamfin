@@ -1,6 +1,8 @@
 """Offline site export tests. No installer, SSH, or network access."""
 import json
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -43,6 +45,13 @@ class SiteBuild(unittest.TestCase):
         self.assertTrue((self.out / "desktop/build.sh").stat().st_mode & 0o100)
         with self.assertRaises(FileExistsError):
             site.prepare(self.cfg, self.cidrs, self.out)
+
+    def test_site_go_build_inputs(self):
+        site.prepare(self.cfg, self.cidrs, self.out)
+        # Compile only the exported sources. Never run a site binary.
+        env = dict(os.environ, GOOS="darwin", GOARCH="arm64", CGO_ENABLED="0", GOPROXY="off", GOWORK="off")
+        subprocess.run(["go", "build", "./mac", "./desktop/Agent", "./cmd/roamfinctl"],
+                       cwd=self.out, env=env, check=True)
 
     def test_invalid_config(self):
         for key, value in [

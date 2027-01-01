@@ -25,7 +25,7 @@ var agentBuild = "development"
 type v1Agent struct {
 	u                  identity.User
 	store              config.Store
-	physical           identity.PhysicalPath
+	sample             agentSample
 	nextSync           time.Time
 	pendingUntil       time.Time
 	lastAction         string
@@ -34,9 +34,30 @@ type v1Agent struct {
 	location           rt.Location
 }
 
+type agentSample struct {
+	path       identity.PhysicalPath
+	generation uint64
+	started    time.Time
+}
+
+func (s agentSample) stableAfter(previous agentSample, now time.Time) bool {
+	return s.path == previous.path && s.generation == previous.generation &&
+		!s.started.Before(previous.started) && !now.Before(s.started) && now.Sub(previous.started) <= rt.EvidenceLifetime
+}
+
+func workerReady(w rt.WorkerStatus, now time.Time) bool {
+	return !now.Before(w.ObservedAt) && now.Sub(w.ObservedAt) <= 20*time.Second &&
+		w.State != "attestation-changed" && w.State != "stopped" && w.State != "identity-unavailable"
+}
+
+func sameWorker(previous, latest rt.WorkerStatus, started, now time.Time) bool {
+	return !now.Before(started) && now.Sub(started) <= rt.EvidenceLifetime && workerReady(latest, now) &&
+		latest.BindingFingerprint == previous.BindingFingerprint && latest.Epoch == previous.Epoch && latest.Generation == previous.Generation
+}
+
 func (a *v1Agent) say(action string) {
 	if a.bindingFingerprint != "" {
-		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, Location: string(a.location), PhysicalGateway: a.physical.Gateway, PhysicalMAC: a.physical.MAC, PID: os.Getpid(), ObservedAt: time.Now()})
+		_ = a.store.PublishAgentStatus(uint32(a.u.UID), config.AgentStatus{Protocol: 1, Build: agentBuild, BindingFingerprint: a.bindingFingerprint, State: action, Location: string(a.location), PhysicalGateway: a.sample.path.Gateway, PhysicalMAC: a.sample.path.MAC, PID: os.Getpid(), ObservedAt: time.Now()})
 	}
 	if action != a.lastAction {
 		log.Print("v1: ", action)
@@ -49,7 +70,11 @@ func (a *v1Agent) noLease(action string) {
 }
 func (a *v1Agent) step() {
 	a.location = rt.Waiting
-	now := time.Now()
+	// Wall time includes sleep. A failed poll must break the sample pair.
+	started := time.Now().UTC()
+	previous := a.sample
+	a.sample = agentSample{}
+	now := started
 	uid := uint32(a.u.UID)
 	u, o, e := identity.ObserveLocal()
 	if e != nil || u != a.u {
@@ -67,8 +92,9 @@ func (a *v1Agent) step() {
 		return
 	}
 	a.bindingFingerprint = fp
+	now = time.Now()
 	worker, e := rt.ReadSystemStatus(now)
-	if e != nil || worker.BindingFingerprint != fp || now.Sub(worker.ObservedAt) > 20*time.Second || worker.State == "attestation-changed" || worker.State == "stopped" || worker.State == "identity-unavailable" {
+	if e != nil || worker.BindingFingerprint != fp || !workerReady(worker, now) {
 		a.noLease("worker not ready")
 		return
 	}
@@ -79,14 +105,13 @@ func (a *v1Agent) step() {
 	}
 	physical, e := identity.ObservePhysical()
 	if e != nil {
-		a.physical = identity.PhysicalPath{}
 		a.noLease("physical network unavailable")
 		return
 	}
 	now = time.Now()
-	stable := physical == a.physical
-	a.physical = physical
-	link := rt.LinkEvidence{Gateway: physical.Gateway, MAC: physical.MAC, Interface: physical.Interface, Source: physical.Source, Prefix: physical.Prefix, Generation: worker.Generation, ObservedAt: now, Stable: stable}
+	a.sample = agentSample{physical, worker.Generation, started}
+	stable := a.sample.stableAfter(previous, now)
+	link := rt.LinkEvidence{Gateway: physical.Gateway, MAC: physical.MAC, Interface: physical.Interface, Source: physical.Source, Prefix: physical.Prefix, Generation: worker.Generation, ObservedAt: started, Stable: stable}
 	loc := rt.MatchProfileLocation(profile.Base, profile.Binding.Role, link, now)
 	a.location = loc
 
@@ -170,7 +195,7 @@ func (a *v1Agent) step() {
 	case rt.SelectExit:
 		a.noLease("selecting authorized exit")
 		// Check the same worker and identity again immediately before mutation.
-		if latest, e := rt.ReadSystemStatus(time.Now()); e != nil || latest.BindingFingerprint != fp || latest.Epoch != worker.Epoch || latest.Generation != worker.Generation {
+		if latest, e := rt.ReadSystemStatus(time.Now()); e != nil || !sameWorker(worker, latest, started, time.Now()) {
 			return
 		}
 		rec := config.Ownership{BindingFingerprint: fp, ExitID: profile.Base.ExitID, PreferenceRevision: profile.Preferences.Revision, Phase: "pending"}
@@ -180,10 +205,10 @@ func (a *v1Agent) step() {
 		if e := identity.ChangeExit(u, o, profile.Base.ExitID, profile.Base.ExitIPv4, "", true); e != nil {
 			return
 		}
-		a.pendingUntil = time.Now().Add(25 * time.Second)
+		a.pendingUntil = time.Now().UTC().Add(25 * time.Second)
 	case rt.ReleaseExit:
 		a.noLease("releasing owned exit")
-		if latest, e := rt.ReadSystemStatus(time.Now()); e != nil || latest.BindingFingerprint != fp || latest.Epoch != worker.Epoch {
+		if latest, e := rt.ReadSystemStatus(time.Now()); e != nil || !sameWorker(worker, latest, started, time.Now()) {
 			return
 		}
 		if e := identity.ChangeExit(u, o, profile.Base.ExitID, profile.Base.ExitIPv4, profile.Base.ExitID, false); e != nil {
@@ -192,7 +217,7 @@ func (a *v1Agent) step() {
 		_ = a.store.RemoveOwnership(uid)
 	case rt.RenewSplit:
 		latest, e := rt.ReadSystemStatus(time.Now())
-		if e != nil || latest.BindingFingerprint != fp || latest.Epoch != worker.Epoch || latest.Generation != worker.Generation || (profile.Preferences.Mode == rt.PreserveExitMode && !latest.AllowPreservedExit) {
+		if e != nil || !sameWorker(worker, latest, started, time.Now()) || (profile.Preferences.Mode == rt.PreserveExitMode && !latest.AllowPreservedExit) {
 			a.noLease("worker generation changed")
 			return
 		}

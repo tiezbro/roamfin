@@ -34,14 +34,48 @@ const agentPlistXML = `<?xml version="1.0" encoding="UTF-8"?>
 </dict></plist>`
 
 func launchctl(args ...string) error {
+	_, err := launchctlOutput(args...)
+	return err
+}
+
+func launchctlOutput(args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/launchctl", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
-	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
-	return cmd.Run()
+	return cmd.Output()
+}
+
+// Legacy uninstall disables the same label persistently. Only an explicit
+// activation, after verifying absence and creating our own plist, may enable
+// it again. Return an undo action only for a setting we actually changed.
+func enableForActivation(domain string, run func(...string) ([]byte, error)) (func() error, error) {
+	raw, err := run("print-disabled", domain)
+	if err != nil || !bytes.Contains(raw, []byte("disabled services")) {
+		return nil, errors.New("cannot verify launch agent enablement")
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, value, ok := strings.Cut(line, "=>")
+		if strings.TrimSpace(key) != strconv.Quote(userAgentLabel) {
+			continue
+		}
+		if ok {
+			switch strings.TrimSpace(value) {
+			case "enabled", "false":
+				return nil, nil
+			case "disabled", "true":
+				job := domain + "/" + userAgentLabel
+				if _, err := run("enable", job); err != nil {
+					return nil, errors.New("cannot enable user agent")
+				}
+				return func() error { _, err := run("disable", job); return err }, nil
+			}
+		}
+		return nil, errors.New("unknown launch agent enablement")
+	}
+	return nil, nil
 }
 
 // launchctl bootout may return while a GUI job is still registered / exiting.
@@ -254,8 +288,14 @@ func activateAgent(out io.Writer, probe identityProbe, now time.Time) error {
 	}
 	domain := fmt.Sprintf("gui/%d", u.UID)
 	job := domain + "/" + userAgentLabel
-	if e = launchctl("print", job); e == nil {
-		if a, e := st.AgentStatus(uint32(u.UID), fp, now); e == nil && a.Build == w.Build {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	initial, e := observeLaunchAgent(ctx, job)
+	if e != nil {
+		return errors.New("cannot verify existing user agent")
+	}
+	if initial.present {
+		if a, e := st.AgentStatus(uint32(u.UID), fp, now); e == nil && initial.program == installedAgent && a.Build == w.Build {
 			return json.NewEncoder(out).Encode(map[string]string{"status": "already-active", "agentBuild": a.Build})
 		}
 		return errors.New("existing agent requires migration or recovery")
@@ -283,16 +323,24 @@ func activateAgent(out io.Writer, probe identityProbe, now time.Time) error {
 		removeUnchangedPlist(path)
 		return e
 	}
+	restoreDisabled, e := enableForActivation(domain, launchctlOutput)
+	if e != nil {
+		removeUnchangedPlist(path)
+		return e
+	}
 	startedAt := time.Now()
-	rollback := func() {
-		if stopExactUserAgent(job, u.UID) != nil {
-			return
+	rollback := func() error {
+		if err := stopExactUserAgent(job, u.UID); err != nil {
+			return err
 		}
 		removeUnchangedPlist(path)
+		if restoreDisabled != nil {
+			return restoreDisabled()
+		}
+		return nil
 	}
 	if e = launchctl("bootstrap", domain, path); e != nil {
-		rollback()
-		return errors.New("user agent bootstrap failed")
+		return errors.Join(errors.New("user agent bootstrap failed"), rollback())
 	}
 	for time.Since(startedAt) < 30*time.Second {
 		if a, e := st.AgentStatus(uint32(u.UID), fp, time.Now()); e == nil && a.Build == w.Build && !a.ObservedAt.Before(startedAt) && launchctl("print", job) == nil {
@@ -304,8 +352,7 @@ func activateAgent(out io.Writer, probe identityProbe, now time.Time) error {
 		}
 		time.Sleep(time.Second)
 	}
-	rollback()
-	return errors.New("expected user agent did not respond; activation rolled back or requires recovery")
+	return errors.Join(errors.New("expected user agent did not respond; activation rolled back or requires recovery"), rollback())
 }
 
 // deactivateAgent stops only the exact generated v1 user service. Ownership

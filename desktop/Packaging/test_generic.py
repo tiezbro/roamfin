@@ -52,11 +52,14 @@ id(){ echo 0; }
 stat(){ if [ "$2" = "%u" ]; then if [ "$3" = /dev/console ]; then echo 503; else echo 0; fi; else /usr/bin/stat "$@"; fi; }
 install(){ shift 4; /usr/bin/install "$@"; }
 sleep(){ :; }
+sysctl(){ [ "$*" = "-n kern.bootsessionuuid" ] || return 2; echo fixture-boot; }
 ps(){
-  if [ "$1" = -p ] && [ "$2" = 424242 ];then
+  if [ "$*" = "-p $$ -o lstart=" ];then echo 'Thu Jan  1 00:00:00 2026'
+  elif [ "$*" = "-p $$ -o command=" ];then echo '/bin/bash fixture'
+  elif [ "$*" = "-p 424242 -o uid=,comm=" ];then
     if [ -f "$TESTDIR/stop-pending" ] || [ ! -f "$TESTDIR/job" ];then return 1;fi
     printf '0 %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
-  else /bin/ps "$@";fi
+  else return 2;fi
 }
 mv(){ if [ "$1" = "$TESTDIR/private/var/db/roamfin" ] && [ -f "$TESTDIR/deny-move" ]; then return 1; fi; /bin/mv "$@"; }
 launchctl(){
@@ -221,7 +224,9 @@ launchctl(){
         (self.base/"msroute").write_text("old route bytes")
         self.db.mkdir(mode=0o700)
         (self.db/"attested").touch()
-        shutil.copy(HERE/"generic-v1/legacy-worker.plist",self.plist)
+        # Use the actual legacy packaging input, not the new app's expected copy.
+        shutil.copy(HERE.parents[1]/"mac/worker.plist",self.plist)
+        self.assertEqual(self.plist.read_bytes(),(HERE/"generic-v1/legacy-worker.plist").read_bytes())
         (self.fs/"job").touch()
         (self.candidate/"operation").write_text("migrate-site")
         (self.candidate/"migration-baseline").write_text("".join(

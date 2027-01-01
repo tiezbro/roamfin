@@ -54,3 +54,51 @@ func TestWaitStoppedAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyDisabledLabelOnExplicitActivation(t *testing.T) {
+	const domain = "gui/503"
+	const job = domain + "/" + userAgentLabel
+	for _, tc := range []struct {
+		value          string
+		disabled, fail bool
+	}{
+		{"disabled", true, false}, {"true", true, false}, {"enabled", false, false}, {"false", false, false},
+		{"unknown", false, true}, {"absent", false, false}, {"unavailable", false, true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			disabled := tc.disabled
+			writes := 0
+			restore, err := enableForActivation(domain, func(args ...string) ([]byte, error) {
+				if len(args) != 2 {
+					t.Fatal(args)
+				}
+				if args[0] == "print-disabled" && args[1] == domain {
+					if tc.value == "unavailable" {
+						return nil, errors.New("unavailable")
+					}
+					text := "disabled services = {\n \"unrelated\" => disabled\n"
+					if tc.value != "absent" {
+						text += " \"" + userAgentLabel + "\" => " + tc.value + "\n"
+					}
+					return []byte(text + "}"), nil
+				}
+				if args[1] != job || (args[0] != "enable" && args[0] != "disable") {
+					t.Fatal(args)
+				}
+				writes++
+				disabled = args[0] == "disable"
+				return nil, nil
+			})
+			if (err != nil) != tc.fail || disabled || (restore != nil) != tc.disabled {
+				t.Fatal("unexpected activation state", err, disabled)
+			}
+			if restore != nil {
+				if err := restore(); err != nil || !disabled || writes != 2 {
+					t.Fatal("failed to restore prior disabled override", err)
+				}
+			} else if writes != 0 {
+				t.Fatal("modified unrelated or unknown override")
+			}
+		})
+	}
+}
