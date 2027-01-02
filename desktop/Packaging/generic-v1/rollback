@@ -1,88 +1,14 @@
-#!/bin/bash
 # Restore one exact verified legacy archive after an explicitly approved
 # migration rollback. The newer generic installation is archived, not deleted.
-set -eu
-umask 077
-PATH=/usr/bin:/bin:/usr/sbin:/sbin
-export PATH
-unset ENV BASH_ENV CDPATH
-die(){ printf '%s\n' "Roamfin: $*" >&2; exit 1; }
-present(){ [ -e "$1" ] || [ -L "$1" ]; }
-trusted_dir(){ [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root directory"; }
-trusted_file(){ [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%u' "$1")" = 0 ] && [ "$(stat -f '%l' "$1")" = 1 ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print)" ] || die "untrusted root file"; }
-base=/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes
-db=/private/var/db/roamfin
+declare -F stop_worker >/dev/null || exit 1
 status=/private/var/db/roamfin-status
 run_status=/private/var/run/roamfin
-plist=/Library/LaunchDaemons/io.github.tiezbro.roamfin.routes.plist
-job=system/io.github.tiezbro.roamfin.routes
-# bootout returns before launchd necessarily removes a job. Do not archive
-# or remove installed files until the exact registered worker and its PID exit.
-worker_pid_matches(){
-    local observed rc
-    if observed=$(ps -p "$1" -o uid=,comm= 2>/dev/null);then
-        observed=$(printf '%s' "$observed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]][[:space:]]*/ /')
-        if [ "$observed" = "0 $base/roamfin" ];then return 0;fi
-        if [ -z "$observed" ];then return 2;fi
-        return 3
-    else
-        rc=$?; if [ "$rc" -eq 1 ] && [ -z "$observed" ];then return 1;fi
-        return 2
-    fi
-}
-job_absent(){ if launchctl print "$1" >/dev/null 2>&1;then return 1;else [ "$?" -eq 113 ];fi; }
-job_program(){ printf '%s\n' "$1" | awk '$1=="program"&&$2=="="{if(!p){sub(/^[[:space:]]*program[[:space:]]*=[[:space:]]*/,"");p=$0}} END{print p}'; }
-job_pid(){ printf '%s\n' "$1" | awk '$1=="pid"&&$2=="="{if(!p)p=$3} END{print p}'; }
-worker_running(){
-    local info pid
-    info=$(launchctl print "$job" 2>/dev/null) || return 1
-    [ "$(job_program "$info")" = "$base/roamfin" ] || return 1
-    pid=$(job_pid "$info")
-    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] && worker_pid_matches "$pid"
-}
 wait_running(){
     local attempt
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
         if worker_running; then return 0; fi
         sleep 1
     done
-    return 1
-}
-stop_worker(){
-    local info pid observed rc attempt
-    if info=$(launchctl print "$job" 2>/dev/null); then
-        [ "$(job_program "$info")" = "$base/roamfin" ] || { echo 'Roamfin: registered worker program mismatch' >&2; return 1; }
-    else
-        rc=$?; [ "$rc" -eq 113 ];return
-    fi
-    pid=$(job_pid "$info")
-    if [ -n "$pid" ]; then
-        [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-        if worker_pid_matches "$pid";then :;else
-            rc=$?; [ "$rc" -eq 1 ] || { echo 'Roamfin: worker process observation unavailable' >&2; return 1; }
-            # The exact label may still report a PID that exited before ps.
-            # Wait for unregister rather than misclassify it as replacement.
-        fi
-    fi
-    if launchctl bootout "$job";then :;elif ! job_absent "$job";then echo 'Roamfin: launchd bootout failed' >&2;return 1;fi
-    for attempt in {1..30}; do
-        if info=$(launchctl print "$job" 2>/dev/null); then
-            [ "$(job_program "$info")" = "$base/roamfin" ] || { echo 'Roamfin: registered program changed while stopping' >&2;return 1; }
-            observed=$(job_pid "$info")
-            if [ -n "$observed" ]; then
-                [ "$observed" = "$pid" ] || { echo 'Roamfin: worker PID replaced while stopping' >&2;return 1; }
-                if worker_pid_matches "$observed";then :;else
-                    rc=$?; [ "$rc" -eq 1 ] || { echo 'Roamfin: worker process observation unavailable' >&2;return 1; }
-                fi
-            fi
-        else
-            rc=$?; [ "$rc" -eq 113 ] || { echo 'Roamfin: launchd registration unavailable' >&2;return 1; }
-            if [ -z "$pid" ];then return 0;fi
-            if worker_pid_matches "$pid";then :;else rc=$?; [ "$rc" -eq 1 ] && return 0;return 1;fi
-        fi
-        sleep 1
-    done
-    echo 'Roamfin: timed out waiting for exact worker removal' >&2
     return 1
 }
 lock=/private/var/db/roamfin-install-v1.lock
@@ -184,15 +110,10 @@ cleanup(){
     return "$rc"
 }
 trap cleanup EXIT
-if launchctl print "$job" >/dev/null 2>&1; then
-    trusted_file "$status/worker-status-v1.json"
-    [ "$(plutil -extract protocol raw -o - "$status/worker-status-v1.json")" = 1 ] || die 'running worker not verified'
-    stop_uncertain=yes
-    stop_worker || die 'cannot stop generic worker'
-    stopped=yes
-    stop_uncertain=no
-elif ! job_absent "$job";then die 'worker registration unavailable'
-fi
+stop_uncertain=yes
+stop_worker verify-status || die 'cannot stop generic worker'
+stopped=$worker_was_registered
+stop_uncertain=no
 if present "$db/msroute.ledger"; then
     "$base/msroute" clear || die 'owned route cleanup failed'
     if present "$db/msroute.ledger"; then die 'route ledger still present'; fi

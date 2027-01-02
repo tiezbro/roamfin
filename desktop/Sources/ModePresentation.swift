@@ -59,12 +59,18 @@ struct ModePresentation {
         return reading.runtime.rawValue
     }
     private var offer:String? {
-        guard let p=reading.genericProfile,p.agentState=="respect-manual",p.profileMode != "preserve-exit",
-              p.ownedExit != true,p.pendingTakeover==nil,reading.runtime == .manual,reading.usingExit,
+        // Consent eligibility is separate from an effective managed mode.
+        // A real unresolved path conflict still blocks consent; a verified
+        // path correction must make the same fresh offer usable again.
+        guard let p=reading.genericProfile,p.saved,p.agentState=="respect-manual",p.profileMode != "preserve-exit",
+              p.ownedExit != true,p.pendingTakeover==nil,reading.forPathCheck.runtime == .manual,
+              !reading.publicPathConflict,reading.usingExit,reading.tailnet.routingUnambiguous,
+              p.workerFresh(),p.agentFresh(),(p.networkGeneration ?? 0)>0,
               let token=p.takeoverOffer,token.utf8.count==64,token.allSatisfy({$0.isHexDigit}),
               let local=reading.tailnet.local,local.online,local.id==p.deviceId,
               let exit=reading.tailnet.exit,exit.id==reading.exit,exit.id==p.profileExitId,
-              exit.ipv4==p.profileExitIPv4,exit.online,exit.exitCapable,!exit.expired else{return nil}
+              exit.ipv4==p.profileExitIPv4,exit.online,exit.exitCapable,!exit.expired,
+              exit.allowed.contains("0.0.0.0/0"),reading.defaultGateway != reading.gateway else{return nil}
         return token
     }
     var splitCaption:String {
@@ -95,7 +101,7 @@ struct ModePresentation {
         if let exit=reading.tailnet.exit,exit.id != p.profileExitId || exit.ipv4 != p.profileExitIPv4 {
             return "当前出口与 Base 不匹配，已保留原选择。请在「Base Network」核对绑定，暂不支持替换其他出口。"
         }
-        if reading.publicPathConflict && reading.manualSelection {return "已保留手动选择。公网路径与策略不符，正在复核，不会自动接管。"}
+        if reading.publicPathConflict && reading.manualSelection {return "已保留手动选择。公网路径核验未通过，正在复核；路径确认后可授权接管。"}
         if p.profileMode=="preserve-exit" && reading.tailnet.exitState != .inactive {return "当前策略仅保留出口，未授权接管。请在网络诊断中核对配置。"}
         if reading.runtime == .manual || (!reading.exit.isEmpty && p.ownedExit != true) {
             if offer != nil {return "当前出口与 Base 一致。点击智能分流可授权 Roamfin 接管，无需先断开。"}

@@ -44,6 +44,8 @@ class GenericInstall(unittest.TestCase):
             f"{hashlib.sha256((self.candidate/n).read_bytes()).hexdigest()}  {n}\n" for n in names))
     def run_fixture(self,ok,operation="postinstall"):
         src=(HERE/"generic-v1"/operation).read_text()
+        if operation!="rollback-generic":
+            src=(HERE/"generic-v1/worker-service.sh").read_text()+src
         self.assertNotRegex(src,r"\b(sudo|installer|tailscale|ssh)\s")
         self.assertNotIn("/bin/launchctl",src)
         for path in ("/Library","/private"):
@@ -60,9 +62,42 @@ ps(){
   if [ "$*" = "-p $$ -o lstart=" ];then echo 'Thu Jan  1 00:00:00 2026'
   elif [ "$*" = "-p $$ -o command=" ];then echo '/bin/bash fixture'
   elif [ "$*" = "-p 424242 -o uid=,comm=" ];then
+    # Legacy single-PID responses are adversarial inputs, never proof of exit.
+    if [ -f "$TESTDIR/stop-pending" ] && [ -f "$TESTDIR/empty-success" ];then return 0;fi
+    if [ -f "$TESTDIR/booted-out" ] && [ -f "$TESTDIR/reused" ];then echo '503 /bin/cat';return 0;fi
     if [ -f "$TESTDIR/stop-pending" ] || [ ! -f "$TESTDIR/job" ];then return 1;fi
     if [ -f "$TESTDIR/foreign-process" ];then echo '0 /unrelated';return 0;fi
     printf '0 %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
+  elif [ "$*" = "-Aww -o pid=,uid=,comm=" ];then
+    local worker="$TESTDIR/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin"
+    local mode=normal
+    if [ -f "$TESTDIR/snapshot" ];then mode=$(cat "$TESTDIR/snapshot");fi
+    if [ -f "$TESTDIR/booted-out" ] && [ -f "$TESTDIR/after-stop" ];then mode=$(cat "$TESTDIR/after-stop");fi
+    [ "$mode" != empty ] || return 0
+    [ "$mode" = no-init ] || echo '   1  0 /sbin/launchd'
+    [ "$mode" = no-owner ] || echo "  $$  0 /bin/bash"
+    echo '  322  503 /Applications/Other App/Contents/MacOS/Other App'
+    case "$mode" in
+      failed) return 1;;
+      diagnostic) echo 'observation failed' >&2;return 0;;
+      malformed) echo '123 bad /bin/cat';return 0;;
+      duplicate) echo '322 503 /bin/cat';return 0;;
+      truncated) echo '424242 0';return 0;;
+      truncated-tail) printf '424242 0 /bin/cat';return 0;;
+      foreign) echo '424242 503 /bin/cat';return 0;;
+      wrong-uid) echo "424242 503 $worker";return 0;;
+      hidden) echo '424242 0 (roamfin)';return 0;;
+      other) echo "424243 0 $worker";return 0;;
+      extra) echo "424243 0 $worker";;
+      linger) echo "424242 0 $worker";return 0;;
+      exiting) echo '424242 0 <defunct>';rm "$TESTDIR/after-stop";return 0;;
+      short-exiting) echo '424242 0 (roamfin)';rm "$TESTDIR/after-stop";return 0;;
+      gone) return 0;;
+    esac
+    if [ -f "$TESTDIR/booted-out" ] && [ -f "$TESTDIR/reused" ];then echo '424242 503 /bin/cat'
+    elif [ -f "$TESTDIR/job" ] && [ ! -f "$TESTDIR/stop-pending" ] && [ ! -f "$TESTDIR/no-pid" ] && [ ! -f "$TESTDIR/old-no-pid-active" ];then
+      if [ -f "$TESTDIR/foreign-process" ];then echo '424242 0 /unrelated';else echo "424242 0 $worker";fi
+    fi
   else return 2;fi
 }
 mv(){ if [ "$1" = "$TESTDIR/private/var/db/roamfin" ] && [ -f "$TESTDIR/deny-move" ]; then return 1; fi; /bin/mv "$@"; }
@@ -71,16 +106,29 @@ launchctl(){
   case "$1" in
     print)
       if [ "$2" = gui/503/io.github.tiezbro.roamfin.agent ]; then if [ -f "$TESTDIR/user-agent" ];then return 0;else return 113;fi;fi
+      [ "$2" = system/io.github.tiezbro.roamfin.routes ] || return 77
+      if [ -f "$TESTDIR/error-once" ];then rm "$TESTDIR/error-once";return 5;fi
+      if [ -f "$TESTDIR/booted-out" ];then
+        if [ -f "$TESTDIR/print-fails" ];then return 5;fi
+        if [ -f "$TESTDIR/reappear" ];then rm "$TESTDIR/reappear";touch "$TESTDIR/job";return 113;fi
+      fi
       if [ -f "$TESTDIR/unknown-worker-state" ];then return 5;fi
       if [ -f "$TESTDIR/stop-pending" ] && [ ! -f "$TESTDIR/stop-stuck" ];then
         n=$(cat "$TESTDIR/stop-pending");n=$((n-1))
         if [ "$n" -le 0 ];then rm -f "$TESTDIR/job" "$TESTDIR/stop-pending";else echo "$n" > "$TESTDIR/stop-pending";fi
       fi
       if [ -f "$TESTDIR/job" ];then
+        echo "$2 = {"
+        if [ -f "$TESTDIR/wrong-program" ];then echo 'program = /bin/false';echo '}';return 0;fi
         printf 'program = %s/Library/PrivilegedHelperTools/io.github.tiezbro.roamfin.routes/roamfin\n' "$TESTDIR"
-        if [ ! -f "$TESTDIR/no-pid" ] && [ ! -f "$TESTDIR/old-no-pid-active" ] && { [ ! -f "$TESTDIR/stop-pending" ] || [ -f "$TESTDIR/pid-lingers" ]; };then printf 'pid = 424242\n';fi
+        if [ ! -f "$TESTDIR/no-pid" ] && [ ! -f "$TESTDIR/old-no-pid-active" ] && { [ ! -f "$TESTDIR/stop-pending" ] || [ -f "$TESTDIR/pid-lingers" ]; };then
+          if [ -f "$TESTDIR/booted-out" ] && [ -f "$TESTDIR/new-pid" ];then echo 'pid = 424243';else echo 'pid = 424242';fi
+        fi
+        if [ -f "$TESTDIR/bad-field" ];then cat "$TESTDIR/bad-field";fi
+        echo '}'
       else return 113;fi;;
     bootstrap)
+      rm -f "$TESTDIR/booted-out"
       if grep -q worker-v1 "$3"; then
       owner="$TESTDIR/private/var/db/roamfin-install-v1.lock/owner"
       if [ -f "$owner" ];then cp "$owner" "$TESTDIR/owner-observed";fi
@@ -98,7 +146,11 @@ launchctl(){
         if [ -f "$TESTDIR/old-no-pid" ]; then touch "$TESTDIR/old-no-pid-active"; fi
       fi
       ;;
-    bootout) if [ -f "$TESTDIR/delay-stop" ] || [ -f "$TESTDIR/stop-stuck" ];then echo 3 > "$TESTDIR/stop-pending";else rm -f "$TESTDIR/job";fi;;
+    bootout)
+      [ "$2" = system/io.github.tiezbro.roamfin.routes ] || return 77
+      [ ! -f "$TESTDIR/bootout-fails" ] || return 5
+      touch "$TESTDIR/booted-out"
+      if [ -f "$TESTDIR/delay-stop" ] || [ -f "$TESTDIR/stop-stuck" ];then echo 3 > "$TESTDIR/stop-pending";else rm -f "$TESTDIR/job";fi;;
     *) exit 77;;
   esac
 }
@@ -212,6 +264,114 @@ launchctl(){
         (self.fs/"pid-lingers").touch()
         self.run_fixture(True,"uninstall")
         self.assert_clean()
+
+    def assert_guarded(self,operation="uninstall",bootouts=0):
+        ledger=self.db/"msroute.ledger"
+        ledger.write_text("owned")
+        (self.fs/"jobs").write_text("")
+        result=self.run_fixture(False,operation)
+        self.assertIn("guard retained",result.stderr)
+        self.assertEqual((self.fs/"jobs").read_text().count("bootout"),bootouts)
+        self.assertNotIn("bootstrap",(self.fs/"jobs").read_text())
+        self.assertEqual(ledger.read_text(),"owned")
+        self.assertTrue((self.base/"roamfin").exists() and self.status.exists() and self.plist.exists())
+        self.assertTrue((self.fs/"private/var/db/roamfin-install-v1.lock/owner").exists())
+        self.assertTrue((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
+
+    def test_uninstall_unknown_snapshot_retains_guard(self):
+        for mode in ("failed","empty","no-init","no-owner","diagnostic","malformed","duplicate",
+                     "truncated","truncated-tail","wrong-uid","foreign","extra","hidden"):
+            with self.subTest(mode=mode):
+                case=GenericInstall()
+                case.setUp()
+                try:
+                    case.run_fixture(True)
+                    (case.fs/"snapshot").write_text(mode)
+                    case.assert_guarded()
+                finally:
+                    case.doCleanups()
+
+    def test_upgrade_absent_registration_does_not_hide_another_worker(self):
+        self.prepare_generic_upgrade()
+        (self.fs/"job").unlink()
+        (self.fs/"snapshot").write_text("other")
+        self.assert_guarded("postinstall")
+
+    def test_uninstall_initially_absent_does_not_restart_on_archive_failure(self):
+        self.run_fixture(True)
+        (self.fs/"job").unlink()
+        (self.fs/"deny-move").touch()
+        (self.fs/"jobs").write_text("")
+        self.run_fixture(False,"uninstall")
+        self.assertNotIn("bootstrap",(self.fs/"jobs").read_text())
+        self.assertFalse((self.fs/"private/var/db/roamfin-install-v1.owner").exists())
+
+    def test_rollback_no_registered_pid_with_live_worker(self):
+        archive=self.migrated()
+        (self.fs/"no-pid").touch()
+        (self.fs/"snapshot").write_text("other")
+        self.assert_guarded("rollback")
+        self.assertTrue((archive/"tools/roamfin").exists())
+
+    def test_uninstall_reused_pid_after_removal(self):
+        self.run_fixture(True)
+        (self.fs/"reused").touch()
+        self.run_fixture(True,"uninstall")
+        self.assert_clean()
+
+    def test_uninstall_rechecks_exiting_pid(self):
+        self.run_fixture(True)
+        (self.fs/"after-stop").write_text("exiting")
+        self.run_fixture(True,"uninstall")
+        self.assertFalse((self.fs/"after-stop").exists())
+        self.assert_clean()
+
+    def test_uninstall_rechecks_short_exiting_worker(self):
+        self.run_fixture(True)
+        (self.fs/"after-stop").write_text("short-exiting")
+        self.run_fixture(True,"uninstall")
+        self.assertFalse((self.fs/"after-stop").exists())
+        self.assert_clean()
+
+    def test_uninstall_uncertain_after_bootout(self):
+        for mode in ("other","failed","linger","hidden","wrong-uid"):
+            with self.subTest(mode=mode):
+                case=GenericInstall()
+                case.setUp()
+                try:
+                    case.run_fixture(True)
+                    (case.fs/"after-stop").write_text(mode)
+                    case.assert_guarded(bootouts=1)
+                finally:
+                    case.doCleanups()
+
+    def test_uninstall_registration_failures(self):
+        for flag,count in (("wrong-program",0),("error-once",0),("bootout-fails",1),
+                           ("new-pid",1),("print-fails",1),("reappear",1)):
+            with self.subTest(flag=flag):
+                case=GenericInstall()
+                case.setUp()
+                try:
+                    case.run_fixture(True)
+                    (case.fs/flag).touch()
+                    if flag=="error-once": (case.fs/"job").unlink()
+                    if flag=="new-pid":
+                        (case.fs/"delay-stop").touch()
+                        (case.fs/"pid-lingers").touch()
+                    case.assert_guarded(bootouts=count)
+                finally:
+                    case.doCleanups()
+
+    def test_uninstall_duplicate_pid(self):
+        self.run_fixture(True)
+        (self.fs/"bad-field").write_text("pid = 424243\n")
+        self.assert_guarded()
+
+    def test_uninstall_invalid_pid(self):
+        self.run_fixture(True)
+        (self.fs/"no-pid").touch()
+        (self.fs/"bad-field").write_text("pid = 0\n")
+        self.assert_guarded()
 
     def test_uninstall_refuses_live_worker_after_bounded_stop(self):
         self.run_fixture(True)
@@ -434,6 +594,13 @@ launchctl(){
         self.assertTrue((self.fs/"private/var/run/roamfin/worker-status-v1.json").exists())
         self.assertFalse(self.status.exists())
         self.assertTrue((self.fs/"job").exists())
+    def test_upgrade_exited_pid_empty_success_during_unregister(self):
+        self.prepare_generic_upgrade()
+        for marker in ("delay-stop","pid-lingers","empty-success"):
+            (self.fs/marker).touch()
+        self.run_fixture(True)
+        self.assertEqual(json.loads((self.status/"worker-status-v1.json").read_text())["epoch"],2)
+
     def test_generic_upgrade_archives_previous_epoch(self):
         self.prepare_generic_upgrade()
         self.run_fixture(True)

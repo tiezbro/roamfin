@@ -223,19 +223,50 @@ struct PathProbe:Sendable {
         let gateway:String?
     }
     private enum Evidence {case verified,conflict,unknown}
-    private static func overrides(_ ip:String,in table:String,tunnel:String)->Evidence {
+    private static func overrides(_ ip:String,in table:String,tunnel:String,route:String)->Evidence {
         guard let address=IPv4Prefix.address(ip) else{return .unknown}
         var result=Evidence.verified
+        var parents=[String](), clones=[String]()
         for line in table.split(separator:"\n") {
             let fields=line.split(whereSeparator:\.isWhitespace)
-            guard let dst=fields.first,dst.first?.isNumber==true,!dst.contains(":") else{continue}
-            guard fields.count>=4,let prefix=IPv4Prefix(String(dst),compact:true) else{return .unknown}
-            if prefix.contains(address) && prefix.bits>0 {
-                if prefix.bits != 1 || fields[3] != tunnel || !fields[2].contains("U") ||
-                    fields[2].contains(where:{"RBI".contains($0)}) {result = .conflict}
+            guard let dst=fields.first else{continue}
+            if dst=="default" {
+                guard fields.count>=4 else{return .unknown}
+                if fields[3]==tunnel,fields[1].hasPrefix("link#"),fields[2].contains("U"),fields[2].contains("C"),
+                   !fields[2].contains(where:{"RBI".contains($0)}) {parents.append(String(fields[1]))}
+                continue
             }
+            guard dst.first?.isNumber==true,!dst.contains(":") else{continue}
+            guard fields.count>=4,let prefix=IPv4Prefix(String(dst),compact:true) else{return .unknown}
+            guard prefix.contains(address) && prefix.bits>0 else{continue}
+            if prefix.bits==1,fields[3]==tunnel,fields[2].contains("U"),
+               !fields[2].contains(where:{"RBI".contains($0)}) {
+                if fields[1].hasPrefix("link#"),fields[2].contains("C") {parents.append(String(fields[1]))}
+                continue
+            }
+            // A kernel WASCLONED host-cache entry is only exempt from a
+            // conflict when its parent and independent route lookup agree.
+            // Do not exempt an arbitrary /32, scoped override, or peer route.
+            let entry=KernelIPv4Route(prefix:prefix,gateway:String(fields[1]),flags:String(fields[2]),device:String(fields[3]))
+            if entry.device==tunnel,entry.isScopedClone,entry.flags.contains("g") {
+                clones.append(entry.gateway)
+            }else{result = .conflict}
         }
-        return result
+        if result == .conflict || clones.count>1 {return .conflict}
+        guard let clone=clones.first else{return result}
+        guard !parents.isEmpty else{return .unknown}
+        guard parents.allSatisfy({$0==clone}) else{return .conflict}
+        guard let destination=Local.field(route,"destination:"),
+              let flags=Local.field(route,"flags:") else{return .unknown}
+        guard destination==ip,Local.field(route,"interface:")==tunnel else{return .conflict}
+        guard flags.hasPrefix("<"),flags.hasSuffix(">") else{return .unknown}
+        let observed=Set(flags.dropFirst().dropLast().split(separator:",").map(String.init))
+        guard !observed.contains("STATIC"),!observed.contains("REJECT"),
+              !observed.contains("BLACKHOLE"),!observed.contains("GATEWAY") else{return .conflict}
+        let expected:Set<String>=["UP","HOST","DONE","WASCLONED","IFSCOPE","IFREF","GLOBAL"]
+        guard observed==expected else{return .unknown}
+        if let gateway=Local.field(route,"gateway:"),gateway != clone {return .conflict}
+        return .verified
     }
     private enum Result {case checked, sample(PathSample)}
     func sample(_ plan:ProbePlan,_ target:Target,includeSkipped:Bool=false)->PathSample? {
@@ -302,9 +333,9 @@ struct PathProbe:Sendable {
             }
             return plan.mode != .full || (exit.allowed.contains("0.0.0.0/0") && exit.allowed.contains("::/0"))
         }
-        func noOverride(_ table:String)->Bool {
+        func noOverride(_ table:String,route:String)->Bool {
             guard synthetic else{return true}
-            switch Self.overrides(ip,in:table,tunnel:plan.tunnel) {
+            switch Self.overrides(ip,in:table,tunnel:plan.tunnel,route:route) {
             case .verified:return true
             case .conflict:return conflict()
             case .unknown:return false
@@ -316,7 +347,6 @@ struct PathProbe:Sendable {
                   currentSelection(json),
                   case let (0,table)?=run("/usr/sbin/netstat",["-rn","-f","inet"],2),
                   Local.defaultMatches(table,gateway:plan.gateway,device:plan.device),
-                  noOverride(table),
                   case let (0,arp)?=run("/usr/sbin/arp",["-n",plan.gateway],2),
                   Local.gatewayMAC(arp,gateway:plan.gateway,device:plan.device)==plan.mac,
                   case let (0,addresses)?=run("/sbin/ifconfig",[plan.device],2),
@@ -324,7 +354,8 @@ struct PathProbe:Sendable {
                   case let (0,source)?=run("/usr/sbin/ipconfig",["getifaddr",plan.device],2),source==plan.source,
                   case let (0,def)?=run("/sbin/route",["-n","get","default"],2),Local.field(def,"interface:")==plan.defaultInterface,
                   (Local.field(def,"gateway:") ?? "")==plan.defaultGateway,
-                  case let (0,route)?=run("/sbin/route",["-n","get",ip],2),let dev=Local.field(route,"interface:") else{return nil}
+                  case let (0,route)?=run("/sbin/route",["-n","get",ip],2),let dev=Local.field(route,"interface:"),
+                  noOverride(table,route:route) else{return nil}
             observedDevice=dev
             if dev==plan.tunnel {
                 guard case let (0,ts)?=run("/sbin/route",["-n","get","100.100.100.100"],2),

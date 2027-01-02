@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.5 — Reliable upgrades and verified route observations (controlled preview)
+
+- Share strict worker shutdown verification across installation, rollback and uninstall. Retry transient process exit observations, require a complete process snapshot and retain transaction guards on ambiguous evidence.
+- Recognize narrowly verified kernel-generated host route clones instead of treating them as conflicting manual routes. Preserve conflict detection for independent host routes, wrong interfaces and ambiguous observations.
+- Verify compatible Fake-IP public paths and authorized LAN routes against their actual parent, tunnel and link. Preserve independent TLS and router identity checks.
+- Allow a fresh takeover offer when the approved exit and observed routes satisfy policy; do not bypass explicit consent or genuine conflicts.
+- Retain controlled-preview scope: standard production upgrade and actual field routing require independent verification.
+
 ## v0.2.4 — Stable network decisions and verified topology (controlled preview)
 
 - Keep the confirmed mode stable on the same physical network. Recheck actual network changes and explicit choices without resetting the selected mode for routine health observations or same-content rule renewals.

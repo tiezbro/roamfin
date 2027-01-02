@@ -20,11 +20,17 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
+## v0.2.5 受控试用预览
+
+安装、回退及卸载共用严格的后台停止核验。概览区分经核实的内核克隆路由和真实冲突，保留路径、TLS 与授权边界检查；真实证据满足条件时才允许新的出口接管确认。
+
+详见 [v0.2.5 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.5)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.5-acceptance.md)。仍为受控预览，不代表全面生产验收。
+
 ## v0.2.4 受控试用预览
 
 概览不会因例行健康观测或同网地址续租反复重置已确认的模式，并区分实际路径、连通性与未确认状态。三张模式卡采用独立图案，区分临时预览与实际生效选择，提供五维动态说明。分流依据仍为签名的国内 IPv4 网段清单，不等同域名、应用或 IPv6 分流。
 
-详见 [v0.2.4 版本发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.4)、[英文发布说明](docs/release.md)及[离线验收矩阵](docs/v0.2.4-acceptance.md)。已安装后台需要单独授权升级。本版本仅供受控试用，不代表已完成全面生产验收。
+详见 [v0.2.4 版本发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.4)、[英文发布说明](docs/release-v0.2.4.md)及[离线验收矩阵](docs/v0.2.4-acceptance.md)。已安装后台需要单独授权升级。本版本仅供受控试用，不代表已完成全面生产验收。
 
 ## v0.2.3 受控试用预览
 

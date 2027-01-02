@@ -1,8 +1,12 @@
-# Roamfin v0.2.4 — Stable Network Decisions and Verified Topology (Controlled Preview)
+# Roamfin v0.2.5 — Reliable Upgrades and Verified Route Observations (Controlled Preview)
 
 This controlled preview targets Apple silicon Macs running macOS 26 or later. v0.1.1 remains the stable download.
 
 ## What changed
+
+Installation, rollback and uninstall share a worker-stop check using complete process observations and exact service labels. Transient exits are retried; uncertain or contradictory observations retain the installation guard rather than assuming that a worker has stopped.
+
+Topology verifies narrowly classified kernel host route clones against their parent route, link and interface. A valid clone is not a manual override. The app still fails closed on wrong, independent or ambiguous routes and verifies the public probe with TLS. Fresh takeover offers require the approved exit and current independent evidence; genuine conflicts remain blocking.
 
 The three mode cards and overview now preserve a confirmed mode on the same physical network rather than re-entering recognition on routine health refreshes. A real network transition or explicit mode choice reevaluates the policy. A DHCP address change or a same-content signed rule renewal does not by itself change the selected mode. Retries preserve protection without silently switching to local access.
 
@@ -40,4 +44,4 @@ Only confirmed modes light up. Hovering previews five explanations without chang
 
 ## Verification and distribution
 
-The public DMG installs the application only; privileged components require a separately authorized upgrade. See the [offline acceptance matrix](v0.2.4-acceptance.md). Physical Base-to-away-to-Base roaming, the actual production upgrade, dual-stack behavior, multi-account use, deployment and recovery require independent field verification. The [v0.2.3 release notes](release-v0.2.3.md), [v0.2.2 release notes](release-v0.2.2.md) and [earlier field gaps](v0.2.1-acceptance-status.md) remain historical evidence.
+The public DMG installs the application only; privileged components require a separately authorized upgrade. See the [offline acceptance matrix](v0.2.5-acceptance.md). Physical Base-to-away-to-Base roaming, the actual production upgrade, dual-stack behavior, multi-account use, deployment and recovery require independent field verification. The [v0.2.4 release notes](release-v0.2.4.md), [v0.2.3 release notes](release-v0.2.3.md), [v0.2.2 release notes](release-v0.2.2.md) and [earlier field gaps](v0.2.1-acceptance-status.md) remain historical evidence.

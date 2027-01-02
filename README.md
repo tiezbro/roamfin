@@ -20,11 +20,17 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.5 preview for controlled testing
+
+The installer, rollback and uninstaller share worker shutdown verification. The overview distinguishes verified kernel host clones from conflicting routes, preserving path and TLS checks. A fresh takeover offer is available only when independent evidence satisfies policy.
+
+See the [v0.2.5 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.5), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.5-acceptance.md). This is a controlled preview, not complete field acceptance.
+
 ## v0.2.4 preview for controlled testing
 
 The overview keeps the confirmed network mode stable during routine health observations and same-network address renewal, and distinguishes verified paths from connectivity probe results. Three contextual mode cards use distinct illustrations and distinguish a temporary preview from the active choice. The signed mainland China IPv4 prefix list remains the split-routing boundary; this is not domain, application, or IPv6 routing.
 
-See the [v0.2.4 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.4), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.4-acceptance.md). Installed background components require a separately authorized upgrade. This is a controlled preview, not complete field acceptance.
+See the [v0.2.4 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.4), [release notes](docs/release-v0.2.4.md) and [offline acceptance matrix](docs/v0.2.4-acceptance.md). Installed background components require a separately authorized upgrade. This is a controlled preview, not complete field acceptance.
 
 ## v0.2.3 preview for controlled testing
 

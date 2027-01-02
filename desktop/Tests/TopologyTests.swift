@@ -152,6 +152,39 @@ import Foundation
             synthetic.address=reserved
             precondition(dnsProbe.sample(plan,.google)==nil && synthetic.requests==6)
         }
+        // The real macOS Fake-IP route cache contains a WASCLONED /32
+        // on the selected tunnel. A cache entry is not a static override.
+        let cache=FakeProbe()
+        cache.address="198.18.0.17";cache.viaTunnel=true
+        let parent="default link#8 UCSg utun7"
+        let clone="198.18.0.17 link#8 UHWIig utun7"
+        cache.table=parent+"\n"+clone
+        cache.targetGateway="\ndestination: 198.18.0.17\nflags: <UP,HOST,DONE,WASCLONED,IFSCOPE,IFREF,GLOBAL>"
+        let cacheProbe=PathProbe(run:{cache.run($0,$1,$2)})
+        let cached=cacheProbe.sample(plan,.google,includeSkipped:true)!
+        precondition(cached.milliseconds==43 && !cached.routeMismatch,"authorized kernel-cloned tunnel host route was misclassified")
+        var cacheReading=r
+        cacheReading.recordRoutes([cached])
+        precondition(!cacheReading.publicPathConflict && cacheReading.runtime == .split)
+        let cacheRequests=cache.requests
+        for bad in ["198.18.0.17 link#8 UHS utun7","198.18.0.17 link#9 UHWIig utun7",
+                    "198.18.0.17 link#8 UHWIig en0","198.18.0.17 link#8 UHRWIig utun7",
+                    "198.18.0.17 link#8 UHWIig utun7\n198.18.0.17 link#8 UHWIig utun7",
+                    "198.18/16 link#8 UCS utun7\n"+clone] {
+            cache.table=parent+"\n"+bad
+            let sample=cacheProbe.sample(plan,.google,includeSkipped:true)!
+            precondition(sample.milliseconds==nil && sample.routeMismatch && cache.requests==cacheRequests,"untrusted cache/override accepted")
+        }
+        cache.table=clone
+        let noParent=cacheProbe.sample(plan,.google,includeSkipped:true)!
+        precondition(noParent.milliseconds==nil && !noParent.routeMismatch && cache.requests==cacheRequests,"missing parent became verified/conflict")
+        cache.table=parent+"\n"+clone
+        cache.targetGateway="\ndestination: 198.18.0.17\nflags: <UP,HOST,DONE,STATIC>"
+        let nonClone=cacheProbe.sample(plan,.google,includeSkipped:true)!
+        precondition(nonClone.milliseconds==nil && nonClone.routeMismatch && cache.requests==cacheRequests,"route get failed to corroborate clone")
+        cache.targetGateway=""
+        let missingFlags=cacheProbe.sample(plan,.google,includeSkipped:true)!
+        precondition(missingFlags.milliseconds==nil && !missingFlags.routeMismatch && cache.requests==cacheRequests,"missing clone flags became verified/conflict")
         let splitEvidence=evidence
         evidence.merge(["profileMode":"full","agentState":"full-exit","runtimeState":"mode-does-not-authorize-split",
                         "routesCleared":true,"rulesApplied":false,"routeCoverage":NSNull()]){_,new in new}
@@ -275,10 +308,50 @@ import Foundation
         }
         precondition(observed.targets == [.baidu,.google] && observed.target(.lan)==nil)
         precondition(observed.mode==nil && ProbePlan.reason(for:.base,in:manual)=="未登记路由器")
+        // End-to-end manual ownership -> clone probe -> eligible explicit
+        // takeover. A confirmed real route fault still blocks that action.
+        var awaiting=manual
+        let savedManual=evidence
+        let offer=String(repeating:"a",count:64)
+        evidence["takeoverOffer"]=offer
+        awaiting.genericProfile=try generic()
+        evidence=savedManual
+        let manualPlan=ProbePlan(awaiting,epoch:2)!
+        let cacheManual=FakeProbe()
+        cacheManual.address="198.18.0.17";cacheManual.viaTunnel=true
+        cacheManual.table="default link#8 UCSg utun7\n198.18.0.17 link#8 UHWIig utun7"
+        cacheManual.targetGateway="\ndestination: 198.18.0.17\nflags: <UP,HOST,DONE,WASCLONED,IFSCOPE,IFREF,GLOBAL>"
+        let manualCacheProbe=PathProbe(run:{cacheManual.run($0,$1,$2)})
+        let takeoverArgs=["mode","--mode","auto","--expected-revision","4","--takeover",offer]
+        awaiting.recordRoutes([manualCacheProbe.sample(manualPlan,.google,includeSkipped:true)!])
+        precondition(awaiting.runtime == .manual && awaiting.actualMode==nil)
+        precondition((try? ModePresentation(reading:awaiting).request(.split))==takeoverArgs)
+        cacheManual.table="default link#8 UCSg utun7\n198.18.0.17 link#8 UHS utun7"
+        awaiting.recordRoutes([manualCacheProbe.sample(manualPlan,.google,includeSkipped:true)!])
+        precondition(awaiting.publicPathConflict && (try? ModePresentation(reading:awaiting).request(.split))==nil)
+        let recoveryPlan=ProbePlan(awaiting,epoch:2)!
+        let faultKey=awaiting.conflicts.keys.first!
+        cacheManual.table="default link#8 UCSg utun7\n198.18.0.17 link#8 UHWIig utun7"
+        precondition(manualCacheProbe.recovered(recoveryPlan,faultKey))
+        awaiting.recordRoutes([manualCacheProbe.sample(recoveryPlan,.google,includeSkipped:true)!])
+        precondition(!awaiting.publicPathConflict && (try? ModePresentation(reading:awaiting).request(.split))==takeoverArgs)
         let heldMap=RouteMap(manual,profile:profile)
         precondition(heldMap.path(to:.china)==[.mac,.link,.base,.china] && heldMap.path(to:.internet)==[.mac,.link,.base,.internet])
         precondition(heldMap.subnet == .tunnel && !manual.hasRemoteLAN,"received prefix must not require or invent a router")
         precondition(manual.receivedLAN==[profile.officeCIDR])
+        // A kernel-scoped clone under the exact received subnet does not
+        // override its authorized publisher; a static /32 or other link does.
+        let clonedLAN="192.168.50/24 link#8 UCS utun7\n192.168.50.15 link#8 UHWIi utun7\n192.168.50.20 link#8 UHWIi utun7"
+        manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:clonedLAN,acceptRoutes:true,via:"utun7")
+        precondition(manual.receivedLAN==[profile.officeCIDR],"kernel-cloned host caches hid installed LAN")
+        precondition(RouteMap(manual,profile:profile).subnet == .tunnel && !manual.hasRemoteLAN,"received LAN did not stay independent of probe address")
+        for row in ["192.168.50.15 link#9 UHWIi utun7","192.168.50.15 link#8 UHS utun7",
+                    "192.168.50.15 link#8 UHWIi en0","192.168.50.15 link#8 UHRWIi utun7",
+                    "192.168.50.15 link#8 UHWIi utun7\n192.168.50.15 link#8 UHWIi utun7"] {
+            manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:"192.168.50/24 link#8 UCS utun7\n"+row,acceptRoutes:true,via:"utun7")
+            precondition(manual.receivedLAN.isEmpty,"ambiguous cloned subnet accepted")
+        }
+        manual.tailnet=try ts(online:true,accept:true)
         for shadow in [profile.officeCIDR,"192.168.50.128/25"] {
             fake.shadow=shadow
             manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:fake.table,acceptRoutes:true,via:"utun7")

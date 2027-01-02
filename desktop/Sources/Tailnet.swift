@@ -60,6 +60,30 @@ struct IPv4Prefix:Hashable,Sendable {
     func overlaps(_ other:Self)->Bool {contains(other.base) || other.contains(base)}
 }
 
+
+// macOS creates scoped per-host caches from a cloning route. The W flag
+// identifies a kernel clone; H/I/i and the exact link/interface distinguish
+// the observed cache from an explicitly installed host route.
+struct KernelIPv4Route {
+    let prefix:IPv4Prefix
+    let gateway,flags,device:String
+    var usable:Bool {flags.contains("U") && !flags.contains(where:{"RBI".contains($0)}) && !device.isEmpty}
+    var linkGateway:Bool {
+        let number=gateway.dropFirst(5)
+        return gateway.hasPrefix("link#") && !number.isEmpty && number.allSatisfy{$0.isASCII && $0.isNumber}
+    }
+    var isScopedClone:Bool {
+        let chars=Set(flags)
+        return prefix.bits==32 && linkGateway && chars.count==flags.count &&
+            (chars==Set("UHWIi") || chars==Set("UHWIig"))
+    }
+    func derived(from parent:Self)->Bool {
+        isScopedClone && parent.usable && parent.linkGateway && parent.flags.contains("C") &&
+            parent.prefix.bits<32 && parent.prefix.contains(prefix.base) &&
+            parent.gateway==gateway && parent.device==device
+    }
+}
+
 struct Tailnet {
     init(state:State = .checking) {self.state=state}
     enum State: String {
@@ -91,7 +115,7 @@ struct Tailnet {
     var devices:[TailDevice]=[]
     var routes:[SubnetRecord]=[]
     private(set) var routingUnambiguous=true
-    private var installedIPv4=[(IPv4Prefix,String)]()
+    private var installedIPv4=[KernelIPv4Route]()
 
     // An interface is shared by many peers. The winning kernel prefix and
     // the winning primary publisher must both be the authorized route.
@@ -118,9 +142,21 @@ struct Tailnet {
         func competes(_ prefix:IPv4Prefix)->Bool {
             prefix.bits>=expected.bits && (address.map(prefix.contains) ?? expected.contains(prefix.base))
         }
-        let installed=installedIPv4.filter{competes($0.0)}
-        guard !installed.isEmpty,installed.allSatisfy({!$0.1.isEmpty}) else{return .unknown}
-        guard installed.count==1,installed[0].0==expected,installed[0].1==device else{return .conflict}
+        let installed=installedIPv4.filter{competes($0.prefix)}
+        guard !installed.isEmpty else{return .unknown}
+        let parents=installed.filter{$0.prefix==expected}
+        guard parents.count==1,let parent=parents.first else{return .conflict}
+        guard parent.usable else{return .unknown}
+        guard parent.device==device else{return .conflict}
+        var children=Set<IPv4Prefix>()
+        for route in installed where route.prefix != expected {
+            if route.isScopedClone {
+                guard children.insert(route.prefix).inserted,route.derived(from:parent) else{return .conflict}
+            }else{
+                // No exemption for static or non-cloned more-specific routes.
+                return route.usable ? .conflict:.unknown
+            }
+        }
         var primaryCount=0
         for peer in devices {
             if peer.ipv4==router || (peer.ipv4==peerIP && peer.id != peerID) {return .conflict}
@@ -288,8 +324,7 @@ struct Tailnet {
                     t.routingUnambiguous=false
                     continue
                 }
-                let usable=f[2].contains("U") && !f[2].contains(where:{"RBI".contains($0)})
-                t.installedIPv4.append((prefix,usable ? String(f[3]):""))
+                t.installedIPv4.append(KernelIPv4Route(prefix:prefix,gateway:String(f[1]),flags:String(f[2]),device:String(f[3])))
             }
         }
         for p in t.devices where !p.isLocal {
