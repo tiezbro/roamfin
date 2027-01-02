@@ -108,3 +108,28 @@ func TestHistoricalTeamWireStillCanonical(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestRouterProbeTCPDefaultsAndAuthority(t *testing.T) {
+	b := identityBase()
+	b.Samples = b.Samples[:1]
+	b.Samples[0].TCPProbePort = 2222
+	if e := b.Validate(); e != nil {
+		t.Fatal(e)
+	}
+	a, c := b.RouterProbe()
+	if a != b.Samples[0].Gateway || c != b.Samples[0].CIDR || b.RouterTCPPort(a, c) != 2222 {
+		t.Fatal("unique gateway not selected")
+	}
+	if b.RouterTCPPort("192.168.50.9", c) != 0 || b.RouterTCPPort(a, "192.168.51.0/24") != 0 {
+		t.Fatal("capability escaped entrance")
+	}
+	b.Identity.ProbeRouter = "192.168.50.9"
+	b.Identity.ProbeLAN = c
+	if b.RouterTCPPort("192.168.50.9", c) != 0 {
+		t.Fatal("explicit probe inherited another host port")
+	}
+	b.Samples[0].Source = "physical"
+	if b.Validate() == nil {
+		t.Fatal("unverified port accepted on physical-only sample")
+	}
+}

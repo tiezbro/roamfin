@@ -178,9 +178,9 @@ func (a *v1Agent) step(ops agentOps) {
 			}
 			result := rt.ResolveLocation(profile.Base, profile.Binding.Role, link, now)
 			a.location, a.locationReason = result.Location, result.Reason
-			if id := profile.Base.Identity; result.Location == rt.AtBase && id != nil && id.ProbeRouter != "" && id.ProbeRouter != link.Gateway {
+			if probe, _ := profile.Base.RouterProbe(); result.Location == rt.AtBase && probe != "" && probe != link.Gateway {
 				for _, sample := range profile.Base.Samples {
-					if sample.Gateway == id.ProbeRouter && sample.CIDR == link.Prefix && sample.MAC == link.MAC {
+					if sample.Gateway == probe && sample.CIDR == link.Prefix && sample.MAC == link.MAC {
 						a.routerDisputed = true
 					}
 				}

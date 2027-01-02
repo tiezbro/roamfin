@@ -20,11 +20,17 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
+## v0.2.6 受控试用预览
+
+概览保持已核实的连接路径稳定，延迟数值独立刷新。Base 与获批内网默认测量唯一可信网关；无法使用 ICMP 时，可显示已核实的 TCP 连接耗时。有效的系统缓存状态不再误判为冲突。多个入口须核对后明确指定。
+
+详见 [v0.2.6 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.6)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.6-acceptance.md)。仍为受控预览，不代表全面生产验收。
+
 ## v0.2.5 受控试用预览
 
 安装、回退及卸载共用严格的后台停止核验。概览区分经核实的内核克隆路由和真实冲突，保留路径、TLS 与授权边界检查；真实证据满足条件时才允许新的出口接管确认。
 
-详见 [v0.2.5 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.5)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.5-acceptance.md)。仍为受控预览，不代表全面生产验收。
+详见 [v0.2.5 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.5)、[英文说明](docs/release-v0.2.5.md)及[离线验收矩阵](docs/v0.2.5-acceptance.md)。仍为受控预览，不代表全面生产验收。
 
 ## v0.2.4 受控试用预览
 

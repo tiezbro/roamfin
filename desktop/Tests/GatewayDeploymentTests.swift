@@ -76,6 +76,8 @@ import Foundation
              "samples":[],"candidates":[\(item)],"missing":["192.168.2.0/24"],"lan":["192.168.2.0/24"]}
             """.utf8))
         }
+        let port = try preview(sample.replacingOccurrences(of: "\"source\":\"interface\"", with: "\"source\":\"interface\",\"tcpProbePort\":2222"))
+        precondition(port.candidates.first?.probePortLabel == " · TCP 2222")
         let direct = try preview(sample)
         precondition(direct.hasCandidates && direct.samples.isEmpty && direct.missing == direct.lan)
         let expected = request + ["--confirm","fixture"]
@@ -95,8 +97,8 @@ import Foundation
         {"status":"identity-preview","revision":2,"confirmation":"fixture","samples":[],"candidates":[\(sample)],
          "missing":[],"lan":["192.168.2.0/24"],"previousProbeRouter":"192.168.2.9","removesProbe":true}
         """.utf8))
-        precondition(omitted.probeSummary.contains("192.168.2.9") && omitted.probeSummary.contains("旧版") && omitted.probeSummary.contains("拟用探测目标 · 无"))
-        precondition(omitted.confirmTitle.contains("移除") && omitted.confirmed(aliases,acceptInterface:true) == aliases + ["--confirm","fixture","--accept-interface"])
+        precondition(omitted.probeSummary.contains("192.168.2.9") && omitted.probeSummary.contains("旧版") && omitted.probeSummary.contains("拟用探测目标 · 自动（唯一可信入口）"))
+        precondition(omitted.confirmTitle.contains("恢复网关自动探测") && omitted.confirmed(aliases,acceptInterface:true) == aliases + ["--confirm","fixture","--accept-interface"])
         precondition(omitted.confirmed(aliases+["--probe-router","192.168.2.9"],acceptInterface:true) == nil)
         let absent = try preview()
         precondition(!absent.hasCandidates && absent.confirmed(request,acceptInterface:true) == nil)

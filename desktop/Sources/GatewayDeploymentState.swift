@@ -236,6 +236,8 @@ struct GatewayDeploymentState {
 struct BaseIdentityPreview: Decodable, Sendable {
     struct Entrance: Decodable, Sendable {
         let gateway, mac, cidr, source, role: String
+        let tcpProbePort:UInt16?
+        var probePortLabel:String {tcpProbePort.map{" · TCP "+String($0)} ?? ""}
         var label: String {
             switch source {
             case "dhcp": "DHCP 客户端网关"
@@ -279,11 +281,11 @@ struct BaseIdentityPreview: Decodable, Sendable {
     let previousProbeRouter, previousProbeLan, probeRouter, probeLan: String?
     let removesProbe: Bool?
     var probeSummary: String {
-        let old = previousProbeRouter.map { $0 + "（" + (previousProbeLan ?? "旧版 SSH 入口") + "）" } ?? "无"
-        let new = probeRouter.map { $0 + "（" + (probeLan ?? "未核实网段") + "）" } ?? "无"
+        let old = previousProbeRouter.map { $0 + "（" + (previousProbeLan ?? "旧版 SSH 入口") + "）" } ?? "自动（唯一可信入口）"
+        let new = probeRouter.map { $0 + "（" + (probeLan ?? "未核实网段") + "）" } ?? "自动（唯一可信入口）"
         return "当前探测目标 · " + old + "\n拟用探测目标 · " + new
     }
-    var confirmTitle: String { removesProbe == true ? "确认移除探测目标并保存" : "确认范围并保存" }
+    var confirmTitle: String { removesProbe == true ? "确认恢复网关自动探测并保存" : "确认范围并保存" }
     static func reviewArguments(_ args:[String],router:String)->[String] {
         router.isEmpty ? args:args+["--probe-router",router]
     }
@@ -327,11 +329,11 @@ struct BaseIdentityChange: Decodable, Sendable {
         guard (removesProbe == true) == (previousProbeRouter != nil && probeRouter == nil) else { return nil }
         switch status {
         case "profile-saved":
-            let removal = removesProbe == true ? "已移除外部探测目标 " + (previousProbeRouter ?? "") + "。" : ""
+            let removal = removesProbe == true ? "已移除独立探测目标 " + (previousProbeRouter ?? "") + "。" : ""
             return "已保存本机配置，未更改网络。" + removal
         case "identity-unchanged" where removesProbe != true: return "身份与当前档案一致，无需重新授权。"
         case "identity-staged" where identityDigest?.wholeMatch(of:#/[a-f0-9]{64}/#) != nil:
-            let removal = removesProbe == true ? "新档案生效后将移除外部探测目标 " + (previousProbeRouter ?? "") + "。" : ""
+            let removal = removesProbe == true ? "新档案生效后将移除独立探测目标 " + (previousProbeRouter ?? "") + "。" : ""
             return "已暂存，当前授权保持不变。" + removal + "请在网络诊断中为新档案生成重新授权候选。"
         default: return nil
         }

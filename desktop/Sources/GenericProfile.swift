@@ -134,12 +134,12 @@ struct BaseIdentityReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("外部延迟探测目标（可选）")
+                Text("外部延迟探测覆盖（可选）")
                 TextField("已确认的内网路由器 IPv4",text:$probeAddress).textFieldStyle(.roundedBorder)
             }
             Hint(arguments.first == "init-admin"
-                 ? "仅填写获批内网的真实路由器。留空则不登记外部探测目标。"
-                 : "留空会移除已有的外部探测目标，即使只修改管理别名。要保留目标，请重新填写并核对获批内网的路由器地址。")
+                 ? "默认使用唯一可信网关。只有多个入口或需要特殊测量时才填写覆盖地址。"
+                 : "留空将移除独立覆盖并恢复唯一可信网关自动探测。多个入口未指定时不猜测目标。")
             if !receipt.isEmpty { Hint(receipt) }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
@@ -163,7 +163,7 @@ struct BaseIdentityReview: View {
                 ForEach(value.observations, id: \.self) { text in Hint(text) }
                 if let reason = value.blockingReason { Hint(reason) }
                 ForEach(Array((value.observed ?? []).enumerated()), id: \.offset) { _, item in
-                    Text("\(item.label) · \(item.cidr) · \(item.gateway) · \(item.mac)").font(.callout).textSelection(.enabled)
+                    Text("\(item.label) · \(item.cidr) · \(item.gateway) · \(item.mac)\(item.probePortLabel)").font(.callout).textSelection(.enabled)
                 }
                 if value.lan.isEmpty {
                     Hint("尚无可确认的 LAN 范围，无法保存。")
@@ -173,14 +173,14 @@ struct BaseIdentityReview: View {
                 if value.hasCandidates {
                     ForEach(value.candidates.indices, id:\.self) { index in
                         let item = value.candidates[index]
-                        Text("待确认接口 · \(item.cidr) · \(item.gateway) · \(item.mac)").font(.callout).textSelection(.enabled)
+                        Text("待确认接口 · \(item.cidr) · \(item.gateway) · \(item.mac)\(item.probePortLabel)").font(.callout).textSelection(.enabled)
                     }
                     Toggle("我确认上述待确认接口都是客户端实际网关", isOn:$acceptInterface).toggleStyle(.checkbox)
                     Hint("直连接口缺少 DHCP 网关证据。旁路由或仅提供出口的设备不能据此登记。缺少可信入口时，须确认真实网关或重新采集。")
                 }
                 Text(value.probeSummary).font(.callout).textSelection(.enabled)
                 if value.removesProbe == true {
-                    Hint("新档案生效后将移除旧目标，停止从外部网络探测该路由器。")
+                    Hint("新档案生效后将移除旧覆盖，使用唯一可信网关。")
                 } else if value.probeRouter != nil {
                     Hint("仅在授权子网路径核实后探测。此地址不用于识别入口或管理设备。")
                 }

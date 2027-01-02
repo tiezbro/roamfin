@@ -62,8 +62,11 @@ struct IPv4Prefix:Hashable,Sendable {
 
 
 // macOS creates scoped per-host caches from a cloning route. The W flag
-// identifies a kernel clone; H/I/i and the exact link/interface distinguish
-// the observed cache from an explicitly installed host route.
+// identifies a kernel clone. XNU's IPv4 route lifecycle uses RTPRF_OURS
+// (PROTO3) on released host caches while they await expiry; a subsequent
+// lookup clears that marker. Accept both lifecycle states, never a static
+// or reject route, and require the same verified parent and tunnel.
+// Apple XNU: bsd/netinet/in_rmx.c (in_clsroute and in_validate).
 struct KernelIPv4Route {
     let prefix:IPv4Prefix
     let gateway,flags,device:String
@@ -75,7 +78,8 @@ struct KernelIPv4Route {
     var isScopedClone:Bool {
         let chars=Set(flags)
         return prefix.bits==32 && linkGateway && chars.count==flags.count &&
-            (chars==Set("UHWIi") || chars==Set("UHWIig"))
+            (chars==Set("UHWIi") || chars==Set("UHWIig") ||
+             chars==Set("UHW3I") || chars==Set("UHW3Ig"))
     }
     func derived(from parent:Self)->Bool {
         isScopedClone && parent.usable && parent.linkGateway && parent.flags.contains("C") &&

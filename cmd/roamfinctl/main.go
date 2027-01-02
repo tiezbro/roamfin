@@ -93,6 +93,7 @@ type inspector struct {
 	Scoped             bool                  `json:"networkPolicy,omitempty"`
 	Router             string                `json:"trustedRouter,omitempty"`
 	RouterLAN          string                `json:"routerLan,omitempty"`
+	RouterTCPPort      uint16                `json:"routerTCPPort,omitempty"`
 	RouterAlias        string                `json:"routerAlias,omitempty"`
 	ExitAlias          string                `json:"exitAlias,omitempty"`
 
@@ -330,6 +331,7 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 										v.ObservedPrefix = agent.PhysicalPrefix
 										if agent.Location == "base" || agent.Location == "away" || agent.Location == "conflict" {
 											v.Router, v.RouterLAN = trustedRouter(p, agent)
+											v.RouterTCPPort = p.Base.RouterTCPPort(v.Router, v.RouterLAN)
 											v.Location = agent.Location
 											v.ObservedGateway = agent.PhysicalGateway
 											v.ObservedMAC = agent.PhysicalMAC
@@ -610,15 +612,8 @@ func trustedRouter(p config.Profile, a config.AgentStatus) (string, string) {
 	if result.Location == rt.AtBase && slices.Contains(p.Base.LAN, link.Prefix) {
 		return link.Gateway, link.Prefix
 	}
-	if result.Location == rt.Away && !a.RouterDisputed && p.Base.Identity != nil && p.Base.Identity.ProbeRouter != "" {
-		if id := p.Base.Identity; id.ProbeLAN != "" {
-			return id.ProbeRouter, id.ProbeLAN
-		}
-		for _, s := range p.Base.Samples {
-			if s.Gateway == p.Base.Identity.ProbeRouter && (s.Source == "dhcp" || s.Source == "interface") {
-				return s.Gateway, s.CIDR
-			}
-		}
+	if result.Location == rt.Away && !a.RouterDisputed {
+		return p.Base.RouterProbe()
 	}
 	return "", ""
 }

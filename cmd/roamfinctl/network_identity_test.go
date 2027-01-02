@@ -463,8 +463,8 @@ func TestDynamicRouterInspectAndHistoricalMigration(t *testing.T) {
 	}
 	a.Location = "away"
 	a.PhysicalGateway, a.PhysicalSource, a.PhysicalPrefix, a.PhysicalMAC = f.path.Gateway, f.path.Source, f.path.Prefix, f.path.MAC
-	if ip, _ := trustedRouter(p, a); ip != "" {
-		t.Fatal("automatically nominated SSH entrance")
+	if ip, cidr := trustedRouter(p, a); ip != s.Gateway || cidr != s.CIDR {
+		t.Fatal("unique verified entrance not used as default probe", ip, cidr)
 	}
 	// Historical, explicitly bound SSH targets retain their stricter contract.
 	p.Base.Identity.ProbeRouter = s.Gateway
@@ -477,9 +477,27 @@ func TestDynamicRouterInspectAndHistoricalMigration(t *testing.T) {
 	}
 	a.RouterDisputed = false
 	p.Base.Identity.ProbeRouter = ""
-	if ip, _ := trustedRouter(p, a); ip != "" {
-		t.Fatal("historical target exposed")
+	if ip, _ := trustedRouter(p, a); ip != s.Gateway {
+		t.Fatal("lost default verified entrance")
 	}
+	p.Base.Samples[0].TCPProbePort = 2222
+	if port := p.Base.RouterTCPPort(s.Gateway, s.CIDR); port != 2222 {
+		t.Fatal("lost authorized TCP port")
+	}
+	if port := p.Base.RouterTCPPort("192.168.50.9", s.CIDR); port != 0 {
+		t.Fatal("port leaked to a different host")
+	}
+	p.Base.Samples[0].TCPProbePort = 0
+	// Multiple confirmed entrances require an explicit selection.
+	extra := s
+	extra.Gateway = "192.168.50.8"
+	extra.MAC = "02:00:00:00:50:09"
+	p.Base.Samples = append(p.Base.Samples, extra)
+	if ip, _ := p.Base.RouterProbe(); ip != "" {
+		t.Fatal("ambiguously selected a remote target")
+	}
+	p.Base.Samples = []contract.NetworkSample{s}
+
 	p.Base.Identity = nil
 	s.Role, s.Source, s.CIDR = "", "", ""
 	other := s

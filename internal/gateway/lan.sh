@@ -109,4 +109,7 @@ printf '%s\n' "$links" | while read -r dev cidr src direction; do
         END {if (!up || n!=1) exit 1; print mac}')
     printf 'lan %s %s %s %s %s\n' "$dev" "$cidr" "$src" "$mac" "$router"
 done
+# The SSH server supplies the endpoint of this authenticated connection.
+# Only its own IPv4 and port are emitted; the client fields are discarded.
+printf '%s\n' "${SSH_CONNECTION:-}" | awk 'NF==4 && $3~/^[0-9.]+$/ && $4~/^[0-9]+$/ { print "ssh-endpoint " $3 " " $4 }'
 echo done

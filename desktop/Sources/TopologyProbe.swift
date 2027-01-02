@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // Targets come from the bound profile and exact installed paths. Base and
 // LAN can share a physical router, in which case they share one observation.
@@ -16,6 +17,7 @@ struct ProbePlan:Hashable,Sendable {
     let generation,revision:UInt64
     let device,gateway,mac,source,tunnel,selected,defaultInterface,defaultGateway:String
     let router,routerInterface,lan,prefix:String
+    let routerTCPPort:UInt16?
     // nil only observes a manually selected, authorized IPv4 exit. It is
     // neither a full-exit assertion nor permission to change that selection.
     let mode:NetMode?
@@ -35,6 +37,7 @@ struct ProbePlan:Hashable,Sendable {
                 x.prefix==y.prefix && x.tunnel==y.tunnel && x.selected==y.selected &&
                 x.defaultInterface==y.defaultInterface && x.defaultGateway==y.defaultGateway &&
                 x.router==y.router && x.routerInterface==y.routerInterface && x.lan==y.lan &&
+                x.routerTCPPort==y.routerTCPPort &&
                 x.directPrefixes==y.directPrefixes
         }
     }
@@ -70,9 +73,10 @@ struct ProbePlan:Hashable,Sendable {
         if p.trustedSampleCount != 0,let ip=p.trustedRouter,let cidr=p.routerLan,p.profileLan?.contains(cidr)==true,
            ip != p.profileExitIPv4,Self.privateHost(ip,in:cidr),!r.lanConflict,nearby || r.hasRemoteLAN {
             router=ip;routerInterface=r.subnet;lan=cidr
+            routerTCPPort=p.routerTCPPort.flatMap{$0>0 ? $0:nil}
             targets=[.baidu,.google,.router(ip)]
         } else {
-            router="";routerInterface="";lan="";targets=[.baidu,.google]
+            router="";routerInterface="";lan="";routerTCPPort=nil;targets=[.baidu,.google]
         }
     }
     static func reason(for point:RouteMap.Point,in r:Reading)->String {
@@ -153,14 +157,17 @@ struct PathSample:Sendable {
     let ip,interface:String
     let at:Date
     let milliseconds:Double?
+    let transport:Transport?
+    enum Transport:Sendable {case icmp,tcp,https}
     let skippedReason:String?
     let routeMismatch:Bool
     let route:Reading.RouteConflict?
     var branch:Reading.PublicBranch? {route?.branch}
     init(plan:ProbePlan,target:ProbePlan.Target,ip:String,interface:String,at:Date,milliseconds:Double?,
-         skippedReason:String?=nil,routeMismatch:Bool=false) {
+         skippedReason:String?=nil,routeMismatch:Bool=false,transport:Transport?=nil) {
         self.plan=plan;self.target=target;self.ip=ip;self.interface=interface;self.at=at
         self.milliseconds=milliseconds;self.skippedReason=skippedReason;self.routeMismatch=routeMismatch
+        self.transport=transport ?? (milliseconds == nil ? nil:target.isRouter ? .icmp:.https)
         // Keep the policy path at resolution time, independently of the
         // observed interface. Only split has distinct public routes.
         route=plan.route(for:target,ip:ip)
@@ -172,7 +179,7 @@ struct PathSample:Sendable {
     }
     var label:String {
         guard let milliseconds else{return skippedReason ?? "探测失败"}
-        return String(format:"%.0f ms",milliseconds)
+        return transport == .tcp ? String(format:"TCP %.0f ms",milliseconds):String(format:"%.0f ms",milliseconds)
     }
 }
 
@@ -218,6 +225,9 @@ struct PathProbe:Sendable {
     typealias Target=ProbePlan.Target
     typealias Runner=@Sendable (String,[String],Double) -> (Int32,String)?
     let run:Runner
+    typealias TCPConnector=@Sendable (String,String,UInt16) -> Double?
+    let connectTCP:TCPConnector?
+    init(run:@escaping Runner,connectTCP:TCPConnector?=nil) {self.run=run;self.connectTCP=connectTCP}
     private struct Path:Equatable {
         let device:String
         let gateway:String?
@@ -389,14 +399,22 @@ struct PathProbe:Sendable {
         if recheck != nil {return .checked}
         let start=Date()
         var ms:Double?
+        var transport:PathSample.Transport?
         if target.isRouter {
-            guard let (rc,text)=run("/sbin/ping",["-n","-b",before.device,"-c","1","-W","1500",ip],3) else{return skipped("ICMP 未执行")}
-            if rc==0 {
-                guard let line=text.split(separator:"\n").first(where:{$0.contains("from "+ip+":")}),
-                      line.contains("time="),let value=line.components(separatedBy:"time=").last?.split(separator:" ").first,
-                      let elapsed=Double(value) else{return skipped("ICMP 响应异常")}
-                ms=elapsed
-            }else if rc != 2 {return skipped("ICMP 未完成")}
+            var icmpFailed=false
+            if let (rc,text)=run("/sbin/ping",["-n","-b",before.device,"-c","1","-W","1500",ip],3) {
+                icmpFailed=rc==2
+                if rc==0,let line=text.split(separator:"\n").first(where:{$0.contains("from "+ip+":")}),
+                   line.contains("time="),let value=line.components(separatedBy:"time=").last?.split(separator:" ").first,
+                   let elapsed=Double(value) {ms=elapsed;transport = .icmp}
+            }
+            // Only the port observed on this exact pinned SSH entrance is
+            // eligible. Re-check the route before fallback and after I/O.
+            if ms == nil,let port=plan.routerTCPPort,let connectTCP {
+                guard path()==before,!Task.isCancelled,Date()<=plan.validUntil else{return skipped("路径复核未通过")}
+                ms=connectTCP(ip,before.device,port)
+                if ms != nil {transport = .tcp}
+            }else if ms==nil && !icmpFailed {return skipped("ICMP 未确认")}
         }else{
             let url="https://"+target.host+(target == .google ? "/generate_204":"/")
             let args=["-q","--noproxy","*","--interface","if!"+before.device,"-4","-s","--max-time","5","--connect-timeout","3",
@@ -411,7 +429,45 @@ struct PathProbe:Sendable {
         }
         guard path()==before,!Task.isCancelled,Date()<=plan.validUntil,(0..<10).contains(Date().timeIntervalSince(start)) else{return skipped("路径复核未通过")}
         if let ms, !ms.isFinite || ms<0 || ms>6000 {return skipped("耗时无效")}
-        return .sample(PathSample(plan:plan,target:target,ip:ip,interface:before.device,at:Date(),milliseconds:ms))
+        return .sample(PathSample(plan:plan,target:target,ip:ip,interface:before.device,at:Date(),milliseconds:ms,transport:transport))
+    }
+}
+
+// Bound a numeric TCP handshake to the already verified interface. A
+// successful connection is a TCP timing, never an ICMP RTT. No SSH login,
+// payload, credentials, or discovery of other ports is performed.
+enum GatewayTCPProbe {
+    static func connect(_ ip:String,_ device:String,_ port:UInt16)->Double? {
+        #if RENDER
+        return nil
+        #else
+        guard !Task.isCancelled,port>0,!ip.utf8.contains(0),!device.utf8.contains(0) else{return nil}
+        var address=sockaddr_in()
+        address.sin_len=UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family=sa_family_t(AF_INET)
+        address.sin_port=port.bigEndian
+        guard inet_pton(AF_INET,ip,&address.sin_addr)==1 else{return nil}
+        var index=device.withCString{if_nametoindex($0)}
+        guard index != 0 else{return nil}
+        let fd=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP)
+        guard fd>=0 else{return nil}
+        defer {Darwin.close(fd)}
+        guard setsockopt(fd,IPPROTO_IP,IP_BOUND_IF,&index,socklen_t(MemoryLayout<UInt32>.size))==0,
+              fcntl(fd,F_SETFL,O_NONBLOCK)==0 else{return nil}
+        let start=DispatchTime.now().uptimeNanoseconds
+        let result=withUnsafePointer(to:&address){p in
+            p.withMemoryRebound(to:sockaddr.self,capacity:1){Darwin.connect(fd,$0,socklen_t(MemoryLayout<sockaddr_in>.size))}
+        }
+        if result != 0 {
+            guard errno==EINPROGRESS else{return nil}
+            var event=pollfd(fd:fd,events:Int16(POLLOUT),revents:0)
+            guard poll(&event,1,1500)==1,!Task.isCancelled else{return nil}
+            var status:Int32=0
+            var length=socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd,SOL_SOCKET,SO_ERROR,&status,&length)==0,status==0 else{return nil}
+        }
+        return Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000
+        #endif
     }
 }
 

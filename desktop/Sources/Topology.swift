@@ -3,8 +3,8 @@ import Foundation
 // Route evidence only. A matching route does not imply that an application is healthy.
 struct RouteMap {
     enum Point: Int, CaseIterable { case mac, link, china, base, internet, lan }
-    enum PathKind { case local, tunnel, unknown }
-    struct Edge {
+    enum PathKind:Equatable { case local, tunnel, unknown }
+    struct Edge:Equatable {
         let from:Point, to:Point, kind:PathKind
         init(_ from:Point,_ to:Point,_ kind:PathKind){self.from=from; self.to=to; self.kind=kind}
     }

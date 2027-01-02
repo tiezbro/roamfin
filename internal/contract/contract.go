@@ -36,11 +36,12 @@ const (
 )
 
 type NetworkSample struct {
-	Gateway string `json:"gateway"`
-	MAC     string `json:"mac"`
-	CIDR    string `json:"cidr,omitempty"`
-	Role    string `json:"role,omitempty"`
-	Source  string `json:"source,omitempty"`
+	Gateway      string `json:"gateway"`
+	MAC          string `json:"mac"`
+	CIDR         string `json:"cidr,omitempty"`
+	Role         string `json:"role,omitempty"`
+	Source       string `json:"source,omitempty"`
+	TCPProbePort uint16 `json:"tcpProbePort,omitempty"`
 }
 
 type BaseNetwork struct {

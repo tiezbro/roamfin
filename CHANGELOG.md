@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.6 — Stable topology and trusted gateway measurements (controlled preview)
+
+- Measure the single verified Base gateway by default. Preserve explicit overrides; when multiple entrances exist, require an explicit measurement target.
+- Prefer ICMP and use the independently verified gateway TCP service only when ICMP fails. Clearly distinguish TCP connection timing from RTT.
+- Recognize the additional idle lifecycle state of authorized macOS route clones, without weakening parent-prefix, publisher or interface checks.
+- Use current observation time for paths and separate numeric measurements from link animation. A latency refresh does not change the selected mode or restart the topology.
+- Retain the controlled-preview scope and app-only distribution. Upgrade clients before reissuing signed identities with optional TCP evidence.
+
 ## v0.2.5 — Reliable upgrades and verified route observations (controlled preview)
 
 - Share strict worker shutdown verification across installation, rollback and uninstall. Retry transient process exit observations, require a complete process snapshot and retain transaction guards on ambiguous evidence.

@@ -100,7 +100,7 @@ import SwiftUI
             try capture(view,output,String(format:"%02d",index+1))
             window.close()
         }
-        if modes {try topologyTimings();try modeInteractions(output)}
+        if modes {try topologyTimings();try topologyTimings(newerEvidence:true);try modeInteractions(output)}
         print("Rendered \(runs.count) synthetic native page frames")
     }
 
@@ -114,7 +114,11 @@ import SwiftUI
         try bitmap(view).write(to:output.appendingPathComponent(name+".png"),options:.withoutOverwriting)
     }
 
-    @MainActor private static func topologyTimings() throws {
+    @MainActor private static func topologyTimings(newerEvidence:Bool=false) throws {
+        // A state update can arrive after the current animation tick. Freeze the
+        // evidence clock ahead of that tick; the live sample is not from the future.
+        if newerEvidence {Reading.fixtureTime=Date().addingTimeInterval(30)}
+        defer {if newerEvidence {Reading.fixtureTime=nil}}
         let store=Store()
         populateGenericPreview(store,mode:.split)
         guard let plan=ProbePlan(store.last,epoch:store.measurementEpoch) else{throw Notice("Missing split fixture")}
@@ -126,7 +130,7 @@ import SwiftUI
             let values=try [ProbePlan.Target.baidu,.google].map{target in
                 let ip=(target == .baidu) != swapped ? "1.1.1.8":"8.8.8.8"
                 guard let device=plan.publicInterface(ip) else{throw Notice("Missing public path")}
-                return PathSample(plan:plan,target:target,ip:ip,interface:device,at:Date(),milliseconds:ms)
+                return PathSample(plan:plan,target:target,ip:ip,interface:device,at:Reading.evidenceTime,milliseconds:ms)
             }
             let view=NSHostingView(rootView:TopologyView().environmentObject(store)
                 .environment(\.topologyFixture,values).frame(width:bounds.width,height:bounds.height))
@@ -137,9 +141,9 @@ import SwiftUI
         }
         guard try render(swapped:true,ms:22)==render(swapped:true,ms:333),
               try render(swapped:false,ms:22) != render(swapped:false,ms:333) else{
-            throw Notice("Topology timing did not follow the verified split path")
+            throw Notice(newerEvidence ? "Newer evidence was incorrectly hidden by the animation tick":"Topology timing did not follow the verified split path")
         }
-        print("PASS  native topology suppresses crossed DNS timings and displays matched paths")
+        print(newerEvidence ? "PASS native topology uses current evidence rather than an older animation tick":"PASS  native topology suppresses crossed DNS timings and displays matched paths")
     }
 
     // A hidden tab stop lets AppKit enter the real card group without activating the app.

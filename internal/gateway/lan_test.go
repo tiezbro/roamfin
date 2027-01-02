@@ -259,3 +259,40 @@ func TestDHCPExtractionReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestPinnedSSHProbePortOnlyOnExactLANInterface(t *testing.T) {
+	// Exercise extraction itself in addition to parsing. Only the server endpoint
+	// of the authenticated session can nominate a TCP capability.
+	fixture := syntheticRouter + "\nSSH_CONNECTION='192.0.2.10 54321 192.168.50.2 2222'; export SSH_CONNECTION\n"
+	actual, err := fixtureLAN(t, "openwrt", fixture, "192.168.50.0/24", "192.168.60.0/24")
+	if err != nil || len(actual.Samples) != 2 || actual.Samples[0].TCPProbePort != 2222 || actual.Samples[1].TCPProbePort != 0 {
+		t.Fatal("wrong SSH session capability", actual, err)
+	}
+
+	pin := strings.Repeat("a", 64)
+	scope := []string{"192.168.50.0/24", "192.168.60.0/24"}
+	prefix := "lan-v1 openwrt\nlan br-lan 192.168.50.0/24 192.168.50.2 02:00:00:aa:10:01 192.168.50.2\nlan br-lan.20 192.168.60.0/24 192.168.60.7 02:00:00:aa:20:01 disabled\n"
+	for _, tc := range []struct {
+		row  string
+		port uint16
+		bad  bool
+	}{
+		{"ssh-endpoint 192.168.50.2 2222\n", 2222, false},
+		{"ssh-endpoint 100.101.102.2 22\n", 0, false},
+		{"", 0, false},
+		{"ssh-endpoint 192.168.50.2 0\n", 0, true},
+		{"ssh-endpoint 192.168.50.2 65536\n", 0, true},
+		{"ssh-endpoint 192.168.50.2 22\nssh-endpoint 192.168.50.2 22\n", 0, true},
+	} {
+		r, e := parseLAN([]byte(prefix+tc.row+"done\n"), pin, scope)
+		if tc.bad {
+			if e == nil {
+				t.Fatal("accepted malformed endpoint", tc.row)
+			}
+			continue
+		}
+		if e != nil || len(r.Samples) != 2 || r.Samples[0].TCPProbePort != tc.port || r.Samples[1].TCPProbePort != 0 {
+			t.Fatal(tc.row, r, e)
+		}
+	}
+}

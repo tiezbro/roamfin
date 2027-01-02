@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,13 +194,28 @@ func parseLAN(raw []byte, pin string, scope []string) (LANReport, error) {
 		return LANReport{}, invalid
 	}
 	lines := strings.Split(string(raw[:len(raw)-1]), "\n")
-	if len(lines) < 2 || len(lines) > 66 || lines[len(lines)-1] != "done" ||
+	if len(lines) < 2 || len(lines) > 67 || lines[len(lines)-1] != "done" ||
 		(lines[0] != "lan-v1 openwrt" && lines[0] != "lan-v1 linux") {
 		return LANReport{}, invalid
 	}
 	r := LANReport{Fingerprint: pin, Issues: map[string]string{}}
 	seen := map[string]bool{}
+	var endpoint string
+	var port uint16
 	for _, line := range lines[1 : len(lines)-1] {
+		if strings.HasPrefix(line, "ssh-endpoint ") {
+			f := strings.Split(line, " ")
+			if len(f) != 3 || endpoint != "" {
+				return LANReport{}, invalid
+			}
+			ip, e := netip.ParseAddr(f[1])
+			n, pe := strconv.ParseUint(f[2], 10, 16)
+			if e != nil || !ip.Is4() || pe != nil || n == 0 {
+				return LANReport{}, invalid
+			}
+			endpoint, port = ip.String(), uint16(n)
+			continue
+		}
 		fields := strings.Split(line, " ")
 		if len(fields) != 6 || fields[0] != "lan" || !lanDevice.MatchString(fields[1]) || excludedDevice.MatchString(fields[1]) {
 			return LANReport{}, invalid
@@ -242,6 +258,13 @@ func parseLAN(raw []byte, pin string, scope []string) (LANReport, error) {
 			return LANReport{}, errors.New("too many LAN entrances")
 		}
 		r.Samples = append(r.Samples, contract.NetworkSample{Gateway: host, MAC: mac.String(), CIDR: cidr, Role: "lan", Source: source})
+	}
+	// Only the exact interface that accepted the trusted SSH connection
+	// can advertise its TCP fallback port; other LAN entrances do not.
+	for i := range r.Samples {
+		if r.Samples[i].Gateway == endpoint {
+			r.Samples[i].TCPProbePort = port
+		}
 	}
 	slices.SortFunc(r.Samples, func(a, b contract.NetworkSample) int { return strings.Compare(a.Gateway, b.Gateway) })
 	for _, cidr := range scope {

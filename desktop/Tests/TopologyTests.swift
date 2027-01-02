@@ -166,6 +166,10 @@ import Foundation
         var cacheReading=r
         cacheReading.recordRoutes([cached])
         precondition(!cacheReading.publicPathConflict && cacheReading.runtime == .split)
+        cache.table=parent+"\n198.18.0.17 link#8 UHW3Ig utun7 5"
+        precondition(cacheProbe.sample(plan,.google,includeSkipped:true)?.milliseconds==43,
+                     "kernel-managed expiring clone hid the verified public path")
+        cache.table=parent+"\n"+clone
         let cacheRequests=cache.requests
         for bad in ["198.18.0.17 link#8 UHS utun7","198.18.0.17 link#9 UHWIig utun7",
                     "198.18.0.17 link#8 UHWIig en0","198.18.0.17 link#8 UHRWIig utun7",
@@ -345,7 +349,13 @@ import Foundation
         manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:clonedLAN,acceptRoutes:true,via:"utun7")
         precondition(manual.receivedLAN==[profile.officeCIDR],"kernel-cloned host caches hid installed LAN")
         precondition(RouteMap(manual,profile:profile).subnet == .tunnel && !manual.hasRemoteLAN,"received LAN did not stay independent of probe address")
-        for row in ["192.168.50.15 link#9 UHWIi utun7","192.168.50.15 link#8 UHS utun7",
+        let expiringLAN="192.168.50/24 link#8 UCS utun7\n192.168.50.2 link#8 UHW3I utun7 5\n192.168.50.15 link#8 UHWIi utun7"
+        manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:expiringLAN,acceptRoutes:true,via:"utun7")
+        precondition(manual.receivedLAN==[profile.officeCIDR],"released kernel clone hid the LAN")
+        precondition(manual.tailnet.authorizedRouter(profile.officeGateway,cidr:profile.officeCIDR,peerID:profile.exitID,peerIP:profile.exitIP,via:"utun7"),
+                     "released kernel clone blocked registered router")
+
+        for row in ["192.168.50.15 link#9 UHW3I utun7 5","192.168.50.15 link#8 UHWS3I utun7 5","192.168.50.15 link#8 UHRW3I utun7 5","192.168.50.15 link#8 UHW3I en0 5","192.168.50.15 link#9 UHWIi utun7","192.168.50.15 link#8 UHS utun7",
                     "192.168.50.15 link#8 UHWIi en0","192.168.50.15 link#8 UHRWIi utun7",
                     "192.168.50.15 link#8 UHWIi utun7\n192.168.50.15 link#8 UHWIi utun7"] {
             manual.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:"192.168.50/24 link#8 UCS utun7\n"+row,acceptRoutes:true,via:"utun7")
@@ -497,6 +507,31 @@ import Foundation
         let withRouter=ProbePlan(manual,epoch:2)!
         precondition(withRouter.target(.base)==router && withRouter.target(.lan)==router)
         precondition(probe.sample(withRouter,router)?.milliseconds==3.2)
+        // The approved gateway may deny ICMP while its verified management
+        // port is reachable. TCP is measured only on that exact endpoint.
+        evidence["routerTCPPort"]=2222;manual.genericProfile=try generic()
+        let tcpPlan=ProbePlan(manual,epoch:2)!
+        let tcpProbe=PathProbe(run:{fake.run($0,$1,$2)},connectTCP:{ip,device,port in
+            precondition(ip==profile.officeGateway && device=="utun7" && port==2222)
+            fake.tcpRequests+=1
+            return 37
+        })
+        precondition(tcpProbe.sample(tcpPlan,router)?.transport == .icmp && fake.tcpRequests==0)
+        fake.pingBlocked=true
+        let tcpSample=tcpProbe.sample(tcpPlan,router)!
+        precondition(tcpSample.transport == .tcp && tcpSample.label=="TCP 37 ms" && fake.tcpRequests==1)
+        let topologyBefore=RouteMap(manual,profile:profile).links
+        manual.recordRoutes([tcpSample])
+        precondition(RouteMap(manual,profile:profile).links==topologyBefore,
+                     "latency sample changed verified topology geometry")
+
+        precondition(!tcpSample.fresh(withRouter,at:tcpSample.at),"changed port reused stale timing")
+        precondition(tcpProbe.sample(withRouter,router)?.milliseconds==nil && fake.tcpRequests==1,"guessed an unauthorized TCP port")
+        var badRouter=manual;badRouter.subnet="en0"
+        precondition(ProbePlan(badRouter,epoch:2)?.target(.lan)==nil,"wrong route admitted TCP fallback")
+        fake.pingBlocked=false
+        evidence["routerTCPPort"]=nil;manual.genericProfile=try generic()
+
         fake.viaTunnel=false
         evidence=splitEvidence
         r.tailnet=try ts(online:true,accept:true)
@@ -677,6 +712,7 @@ private final class FakeProbe:@unchecked Sendable {
     let lock=NSLock()
     var active=0,peak=0,pings=0
     var drift=false,failure=false,viaTunnel=false,changePublisher=false
+    var pingBlocked=false,tcpRequests=0
     var requests=0,direct=false
     var badCertificate=false,driftGateway=false,changeExit=false,targetGateway=""
     var address="1.1.1.8",v6="utun7"
@@ -715,6 +751,7 @@ private final class FakeProbe:@unchecked Sendable {
             Thread.sleep(forTimeInterval:0.04)
             lock.lock();active-=1;lock.unlock()
             if file=="/sbin/ping" {
+                if pingBlocked {return (2,"Destination Port Unreachable")}
                 if args.last=="192.168.77.1" {
                     precondition(args.contains("en0") && args.contains("-b"))
                     if reroute {neighbor+="\ngateway: 192.168.77.9"}

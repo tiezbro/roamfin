@@ -61,7 +61,7 @@ func (b BaseNetwork) validateIdentity() error {
 	id := b.Identity
 	if id == nil {
 		for _, s := range b.Samples {
-			if s.CIDR != "" || s.Role != "" || s.Source != "" {
+			if s.CIDR != "" || s.Role != "" || s.Source != "" || s.TCPProbePort != 0 {
 				return errors.New("entrance evidence requires a network identity")
 			}
 		}
@@ -112,6 +112,9 @@ func (b BaseNetwork) validateIdentity() error {
 				return errors.New("SSH entrance requires a pinned router")
 			}
 		case "physical", "legacy":
+			if s.TCPProbePort != 0 {
+				return errors.New("TCP probe requires a pinned SSH entrance")
+			}
 		default:
 			return errors.New("unknown entrance source")
 		}
@@ -120,4 +123,47 @@ func (b BaseNetwork) validateIdentity() error {
 		return errors.New("remote probe requires an explicitly confirmed SSH LAN router")
 	}
 	return nil
+}
+
+// RouterProbe returns the reviewed explicit target, or derives the normal
+// target from a single confirmed entrance. It does not invent a target when
+// there are multiple entrances and never chooses a legacy-only sample.
+func (b BaseNetwork) RouterProbe() (address, cidr string) {
+	id := b.Identity
+	if id == nil {
+		return "", ""
+	}
+	if id.ProbeRouter != "" {
+		if id.ProbeLAN != "" {
+			return id.ProbeRouter, id.ProbeLAN
+		}
+		for _, s := range b.Samples {
+			if s.Gateway == id.ProbeRouter && (s.Source == "dhcp" || s.Source == "interface") {
+				return s.Gateway, s.CIDR
+			}
+		}
+		return "", ""
+	}
+	if !id.Complete || len(b.Samples) != 1 {
+		return "", ""
+	}
+	s := b.Samples[0]
+	if s.Source == "legacy" || s.Gateway == b.ExitIPv4 {
+		return "", ""
+	}
+	return s.Gateway, s.CIDR
+}
+
+// RouterTCPPort is bound to the exact reviewed entrance and LAN, never a
+// guessed service port or arbitrary explicit probe address.
+func (b BaseNetwork) RouterTCPPort(address, cidr string) uint16 {
+	if b.Identity == nil || b.Identity.RouterPin == "" {
+		return 0
+	}
+	for _, s := range b.Samples {
+		if s.Gateway == address && s.CIDR == cidr && (s.Source == "dhcp" || s.Source == "interface") {
+			return s.TCPProbePort
+		}
+	}
+	return 0
 }

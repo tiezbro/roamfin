@@ -752,7 +752,7 @@ struct GenericProfileStatus: Decodable, Sendable {
     let profileLocation:String?
     let identityDigest,locationReason,observedPrefix:String?
     struct ProposedBase: Decodable, Sendable {
-        struct Pair: Decodable, Sendable { let gateway,mac:String }
+        struct Pair: Decodable, Sendable { let gateway,mac:String; let tcpProbePort:UInt16? }
         struct Evidence: Decodable, Sendable { let routerPin,exitPin,probeRouter,probeLan:String? }
         let name,exitId,exitIPv4:String
         let lan:[String]
@@ -760,9 +760,9 @@ struct GenericProfileStatus: Decodable, Sendable {
         let identity:Evidence?
         var details:String {
             let scope=lan.isEmpty ? "无":lan.joined(separator:"、")
-            let pairs=(samples ?? []).map{$0.gateway+" · "+$0.mac}
+            let pairs=(samples ?? []).map{$0.gateway+" · "+$0.mac+($0.tcpProbePort.map{" · TCP "+String($0)} ?? "")}
             let pins=[identity?.routerPin,identity?.exitPin].compactMap{$0}
-            let target=["外部延迟探测 · "+(identity?.probeRouter ?? "无")+(identity?.probeLan.map{" · "+$0} ?? "")]
+            let target=["外部延迟探测 · "+(identity?.probeRouter ?? "自动（唯一可信入口）")+(identity?.probeLan.map{" · "+$0} ?? "")]
             return ([name+" · "+exitId+" · "+exitIPv4,"内网范围 · "+scope] + pairs + target + pins.map{"SSH SHA-256 · "+$0}).joined(separator:"\n")
         }
     }
@@ -830,6 +830,7 @@ struct GenericProfileStatus: Decodable, Sendable {
     let profileObservedGateway:String?
     let profileObservedMac:String?
     let observedInterface,observedSource,trustedRouter,routerLan:String?
+    let routerTCPPort:UInt16?
     let routesCleared,ownedExit,networkPolicy:Bool?
     private(set) var rulesApplied:Bool?
     let networkGeneration:UInt64?
@@ -919,7 +920,7 @@ struct GenericProfileStatus: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ruleCacheKey,ruleDigest,ruleIssued,workerRuleDigest,workerRuleRevision,workerRulesApplied
         case activeUntil, proposedBase, locationObservedAt, identityDigest, locationReason, identityRevision, identityMissing, observedPrefix
-        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, takeoverOffer, pendingTakeover, profileExitId, profileExitIPv4, signedLAN = "profileLan", profileLocation, deviceId, trustedSampleCount, ruleRevision, ruleCount, ruleExpires, ruleSample, directPrefixes, routeCoverage, enrollmentStatus, enrollmentExpires, allowPreservedExit, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, observedInterface, observedSource, trustedRouter, routerLan, routesCleared, rulesApplied, ownedExit, networkPolicy, networkGeneration, routerAlias, exitAlias
+        case protocolVersion = "protocol", profileStatus, profileName, profileMode, profileRole, profileRevision, profileFallback, runtimeState, agentState, agentBuild, takeoverOffer, pendingTakeover, profileExitId, profileExitIPv4, signedLAN = "profileLan", profileLocation, deviceId, trustedSampleCount, ruleRevision, ruleCount, ruleExpires, ruleSample, directPrefixes, routeCoverage, enrollmentStatus, enrollmentExpires, allowPreservedExit, workerObservedAt, agentObservedAt, profileObservedGateway, profileObservedMac, observedInterface, observedSource, trustedRouter, routerLan, routerTCPPort, routesCleared, rulesApplied, ownedExit, networkPolicy, networkGeneration, routerAlias, exitAlias
     }
     // Only reuse the signed list. Worker coverage, ownership, selection and
     // deadlines come from this poll, including negative or missing evidence.

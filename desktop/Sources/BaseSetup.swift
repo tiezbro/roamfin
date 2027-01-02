@@ -288,7 +288,7 @@ private struct SignedMemberSetup: View {
         let exitIPv4: String
         let ruleEndpoint: String
         let lan: [String]?
-        struct Sample:Decodable,Sendable{let gateway:String;let mac:String;let cidr:String?}
+        struct Sample:Decodable,Sendable{let gateway:String;let mac:String;let cidr:String?;let tcpProbePort:UInt16?}
         let samples:[Sample]?
         struct Identity:Decodable,Sendable{let revision:UInt64;let observedAt:Int64;let complete:Bool}
         let identity:Identity?
@@ -398,7 +398,7 @@ private struct SignedMemberSetup: View {
                         Text("管理员签名的可信入口").font(.callout.weight(.medium))
                         ForEach(samples.indices,id:\.self){index in
                             let sample=samples[index]
-                            Text([sample.cidr,sample.gateway,sample.mac].compactMap{$0}.joined(separator:" · ")).font(.callout).textSelection(.enabled)
+                            Text([sample.cidr,sample.gateway,sample.mac,sample.tcpProbePort.map{"TCP "+String($0)}].compactMap{$0}.joined(separator:" · ")).font(.callout).textSelection(.enabled)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
                 }
