@@ -346,13 +346,13 @@ func verifyGenericUpgradeV1(candidate, oldFingerprint string, epoch uint64, toke
 	if e != nil {
 		return e
 	}
-	if old.PolicyEpoch != epoch || rt.BindingFingerprint(old) != oldFingerprint || next.PolicyEpoch != epoch+1 || !rt.SameBindingAuthority(old, next) {
+	if old.PolicyEpoch != epoch || rt.BindingFingerprint(old) != oldFingerprint || next.PolicyEpoch != epoch+1 || !rt.SameBindingCore(old, next) {
 		return errors.New("generic upgrade changes binding authority or baseline")
 	}
 	if token != "" {
 		return verifyIdentityV1(old, next, token)
 	}
-	if old.BaseDigest != next.BaseDigest {
+	if old.BaseDigest != next.BaseDigest || !rt.SameBindingAuthority(old, next) {
 		return errors.New("changed Base requires a reviewed identity proposal")
 	}
 	return verifyProvisionV1(candidate)
@@ -381,7 +381,7 @@ func commitIdentityV1(operation, archive, token, pin string) error {
 	if e != nil {
 		return e
 	}
-	if !rt.SameBindingAuthority(old, next) {
+	if !rt.SameBindingCore(old, next) {
 		return errors.New("replacement authority changed")
 	}
 	u, e := user.LookupId(strconv.FormatUint(uint64(next.UID), 10))
@@ -448,7 +448,7 @@ func prepareRollbackAttestationV1(archive, output string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if current.PolicyEpoch == ^uint64(0) || previous.PolicyEpoch >= current.PolicyEpoch || !rt.SameBindingAuthority(current, previous) {
+	if current.PolicyEpoch == ^uint64(0) || previous.PolicyEpoch >= current.PolicyEpoch || !rt.SameBindingCore(current, previous) {
 		return "", errors.New("archive changes authority or is not an older epoch")
 	}
 	previous.PolicyEpoch = current.PolicyEpoch + 1

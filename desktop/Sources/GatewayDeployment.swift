@@ -197,105 +197,20 @@ struct GatewayDeployment: View {
     }
 }
 
-struct RuleEnrollmentControls: View {
-    @EnvironmentObject private var s: Store
-    @State private var busy=false
-    @State private var message=""
-    private func exportCSR(){
-        let p=NSSavePanel();p.nameFieldStringValue="roamfin-device.csr"
-        guard p.runModal() == .OK,let url=p.url else{return}
-        busy=true
-        Task{
-            let ok=await Task.detached(priority:.utility){
-                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,["request-enrollment"],timeout:15),rc==0,text.hasPrefix("-----BEGIN CERTIFICATE REQUEST-----") else{return false}
-                do {try Data((text+"\n").utf8).write(to:url,options:.withoutOverwriting);return true}catch{return false}
-            }.value
-            busy=false; message=ok ? "设备公钥申请已导出。交给管理员签发；私钥留在本机。" : "未能导出申请，请检查本机已验证配置或文件是否存在。"
-        }
-    }
-    private func chooseEnrollment(){
-        let p=NSOpenPanel()
-        guard p.runModal() == .OK,let url=p.url,
-              let size=(try? url.resourceValues(forKeys:[.fileSizeKey]))?.fileSize,size>0,size<4*1024*1024,
-              let raw=try? Data(contentsOf:url) else{return}
-        let digest=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
-        s.confirm("导入设备签名证书？","仅在签名、发布者、角色、Base Network、端点和本机设备密钥全部匹配后保存。SHA-256："+digest,action:"核验并导入"){
-            busy=true
-            Task{
-                let ok=await Task.detached(priority:.utility){
-                    guard let(rc,_)=try? Local.call(Local.resource("roamfinctl").path,["import-enrollment","--file",url.path,"--digest",digest],timeout:15) else{return false}
-                    return rc==0
-                }.value
-                busy=false;message=ok ? "设备签名证书已验证并保存；可同步规则。" : "证书未保存：签名、权限、有效期或设备绑定不一致。"
-                if ok { s.refresh() }
-            }
-        }
-    }
-    var body: some View {
-        Item("设备证书授权","成员不需要 SSH；仅交换公开申请和签名证书。"){
-            if busy{ProgressView().controlSize(.small)}
-            Button("导出申请…"){exportCSR()}.disabled(busy || s.preview)
-            Button("导入证书…"){chooseEnrollment()}.disabled(busy || s.preview)
-        }
-        if !message.isEmpty{Hint(message).padding(12)}
-    }
-}
-
 struct GatewayAdminControls: View {
     @EnvironmentObject private var s: Store
     @State private var proposalURL:URL?
     @State private var digest=""
     @State private var identity=""
-    @State private var shareRole="team-member"
-    @State private var grantRole="team-member"
-    @State private var deviceKey=""
     @State private var busy=false
-    @State private var message=""
     private func selectProposal(){
         let p=NSOpenPanel()
         guard p.runModal() == .OK,let url=p.url,let n=(try? url.resourceValues(forKeys:[.fileSizeKey]))?.fileSize,n>0,n<65536,
               let raw=try? Data(contentsOf:url) else{return}
         proposalURL=url;digest=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
     }
-    private func perform(_ action:String,extra:[String]){
-        guard s.genericProfile?.administrator == true,!busy,!s.preview,let file=proposalURL,!digest.isEmpty else{return}
-        var args=[action,"--proposal",file.path,"--digest",digest]+extra
-        if !identity.isEmpty{args += ["--identity",identity]}
-        let request=args
-        busy=true
-        Task{
-            let result=await Task.detached(priority:.utility){() -> [String:String]? in
-                guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:50),rc==0 else{return nil}
-                return try? JSONDecoder().decode([String:String].self,from:Data(text.utf8))
-            }.value
-            busy=false
-            if let result{
-                if action=="gateway-grant",let fp=result["deviceKey"]{deviceKey=fp;message="签名已核对并保存。设备指纹："+fp}
-                else{message=action=="gateway-revoke" ? "已取得撤销回执；实际 Tailnet 访问权限仍由其管理端独立控制。" : "签名已核对，文件保存在选定位置。"}
-            }else{message="未取得完整回执。请确认管理员身份、网关计划、SSH 和输出文件；如签发中断，先检查授权状态。"}
-        }
-    }
-    private func share(){
-        let panel=NSSavePanel();panel.nameFieldStringValue="Base-Network.roamfin"
-        guard panel.runModal() == .OK,let url=panel.url else{return}
-        let role=shareRole
-        s.confirm("签名团队配置？",role=="shared-exit" ? "只分享出口，不包含内网范围或可信入口。":"分享当前已批准团队内网范围和可信入口；实际 Tailscale 权限须另行核对。",action:"签名并保存"){
-            perform("gateway-share",extra:["--role",role,"--output",url.path,"--ttl","168h"])
-        }
-    }
-    private func grant(){
-        let open=NSOpenPanel()
-        guard open.runModal() == .OK,let csr=open.url,let n=(try? csr.resourceValues(forKeys:[.fileSizeKey]))?.fileSize,n>0,n<=65536,let raw=try? Data(contentsOf:csr) else{return}
-        let csrDigest=SHA256.hash(data:raw).map{String(format:"%02x",$0)}.joined()
-        let panel=NSSavePanel();panel.nameFieldStringValue="roamfin-enrollment.json"
-        guard panel.runModal() == .OK,let url=panel.url else{return}
-        let role=grantRole
-        s.confirm("授权设备规则证书？","证书绑定所选申请文件的设备公钥和角色，七天后失效；不会增加 LAN 或系统管理权限。申请 SHA-256："+csrDigest+"。",action:"签发并保存"){
-            perform("gateway-grant",extra:["--role",role,"--csr",csr.path,"--csr-digest",csrDigest,"--output",url.path,"--ttl","168h"])
-        }
-    }
     var body:some View{
-        BoxGroup("发布与成员授权",foot:"使用已提交的部署计划，通过固定主机指纹连接发布者。成员无需 SSH。导出的团队配置与证书都在本机验证签名。"){
+        BoxGroup("网关管理",foot:"仅更新经过确认的网络身份；日常无需 SSH 或设备证书。"){
             Item("网关部署计划",proposalURL?.lastPathComponent ?? "尚未选择"){
                 Button("选择计划…"){selectProposal()}.disabled(busy || s.preview)
             }
@@ -318,29 +233,8 @@ struct GatewayAdminControls: View {
                 }.padding(15)
                 Line()
             }
-            Item("共享配置","七天有效；不授予 Tailnet 权限"){
-                Picker("角色",selection:$shareRole){
-                    Text("团队成员").tag("team-member");Text("仅共享出口").tag("shared-exit")
-                }.labelsHidden().frame(width:140)
-                Button("签名导出…"){share()}.disabled(proposalURL==nil || busy || s.preview)
-            }
-            Line()
-            Item("签发设备证书","选择成员导出的 CSR"){
-                Picker("角色",selection:$grantRole){
-                    Text("管理员本机").tag("administrator");Text("团队成员").tag("team-member");Text("仅共享出口").tag("shared-exit")
-                }.labelsHidden().frame(width:140)
-                Button("签发证书…"){grant()}.disabled(proposalURL==nil || busy || s.preview)
-            }
-            Line()
-            Item("撤销规则访问","设备公钥 SHA-256 指纹"){
-                TextField("设备指纹",text:$deviceKey).textFieldStyle(.roundedBorder).frame(width:185)
-                Button("撤销…",role:.destructive){
-                    let key=deviceKey
-                    s.confirm("撤销该设备规则访问？","只撤销指定设备的规则服务权限，不修改 Tailscale ACL 或其他成员。",action:"撤销",danger:true){perform("gateway-revoke",extra:["--device-key",key])}
-                }.disabled(proposalURL==nil || busy || s.preview || deviceKey.wholeMatch(of:#/[a-f0-9]{64}/#)==nil)
-            }
+            Item("网络访问权限","由 Tailscale 统一管理；Base Network Key 加入留待下一迭代。"){Tail("Tailscale")}
             if busy{ProgressView().controlSize(.small).padding(10)}
-            if !message.isEmpty{Hint(message).padding(12)}
         }
     }
 }

@@ -27,7 +27,7 @@ func ParseSession(statusRaw, prefsRaw []byte, targetID, targetIP string) (Sessio
 	if e != nil {
 		return out, e
 	}
-	out.Observation = o
+	out.Observation = ScopeControl(o, prefsRaw)
 	var prefs struct {
 		WantRunning, CorpDNS   bool
 		ExitNodeID, ExitNodeIP string

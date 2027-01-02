@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,13 +53,25 @@ func writeProposal(path string, raw []byte) error {
 	}
 	return f.Close()
 }
+
+// A legacy bound administrator may prepare exactly the rules-only
+// transport replacement against the already pinned management host.
+// Remote plan validation still requires a committed predecessor.
+func gatewayTransportScope(b contract.BaseNetwork, c gs.Config) bool {
+	if b.ID == "" || b.Validate() != nil || b.Identity == nil || b.Identity.RouterPin == "" || b.UsesTeamTransport() || c.Base != b.ID || c.ProfileEndpoint != "" || !c.TeamTransport() {
+		return false
+	}
+	_, e := contract.TeamRuleAddress(c.Endpoint, b.ExitIPv4)
+	return e == nil && strings.Replace(b.RuleEndpoint, "https://", "http://", 1) == c.Endpoint
+}
+
 func (ops modeObservations) remoteCommand(command string, args []string, out io.Writer, now time.Time, bound contract.BaseNetwork) error {
 	var routerPin string
 	if bound.Identity != nil {
 		routerPin = bound.Identity.RouterPin
 	}
 	inScope := func(c gs.Config) bool {
-		return bound.ID == "" || c.Base == bound.ID && c.Endpoint == bound.RuleEndpoint
+		return bound.ID == "" || c.Base == bound.ID && c.Endpoint == bound.RuleEndpoint && c.ProfileEndpoint == bound.ProfileEndpoint || gatewayTransportScope(bound, c)
 	}
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -71,6 +84,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 	config := f.String("config", "", "canonical gateway config")
 	base := f.String("base", "", "Base Network ID")
 	endpoint := f.String("endpoint", "", "rule endpoint")
+	profileEndpoint := f.String("profile-endpoint", "", "team-only profile endpoint")
 	source := f.String("source", "", "source for inline configuration")
 	proposal := f.String("proposal", "", "local private proposal path")
 	digest := f.String("digest", "", "confirmed proposal SHA-256")
@@ -84,7 +98,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 	ctx := context.Background()
 	switch command {
 	case "gateway-account":
-		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || !*create || *proposal != "" || *digest != "" || *base != "" || *endpoint != "" || *source != "" || *config != "" {
+		if *host == "" || *pin == "" || *artifact == "" || *sha == "" || !*create || *proposal != "" || *digest != "" || *base != "" || *endpoint != "" || *profileEndpoint != "" || *source != "" || *config != "" {
 			return errors.New("explicit account confirmation, host and artifact pins required")
 		}
 		image, e := localArtifact(*artifact)
@@ -114,7 +128,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 		var raw []byte
 		var e error
 		if *config != "" {
-			if *base != "" || *endpoint != "" || *source != "" {
+			if *base != "" || *endpoint != "" || *profileEndpoint != "" || *source != "" {
 				return errors.New("choose either canonical file or inline OpenClash config")
 			}
 			raw, e = safeRead(*config)
@@ -129,7 +143,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 			if *source != "openclash" {
 				return errors.New("inline config supports OpenClash only")
 			}
-			c = gs.Config{Schema: 1, Base: *base, Endpoint: *endpoint, Source: *source, TTLSeconds: 3600, IntervalSeconds: 60}
+			c = gs.Config{Schema: 1, Base: *base, Endpoint: *endpoint, ProfileEndpoint: *profileEndpoint, Source: *source, TTLSeconds: 3600, IntervalSeconds: 60}
 			if e = c.Validate(); e != nil {
 				return e
 			}
@@ -151,6 +165,9 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 		if e != nil {
 			return e
 		}
+		if gatewayTransportScope(bound, c) && p.Plan.Previous == nil {
+			return errors.New("transport migration requires committed predecessor")
+		}
 		raw, e = json.Marshal(p)
 		if e != nil {
 			return e
@@ -164,7 +181,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"status": "proposal-only", "digest": d, "taskId": p.Plan.Task, "expires": p.Plan.Expires})
 	case "gateway-apply", "gateway-status":
-		if *create || *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *base != "" || *endpoint != "" || *source != "" || *digest == "" {
+		if *create || *host != "" || *pin != "" || *artifact != "" || *sha != "" || *config != "" || *base != "" || *endpoint != "" || *profileEndpoint != "" || *source != "" || *digest == "" {
 			return errors.New("gateway-apply requires saved proposal and confirmed digest")
 		}
 		raw, e := safeRead(*proposal)
@@ -179,7 +196,7 @@ func (ops modeObservations) remoteCommand(command string, args []string, out io.
 		if e != nil || d != *digest {
 			return errors.New("proposal digest changed")
 		}
-		if !inScope(p.Plan.Config) {
+		if !inScope(p.Plan.Config) || gatewayTransportScope(bound, p.Plan.Config) && p.Plan.Previous == nil {
 			return errors.New("gateway outside authorized Base")
 		}
 		if routerPin != "" && routerPin != p.Host.Fingerprint {

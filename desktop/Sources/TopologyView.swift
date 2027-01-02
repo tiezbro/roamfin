@@ -150,11 +150,12 @@ struct TopologyView:View {
         case .lan:"内网访问"
         }
     }
-    private func timing(_ point:Point,_ sample:PathSample?,now:Date)->String? {
+    private func timing(_ point:Point,_ sample:PathSample?,historical:PathSample?,now:Date)->String? {
         guard point != .mac && point != .link else{return nil}
         if (point == .china && r.routeFaults.contains(.domestic)) ||
             (point == .internet && r.routeFaults.contains(.foreign)) {return "正在复核"}
         if let sample {return sample.label}
+        if let historical {return "上次 "+historical.label}
         if let plan,let target=plan.target(point) {
             if !target.isRouter,let sample=samples.first(where:{$0.target==target && $0.matchesDisplay(plan,at:now)}),
                let branch=sample.branch,branch != (point == .china ? .domestic:.foreign) {return "目标走其他路径"}
@@ -178,11 +179,12 @@ struct TopologyView:View {
             return r.receivedLAN.first ?? ""
         }
     }
-    private func node(_ item:Point,_ width:CGFloat,_ map:RouteMap,_ sample:PathSample?,now:Date)->some View{
+    private func node(_ item:Point,_ width:CGFloat,_ map:RouteMap,_ sample:PathSample?,historical:PathSample?,now:Date)->some View{
         let selectedHere=selected==item
         let failed=sample?.failed==true
         let label=map.status(item,in:r)
-        let latency=timing(item,sample,now:now)
+        let latency=timing(item,sample,historical:historical,now:now)
+        let displayed=sample ?? historical
         return Button{selected=item} label:{
             VStack(spacing:3) {
                 Image(systemName:item.icon).font(.system(size:17)).frame(height:21)
@@ -197,14 +199,14 @@ struct TopologyView:View {
                 .shadow(color:.black.opacity(0.04),radius:4,y:2)
                 .overlay(RoundedRectangle(cornerRadius:14).fill(selectedHere ? Color.accentColor.opacity(0.07) : .clear))
                 .overlay(RoundedRectangle(cornerRadius:14).stroke(failed ? Color.red:selectedHere ? .accentColor:.hair,lineWidth:selectedHere ? 1.3:0.7))
-        }.buttonStyle(.plain).help([targetName(item),label,sample.map{$0.transport == .tcp ? "TCP 连接耗时":$0.target.isRouter ? "ICMP RTT":"HTTPS"},latency,sample.map{"上次采样 "+$0.at.formatted(date:.omitted,time:.standard)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
+        }.buttonStyle(.plain).help([targetName(item),label,displayed.map{$0.transport == .tcp ? "TCP 连接耗时":$0.target.isRouter ? "ICMP RTT":"HTTPS"},latency,displayed.map{"上次采样 "+$0.at.formatted(date:.omitted,time:.standard)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
             .accessibilityLabel([title(item),label,latency].compactMap{$0}.joined(separator:"，"))
             .accessibilityAddTraits(selectedHere ? .isSelected:[])
     }
     private func legend(_ name:String,_ color:Color)->some View {
         HStack(spacing:5){Capsule().fill(color).frame(width:14,height:2);Text(name)}
     }
-    private func detail(_ map:RouteMap,_ sample:PathSample?,now:Date)->some View {
+    private func detail(_ map:RouteMap,_ sample:PathSample?,historical:PathSample?,now:Date)->some View {
         let failed=sample?.failed==true
         let nodes=map.path(to:selected)
         let path=nodes.first == .mac ? nodes.map(title).joined(separator:" → "):"路径待确认"
@@ -224,7 +226,7 @@ struct TopologyView:View {
             }
             Spacer(minLength:0)
             VStack(alignment:.trailing,spacing:5){
-                if let latency=timing(selected,sample,now:now) {
+                if let latency=timing(selected,sample,historical:historical,now:now) {
                     Text(latency).monospacedDigit().fontWeight(.medium).foregroundStyle(failed ? Color.red:.primary)
                 }
                 Button(selected.page.rawValue+" ›"){s.page=selected.page}.buttonStyle(.link).font(.callout)
@@ -239,13 +241,15 @@ struct TopologyView:View {
                 byPoint[point]=map.sample(for:point,from:samples,plan:plan,now:now)
             }
         }
+        var historical=[Point:PathSample]()
+        for point in Point.allCases where byPoint[point]==nil {historical[point]=map.historicalSample(for:point,from:samples,in:r,now:now)}
         var failures=Set(r.routeFaults.map{$0 == .domestic ? Point.china:.internet})
         if r.lanConflict || map.lanFailure != nil {failures.insert(.lan)}
         return BoxGroup("网络拓扑"){
             GeometryReader { geo in
                 LinkArt(map:map,selection:selected,failures:failures,visible:active).equatable()
                 ForEach(Point.allCases,id:\.self){pt in
-                    node(pt,geo.size.width,map,byPoint[pt],now:now).position(pt.location(geo.size))
+                    node(pt,geo.size.width,map,byPoint[pt],historical:historical[pt],now:now).position(pt.location(geo.size))
                 }
             }.frame(height:184).background(Color.secondary.opacity(0.026))
             HStack(spacing:14){
@@ -257,7 +261,7 @@ struct TopologyView:View {
                 Text("动画仅表示路径方向")
             }.foregroundStyle(.secondary).font(.system(size:11.5)).padding(.horizontal,17).padding(.vertical,8)
             Divider().opacity(0.65)
-            detail(map,byPoint[selected],now:now)
+            detail(map,byPoint[selected],historical:historical[selected],now:now)
         }
     }
     var body:some View {

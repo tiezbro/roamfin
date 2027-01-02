@@ -78,6 +78,21 @@ import Foundation
         }
         let original=evidence
         let measured=values.first{$0.target == .google}!
+        // A temporary loss of route authority preserves a clearly marked
+        // historical value, never current evidence. A different network excludes it.
+        let history=PathSample(plan:plan,target:.google,ip:"8.8.8.8",interface:plan.tunnel,at:measured.at,milliseconds:43)
+        var gap=r
+        evidence["workerObservedAt"]=now-50
+        gap.genericProfile=try generic()
+        evidence=original
+        precondition(ProbePlan(gap,epoch:2)==nil)
+        precondition(map().historicalSample(for:.internet,from:[history],in:gap,now:history.at)?.label=="43 ms")
+        precondition(history.historicalMatch(.internet,in:gap,at:history.at))
+        gap.mac="02:00:00:00:00:01"
+        precondition(!history.historicalMatch(.internet,in:gap,at:history.at))
+        gap=r;gap.physicalPrefix="192.168.78.0/24"
+        precondition(!history.historicalMatch(.internet,in:gap,at:history.at))
+
         for i in 1...5 {
             evidence["ruleRevision"]=7+i
             evidence["ruleExpires"]=now+3600+Int64(i)

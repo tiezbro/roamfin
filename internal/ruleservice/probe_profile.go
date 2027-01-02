@@ -77,6 +77,29 @@ func ProbeLocalProfile(ctx context.Context, u identity.User, o identity.Observat
 		return ProbeResult{}, errors.New("profile or account not verified")
 	}
 	pub := ed25519.PublicKey(p.Binding.PublisherKey)
+	if p.Base.UsesTeamTransport() {
+		r := ProbeResult{Protocol: 1, TCP: "unreachable", Enrollment: "tailnet-managed", Rules: "unavailable-or-untrusted"}
+		c, err := NewTeamClient(u, o, p.Base)
+		if err != nil {
+			return r, nil
+		}
+		defer c.http.CloseIdleConnections()
+		raw, err := c.fetch(ctx)
+		if err != nil {
+			return r, nil
+		}
+		r.TCP = "reachable"
+		v, err := contract.VerifyRules(raw, pub, p.Base.ID, 0, now)
+		if err != nil {
+			r.Rules = "invalid-signature-or-expiry"
+			return r, nil
+		}
+		r.Rules = "verified"
+		r.Revision = v.Revision
+		r.Expires = v.Expires
+		return r, nil
+	}
+
 	status, _ := LocalEnrollmentStatus(st.Dir, pub, p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 	c, err := EnrolledClient(st.Dir, pub, p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
 	if err == nil {

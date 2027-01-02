@@ -72,7 +72,7 @@ func (p Profile) verifiedGrant(now time.Time, historic bool) (contract.TeamProfi
 }
 
 func (p Profile) validateStructure(uid uint32, observed identity.Observation, now time.Time, historic bool) error {
-	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.TailnetID) != nil || p.Base.ExitID == observed.DeviceID || p.Base.ExitIPv4 == observed.IPv4.String() {
+	if p.Schema != Schema || p.Base.Validate() != nil || p.Base.ID != p.Binding.BaseID || !observed.Online || !observed.IPv4.IsValid() || p.Binding.Validate(uid, observed.DeviceID, observed.BindingID(p.Base.UsesTeamTransport())) != nil || p.Base.ExitID == observed.DeviceID || p.Base.ExitIPv4 == observed.IPv4.String() {
 		return errors.New("profile or local identity invalid")
 	}
 	if len(p.LocalSamples) > len(p.Base.Samples) || p.Base.Identity != nil && (p.Base.Identity.ObservedAt > now.Unix() || len(p.LocalSamples) != 0) {
@@ -152,7 +152,7 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 	local := []contract.NetworkSample{}
 	preferences := Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}
 	if prior != nil {
-		if e = checkTeamUpdate(*prior, t); e != nil {
+		if e = checkTeamUpdate(*prior, t); e != nil && (prior.Base.UsesTeamTransport() || !t.MemberBase().UsesTeamTransport()) {
 			return result, e
 		}
 		if t.Identity == nil && len(prior.LocalSamples) > 0 && slices.Equal(prior.Base.LAN, t.LAN) {
@@ -167,8 +167,13 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 	base := t.MemberBase()
 	base.Samples = mergeSamples(t.Samples, local)
 	result = Profile{Schema: Schema, Base: base,
-		Binding:     contract.LocalBinding{Schema: contract.Schema, BaseID: t.BaseID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: t.Role, PublisherKey: append([]byte(nil), pinned...)},
+		Binding:     contract.LocalBinding{Schema: contract.Schema, BaseID: t.BaseID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.BindingID(base.UsesTeamTransport()), Role: t.Role, PublisherKey: append([]byte(nil), pinned...)},
 		Preferences: preferences, TeamDocument: append([]byte(nil), document...), TeamRevision: t.Revision, TeamExpires: t.Expires, LocalSamples: local}
+	if prior != nil && !prior.Base.UsesTeamTransport() && result.Base.UsesTeamTransport() {
+		if !transportChange(*prior, result, o, now) {
+			return Profile{}, errors.New("member transport migration changed authority or scope")
+		}
+	}
 	return result, result.Validate(uid, o, now)
 }
 
@@ -176,7 +181,7 @@ func Join(document []byte, pinned ed25519.PublicKey, expectedBase string, uid ui
 // resurrect an older identity or replace pinned hosts under that authority.
 func checkTeamUpdate(prior Profile, t contract.TeamProfile) error {
 	b := prior.Base
-	if t.Role != prior.Binding.Role || t.ExitID != b.ExitID || t.ExitIPv4 != b.ExitIPv4 || t.RuleEndpoint != b.RuleEndpoint {
+	if t.Role != prior.Binding.Role || t.ExitID != b.ExitID || t.ExitIPv4 != b.ExitIPv4 || t.RuleEndpoint != b.RuleEndpoint || t.ProfileEndpoint != b.ProfileEndpoint {
 		return errors.New("role, exit or endpoint changed; rebind explicitly")
 	}
 	old, next := b.Identity, t.Identity

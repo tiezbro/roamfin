@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"time"
 
@@ -89,4 +91,41 @@ func ProbePublished(ctx context.Context, dir, base, endpoint string, now time.Ti
 		return result, errors.New("unexpected running publisher response")
 	}
 	return Health{v.Revision, v.Source, hex.EncodeToString(pub)}, nil
+}
+
+// ProbeTeamPublished verifies the running local Tailnet listener and signed
+// artifact without provisioning a test credential. It is never proof of an
+// external peer's team access; that needs the separate real-client matrix.
+func ProbeTeamPublished(ctx context.Context, dir, base, endpoint string, now time.Time) (Health, error) {
+	pub, e := PublisherPublicKey(dir)
+	if e != nil {
+		return Health{}, e
+	}
+	u, e := url.Parse(endpoint)
+	if e != nil {
+		return Health{}, e
+	}
+	raw, e := readPrivate(dir, "current.json", contract.MaxWire)
+	if e != nil {
+		return Health{}, e
+	}
+	expected, e := contract.VerifyRules(raw, pub, base, 0, now)
+	if e != nil {
+		return Health{}, e
+	}
+	d := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(u.Hostname())}}
+	c, e := newTeamClient(endpoint, u.Hostname(), d.DialContext)
+	if e != nil {
+		return Health{}, e
+	}
+	defer c.http.CloseIdleConnections()
+	raw, e = c.fetch(ctx)
+	if e != nil {
+		return Health{}, e
+	}
+	got, e := contract.VerifyRules(raw, pub, base, 0, now)
+	if e != nil || got.Revision < expected.Revision {
+		return Health{}, errors.New("unexpected running publisher response")
+	}
+	return Health{got.Revision, got.Source, hex.EncodeToString(pub)}, nil
 }

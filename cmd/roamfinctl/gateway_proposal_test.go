@@ -58,3 +58,27 @@ func TestSavedGatewayProposalRejectsReplayAndExpiryBeforeSSH(t *testing.T) {
 		}
 	}
 }
+
+func TestTransportProposalOnlyExistingPinnedRules(t *testing.T) {
+	b := contract.BaseNetwork{Schema: 1, ID: "00000000000000000000000000000001", Name: "Fixture", ExitID: "nExampleGateway", ExitIPv4: "100.101.102.1", RuleEndpoint: "https://100.101.102.1:18443/v1/rules", Engine: "openclash", LAN: []string{"192.168.50.0/24"}, Identity: &contract.NetworkIdentity{Version: 1, Revision: 1, ObservedAt: 1000, RouterPin: strings.Repeat("a", 64), Complete: true}}
+	c := gs.Config{Schema: 1, Base: b.ID, Endpoint: "http://100.101.102.1:18443/v1/rules", Source: "openclash", TTLSeconds: 3600, IntervalSeconds: 60}
+	if !gatewayTransportScope(b, c) {
+		t.Fatal("exact rules migration rejected")
+	}
+	for _, change := range []func(*gs.Config){
+		func(c *gs.Config) { c.Endpoint = "http://100.101.102.2:18443/v1/rules" },
+		func(c *gs.Config) { c.Endpoint = "http://100.101.102.1:18444/v1/rules" },
+		func(c *gs.Config) { c.ProfileEndpoint = "http://100.101.102.1:18444/v1/profile" },
+		func(c *gs.Config) { c.Base = strings.Repeat("b", 32) },
+	} {
+		q := c
+		change(&q)
+		if gatewayTransportScope(b, q) {
+			t.Fatal("proposal expands existing gateway")
+		}
+	}
+	b.Identity.RouterPin = ""
+	if gatewayTransportScope(b, c) {
+		t.Fatal("migration requires known host pin")
+	}
+}

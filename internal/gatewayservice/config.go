@@ -31,6 +31,7 @@ type Config struct {
 	Schema          int    `json:"schema"`
 	Base            string `json:"baseId"`
 	Endpoint        string `json:"endpoint"`
+	ProfileEndpoint string `json:"profileEndpoint,omitempty"`
 	Source          string `json:"source"`
 	Direct          string `json:"direct,omitempty"`
 	Exceptions      string `json:"exceptions,omitempty"`
@@ -40,7 +41,30 @@ type Config struct {
 	IntervalSeconds int    `json:"intervalSeconds"`
 }
 
+func (c Config) TeamTransport() bool {
+	u, e := url.Parse(c.Endpoint)
+	if e != nil {
+		return false
+	}
+	_, e = contract.TeamRuleAddress(c.Endpoint, u.Hostname())
+	return e == nil
+}
 func (c Config) Bind() (string, error) {
+	if c.TeamTransport() {
+		u, _ := url.Parse(c.Endpoint)
+		address, e := contract.TeamRuleAddress(c.Endpoint, u.Hostname())
+		if e == nil && c.ProfileEndpoint == "" {
+			return address, nil
+		}
+		member, m := contract.TeamProfileAddress(c.ProfileEndpoint, u.Hostname())
+		if e != nil || m != nil || address == member {
+			return "", errors.New("required separate team metadata grant port")
+		}
+		return address, nil
+	}
+	if c.ProfileEndpoint != "" {
+		return "", errors.New("unexpected legacy profile endpoint")
+	}
 	if e := contract.ValidateRuleEndpoint(c.Endpoint); e != nil {
 		return "", e
 	}

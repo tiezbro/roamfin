@@ -8,7 +8,7 @@ import (
 func makeStatus(user int, ip string) map[string]any {
 	return map[string]any{"BackendState": "Running", "AuthURL": "not-retained",
 		"Self":           map[string]any{"ID": "nExampleLocal", "UserID": user, "Online": true, "TailscaleIPs": []string{ip, "fd7a:115c:a1e0::1"}},
-		"CurrentTailnet": map[string]any{"Name": "example.invalid", "MagicDNSSuffix": "example.invalid"}}
+		"CurrentTailnet": map[string]any{"Name": "example.invalid", "MagicDNSSuffix": "example.invalid", "StableID": "tailnet1"}}
 }
 func parse(t *testing.T, m map[string]any) (Observation, error) {
 	t.Helper()
@@ -16,7 +16,8 @@ func parse(t *testing.T, m map[string]any) (Observation, error) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return ParseStatus(raw)
+	o, e := ParseStatus(raw)
+	return ScopeControl(o, []byte(`{"ControlURL":"https://controlplane.tailscale.com"}`)), e
 }
 func TestStableObservation(t *testing.T) {
 	a, e := parse(t, makeStatus(1, "100.101.102.10"))
@@ -38,11 +39,20 @@ func TestStableObservation(t *testing.T) {
 		t.Fatal("different account reused identity")
 	}
 	m := makeStatus(1, "100.101.102.10")
-	m["CurrentTailnet"] = map[string]any{"Name": "other.invalid", "MagicDNSSuffix": "other.invalid"}
+	m["CurrentTailnet"] = map[string]any{"Name": "other.invalid", "MagicDNSSuffix": "other.invalid", "StableID": "tailnet1"}
 	d, e := parse(t, m)
 	if e != nil || d.TailnetID == a.TailnetID {
 		t.Fatal("changed Tailnet reused identity", e)
 	}
+	if d.BindingID(true) != a.BindingID(true) || a.BindingID(true) == c.BindingID(true) || a.BindingID(true) == "" {
+		t.Fatal("display name changed stable binding, or account identity collapsed")
+	}
+	m["Self"].(map[string]any)["ID"] = "nOtherNode"
+	other, e := parse(t, m)
+	if e != nil || other.BindingID(true) == a.BindingID(true) {
+		t.Fatal("different node reused stable binding")
+	}
+
 }
 func TestFailClosed(t *testing.T) {
 	for _, ip := range []string{"", "100.100.100.100", "192.168.50.2", "fd7a:115c:a1e0::2", "bad"} {
@@ -194,5 +204,25 @@ func TestReleaseOfflineExactSelectionOnly(t *testing.T) {
 		if (e == nil) != (tc == "offline") || (calls == 1) != (tc == "offline") {
 			t.Fatal(tc, calls, e)
 		}
+	}
+}
+
+func TestStableAuthorityRequiresControlPlane(t *testing.T) {
+	m := makeStatus(1, "100.101.102.10")
+	raw, _ := json.Marshal(m)
+	o, _ := ParseStatus(raw)
+	if o.BindingID(true) != "" {
+		t.Fatal("unscoped identity accepted")
+	}
+	a := ScopeControl(o, []byte(`{"ControlURL":"https://control.example"}`))
+	b := ScopeControl(o, []byte(`{"ControlURL":"https://other.example"}`))
+	if a.BindingID(true) == "" || a.BindingID(true) == b.BindingID(true) {
+		t.Fatal("authority crossed control planes")
+	}
+	delete(m["CurrentTailnet"].(map[string]any), "StableID")
+	raw, _ = json.Marshal(m)
+	o, _ = ParseStatus(raw)
+	if ScopeControl(o, []byte(`{"ControlURL":"https://control.example"}`)).BindingID(true) != "" {
+		t.Fatal("missing stable tailnet identity accepted")
 	}
 }

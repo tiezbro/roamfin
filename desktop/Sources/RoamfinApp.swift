@@ -18,7 +18,7 @@ struct Dashboard:View{
     }
     private func service(_ name:String,_ health:ServiceHealth)->some View {
         StatusText(name,health == .normal ? .green:health == .failed ? .red:.gray)
-            .fixedSize().help(name+" · "+health.rawValue+"。仅表示服务状态，实际模式见概览。")
+            .fixedSize().help(name+" · "+health.rawValue+"。结合实际生效路径判断；待命表示当前模式不需要该服务。")
             .accessibilityLabel(name+"，"+health.rawValue)
             .accessibilityIdentifier("overview.service."+name)
     }
@@ -74,8 +74,8 @@ struct Dashboard:View{
                     if s.page == .overview {
                         ToolbarItem(placement:.primaryAction){
                             HStack(spacing:13){
-                                service("自动切换服务",s.last.agentHealth)
-                                service("分流服务",s.last.workerHealth)
+                                service("自动切换服务",s.last.agentDisplayHealth)
+                                service("分流服务",s.last.splitDisplayHealth)
                             }
                         }.sharedBackgroundVisibility(.hidden)
                         ToolbarSpacer(.fixed,placement:.primaryAction)

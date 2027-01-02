@@ -3,6 +3,7 @@
 package ruleservice
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
@@ -181,6 +182,9 @@ func signCandidate(dir, base string, now time.Time, renewBefore time.Duration, b
 // allowlisted member profile. The revision counter is advanced before
 // returning, so a failed export may skip a number but cannot reuse it.
 func SignTeamDocument(dir string, p contract.TeamProfile, now time.Time) ([]byte, error) {
+	return signTeamDocument(dir, p, now, nil)
+}
+func signTeamDocument(dir string, p contract.TeamProfile, now time.Time, expected []byte) ([]byte, error) {
 	if e := privateDir(dir); e != nil {
 		return nil, e
 	}
@@ -197,6 +201,12 @@ func SignTeamDocument(dir string, p contract.TeamProfile, now time.Time) ([]byte
 		return nil, errors.New("share generation busy")
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if expected != nil {
+		current, e := readPrivate(dir, teamProfileFilename(p.Role), contract.MaxWire)
+		if e != nil || !bytes.Equal(current, expected) {
+			return nil, errors.New("team profile changed before renewal")
+		}
+	}
 	var floor uint64
 	raw, e := readPrivate(dir, "team-revision", 64)
 	if e == nil {
@@ -242,6 +252,11 @@ func SignTeamDocument(dir string, p contract.TeamProfile, now time.Time) ([]byte
 	if e == nil {
 		defer df.Close()
 		_ = df.Sync()
+	}
+	if p.MemberBase().UsesTeamTransport() {
+		if e = atomicPrivate(dir, teamProfileFilename(p.Role), wire); e != nil {
+			return nil, e
+		}
 	}
 	return wire, nil
 }

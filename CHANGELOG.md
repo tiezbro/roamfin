@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.8 — Simpler rule access and reliable migration (controlled preview)
+
+- Remove duplicate device-certificate enrollment from ordinary rule access; use the existing authenticated Tailnet connection and preserve signed artifacts.
+- Migrate the existing network without changing its identity, approved scope or selected mode. Retain verified recovery of the prior installation on failure.
+- Distinguish effective network health from process availability and retain clearly labeled historical measurements for the same path.
+- Keep the controlled-preview scope: no new Key-based joining or multiple Base Networks; production acceptance is measured separately.
+
 ## v0.2.7 — On-demand latency measurements (controlled preview)
 
 - Measure once on the first verified mode, an actual mode change and explicit toolbar refresh, instead of periodic probing.

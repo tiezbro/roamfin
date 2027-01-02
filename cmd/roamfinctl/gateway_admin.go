@@ -46,7 +46,7 @@ func (ops modeObservations) remoteAdminCommand(command string, args []string, ou
 		return e
 	}
 	d, e := remote.Digest()
-	if e != nil || d != *digest || remote.Plan.Config.Base != p.Base.ID || remote.Plan.Config.Endpoint != p.Base.RuleEndpoint {
+	if e != nil || d != *digest || remote.Plan.Config.Base != p.Base.ID || remote.Plan.Config.Endpoint != p.Base.RuleEndpoint || remote.Plan.Config.ProfileEndpoint != p.Base.ProfileEndpoint {
 		return errors.New("gateway proposal does not belong to verified profile")
 	}
 	if id := p.Base.Identity; id != nil && id.RouterPin != "" && remote.Host.Fingerprint != id.RouterPin {

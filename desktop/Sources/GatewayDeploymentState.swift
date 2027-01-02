@@ -10,15 +10,24 @@ struct GatewayDeploymentState {
         var pin = ""
         var architecture = "amd64"
 
+        // Rules-only by default. Team metadata and its independent native
+        // grants are designed in the next Base Network iteration.
+        var teamRuleEndpoint:Bool {
+            guard let m=endpoint.wholeMatch(of:#/http:\/\/([0-9.]+):([0-9]+)\/v1\/rules/#),
+                  GatewayDeploymentState.tailAddress(m.1),let port=UInt16(m.2),
+                  port>=1024,String(port)==m.2 else{return false}
+            return true
+        }
         // Match contract.ValidateRuleEndpoint on the original text, before URL normalization.
         func ruleIssue(forDeployment: Bool) -> String? {
             guard baseID.wholeMatch(of:#/[a-f0-9]{32}/#) != nil else {
                 return "网络 ID 需为 32 位小写十六进制字符（0–9、a–f）。"
             }
+            if teamRuleEndpoint {return nil}
             // Go accepts an empty port, query or fragment. Only the scheme ignores case.
             guard let match = endpoint.wholeMatch(of:#/[Hh][Tt][Tt][Pp][Ss]://([0-9.]+)(?::([0-9]*))?/v1/rules\??#?/#),
                   GatewayDeploymentState.tailAddress(match.1) else {
-                return "规则端点请用 https://<Tailscale IPv4>[:端口]/v1/rules，不能使用 DNS 保留地址、账号、参数或片段。"
+                return "规则端点请用受 Tailscale 保护的 http://<Tailscale IPv4>:端口/v1/rules，或兼容旧 HTTPS 端点。不能使用账号、参数或片段。"
             }
             let port = match.2 ?? ""
             if !port.isEmpty {

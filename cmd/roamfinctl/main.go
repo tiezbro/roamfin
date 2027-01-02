@@ -265,6 +265,7 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 					p, e := store.Load(uint32(u.UID), o, now)
 					if e == nil {
 						v.ProfileStatus = "profile-saved"
+						v.TailnetBinding = p.Binding.TailnetID
 						v.ProfileName = p.Base.Name
 						v.ProfileMode = p.Preferences.Mode
 						v.ProfileRole = string(p.Binding.Role)
@@ -286,7 +287,11 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 							v.TrustedSampleCount = &count
 						}
 						v.Location = "waiting"
-						v.Enrollment, v.EnrollmentExpires = ruleservice.LocalEnrollmentStatus(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
+						if p.Base.UsesTeamTransport() {
+							v.Enrollment = "tailnet-managed"
+						} else {
+							v.Enrollment, v.EnrollmentExpires = ruleservice.LocalEnrollmentStatus(store.Dir, ed25519.PublicKey(p.Binding.PublisherKey), p.Base.ID, p.Base.RuleEndpoint, p.Binding.Role, now)
+						}
 						cache := contract.Cache{Dir: store.Dir, BaseID: p.Base.ID, Publisher: ed25519.PublicKey(p.Binding.PublisherKey)}
 						v.RuntimeState = "not-activated"
 						if fp, e := rt.ProfileFingerprint(p.Base, p.Binding); e == nil {
@@ -443,6 +448,31 @@ func (observations modeObservations) run(args []string, out io.Writer, probe ide
 			return e
 		}
 		return json.NewEncoder(out).Encode(map[string]string{"baseId": id})
+	case "prepare-team-migration":
+		if len(args) != 1 {
+			return errors.New("unexpected transport migration arguments")
+		}
+		return observations.prepareTeamMigration(out, probe, now)
+	case "join-team":
+		f := flag.NewFlagSet("join-team", flag.ContinueOnError)
+		f.SetOutput(io.Discard)
+		id := f.String("exit-id", "", "selected Tailscale Base peer")
+		ip := f.String("exit-ip", "", "selected Tailscale peer IPv4")
+		port := f.Uint("rule-port", 18443, "configured private rule port")
+		if e := f.Parse(args[1:]); e != nil || f.NArg() != 0 || *id == "" || *ip == "" || *port < 1024 || *port > 65535 {
+			return errors.New("select an authorized Base peer")
+		}
+		u, o, e := probe()
+		if e != nil {
+			return e
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		p, e := ruleservice.TeamJoin(ctx, u, o, *id, *ip, uint16(*port), now)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(out).Encode(map[string]string{"status": "profile-saved-not-authorized", "name": p.Base.Name, "role": string(p.Binding.Role)})
 	case "request-enrollment", "import-enrollment":
 		return enrollmentCommand(args[0], args[1:], out, probe, now)
 	case "check-rules":

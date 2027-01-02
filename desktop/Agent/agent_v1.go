@@ -116,6 +116,16 @@ func (a *v1Agent) step(ops agentOps) {
 		return
 	}
 	profile, e := a.store.Load(uid, o, now)
+	if e != nil && (!now.Before(a.nextSync) || a.nextSync.Sub(now) > 5*time.Minute) {
+		if prior, err := a.store.RenewalSource(uid, o, now); err == nil && prior.Base.UsesTeamTransport() && prior.Binding.Role != contract.Administrator {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			_, _ = ops.syncRules(ctx, u, o, now)
+			cancel()
+			now = ops.now().UTC()
+			a.nextSync = now.Add(30 * time.Second)
+			profile, e = a.store.Load(uid, o, now)
+		}
+	}
 	if e != nil {
 		a.noLease("profile unavailable")
 		return

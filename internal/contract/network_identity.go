@@ -32,6 +32,20 @@ func (b BaseNetwork) TeamTemplate(role Role) (TeamProfile, error) {
 	}
 	t := TeamProfile{Schema: Schema, BaseID: b.ID, Name: b.Name, Role: role, ExitID: b.ExitID,
 		ExitIPv4: b.ExitIPv4, RuleEndpoint: b.RuleEndpoint, LAN: []string{}}
+	if b.UsesTeamTransport() {
+		if b.ProfileEndpoint == "" {
+			return TeamProfile{}, errors.New("team metadata is not enabled")
+		}
+		if role == TeamMember {
+			if _, e := TeamProfileAddress(b.ProfileEndpoint, b.ExitIPv4); e != nil {
+				return TeamProfile{}, errors.New("team-only profile port not configured")
+			}
+			t.ProfileEndpoint = b.ProfileEndpoint
+		} else {
+			address, _ := TeamRuleAddress(b.RuleEndpoint, b.ExitIPv4)
+			t.ProfileEndpoint = "http://" + address + "/v1/profile"
+		}
+	}
 	if role == TeamMember {
 		t.LAN = append(t.LAN, b.LAN...)
 		t.Samples = append([]NetworkSample(nil), b.Samples...)

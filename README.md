@@ -20,11 +20,17 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.8 preview for controlled testing
+
+Existing Base Network rules can be synchronized through the authenticated Tailscale connection without a separate device certificate. The overview reflects actual path health and preserves the last valid timing. The reviewed migration retains existing authority and mode preferences.
+
+See the [v0.2.8 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.8), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.8-acceptance.md). This is still a controlled preview, not complete field acceptance.
+
 ## v0.2.7 preview for controlled testing
 
 Latency is measured once at the first verified mode, on an actual mode change, or with the toolbar refresh button. There is no periodic latency polling. The overview retains the last measurement for the same verified path, while independent health observations continue to expose actual faults.
 
-See the [v0.2.7 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.7), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.7-acceptance.md). This is a controlled preview, not complete field acceptance.
+See the [v0.2.7 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.7), [release notes](docs/release-v0.2.7.md) and [offline acceptance matrix](docs/v0.2.7-acceptance.md). This is a controlled preview, not complete field acceptance.
 
 ## v0.2.6 preview for controlled testing
 
@@ -61,7 +67,7 @@ The [v0.2.2 preview](https://github.com/tiezbro/roamfin/releases/tag/v0.2.2) ret
 - The overview separates service status from the actual path. When active it measures Baidu and Google HTTPS timings and authorized router RTTs. Missing or conflicting evidence leaves the latency unknown; incomplete split-route coverage and conflicting full-exit paths are reported as degraded, not as active modes. Unbound systems remain read-only.
 - An administrator can stage a clean OpenWrt/Linux rule publisher using a pinned SSH host key, inspect a digest-bound plan, explicitly authorize installation and inspect the independent recovery receipt. It requires an existing authorized Tailscale exit and compatible OpenClash installation; it does not alter their networking policies.
 - Independent signed rule collection, including active OpenClash evidence, trusted local CIDR files and pinned HTTPS sources; last valid snapshots expire rather than being silently renewed on failure.
-- Signed, time-limited team profiles and device-bound mTLS enrollment. Members never need SSH; a shared-exit profile does not grant LAN access. Actual Tailscale permissions remain independent.
+- Signed public IPv4 rule artifacts through the authenticated Tailscale connection, with an explicit rules-only default. Legacy enrollment is migration compatibility. Native Tailscale grants remain the access authority; private team metadata requires independently reviewed member-specific grants.
 - The public DMG and PKG install only the application. Explicit local installation, legacy migration, deactivation, archive and rollback use separately verified candidates; no service starts by installing or opening the public app.
 
 This update is a controlled preview, not complete real-device acceptance. The original v0.2.0 field report completed three of 18 formal scenarios; subsequent candidates add real evidence for recovery and native interaction but do not establish full acceptance of this release. Keep a verified rollback path and your authorized gateway before migrating. See [v0.2.1 verification and remaining scenarios](docs/v0.2.1-acceptance-status.md), [release notes](docs/release-v0.2.2.md), and [v0.2.0 development verification](docs/v0.2-development.md).

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net/url"
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/contract"
@@ -40,6 +41,21 @@ func DecodeAdmin(raw []byte, c Config, now time.Time) (AdminRequest, error) {
 			return r, errors.New("invalid team request")
 		}
 		p := *r.Team
+		if c.TeamTransport() {
+			if c.ProfileEndpoint == "" {
+				return r, errors.New("team metadata publication is not enabled")
+			}
+			expected := c.ProfileEndpoint
+			if p.Role == contract.SharedExit {
+				u, _ := url.Parse(c.Endpoint)
+				address, _ := contract.TeamRuleAddress(c.Endpoint, u.Hostname())
+				expected = "http://" + address + "/v1/profile"
+			}
+			if p.ProfileEndpoint != expected {
+				return r, errors.New("team profile role endpoint differs from configured access boundary")
+			}
+		}
+
 		if p.Role == contract.TeamMember && len(p.Samples) == 0 || p.BaseID != c.Base || p.RuleEndpoint != c.Endpoint || p.Revision != 0 || p.Issued != 0 || p.Expires != 0 {
 			return r, errors.New("invalid team template")
 		}
@@ -50,6 +66,9 @@ func DecodeAdmin(raw []byte, c Config, now time.Time) (AdminRequest, error) {
 			return r, errors.New("team template rejected")
 		}
 	case "grant":
+		if c.TeamTransport() {
+			return r, errors.New("team access is managed by Tailscale")
+		}
 		if r.Team != nil || r.DeviceKey != "" || r.TTLSeconds < 60 || r.TTLSeconds > int(contract.MaxProfileAge/time.Second) || (r.Role != contract.Administrator && r.Role != contract.TeamMember && r.Role != contract.SharedExit) {
 			return r, errors.New("invalid grant")
 		}
@@ -57,6 +76,9 @@ func DecodeAdmin(raw []byte, c Config, now time.Time) (AdminRequest, error) {
 			return r, e
 		}
 	case "revoke":
+		if c.TeamTransport() {
+			return r, errors.New("team access is managed by Tailscale")
+		}
 		b, e := hex.DecodeString(r.DeviceKey)
 		if e != nil || len(b) != 32 || hex.EncodeToString(b) != r.DeviceKey || r.Team != nil || r.Role != "" || r.TTLSeconds != 0 || len(r.CSR) != 0 {
 			return r, errors.New("invalid revoke request")

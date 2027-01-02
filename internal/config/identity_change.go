@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tiezbro/roamfin/internal/contract"
@@ -45,7 +46,7 @@ func sameAuthority(a, b Profile) bool {
 	left.SSHExit, left.SSHRouter = "", ""
 	right.SSHExit, right.SSHRouter = "", ""
 	return reflect.DeepEqual(left, right) && a.Base.ExitID == b.Base.ExitID && a.Base.ExitIPv4 == b.Base.ExitIPv4 &&
-		a.Base.RuleEndpoint == b.Base.RuleEndpoint && a.Base.Engine == b.Base.Engine
+		a.Base.RuleEndpoint == b.Base.RuleEndpoint && a.Base.ProfileEndpoint == b.Base.ProfileEndpoint && a.Base.Engine == b.Base.Engine
 }
 
 // Discovery is scoped by the existing LAN. An administrator may confirm an
@@ -71,7 +72,48 @@ func AllowedLANChange(prior, next Profile) bool {
 	return true
 }
 
+// TeamTransportMigration changes the transport of an existing profile, not
+// its Base, role, publisher, LAN, gateway or user preference.
+func TeamTransportMigration(prior Profile, o identity.Observation, rule, profile string, now time.Time) (Profile, error) {
+	if prior.Binding.Role != contract.Administrator {
+		return Profile{}, errors.New("member migration requires publisher-signed replacement")
+	}
+	next := prior
+	next.Base.RuleEndpoint, next.Base.ProfileEndpoint = rule, profile
+	next.Binding.TailnetID = o.BindingID(true)
+	if !transportChange(prior, next, o, now) {
+		return Profile{}, errors.New("transport migration changed authority or network scope")
+	}
+	return next, nil
+}
+
+func transportChange(prior, next Profile, o identity.Observation, now time.Time) bool {
+	if prior.Base.UsesTeamTransport() || !next.Base.UsesTeamTransport() || prior.Base.RuleEndpoint == "" ||
+		prior.validateStructure(prior.Binding.UID, o, now, true) != nil || next.Validate(prior.Binding.UID, o, now) != nil ||
+		prior.Preferences != next.Preferences || prior.Binding.TailnetID == next.Binding.TailnetID ||
+		prior.Binding.TailnetID != o.TailnetID || next.Binding.TailnetID != o.BindingID(true) ||
+		strings.Replace(prior.Base.RuleEndpoint, "https://", "http://", 1) != next.Base.RuleEndpoint {
+		return false
+	}
+	// All remaining declared profile facts, including management pins,
+	// gateway MAC and CIDR, must be exactly the same.
+	a, b := prior.Base, next.Base
+	b.RuleEndpoint, b.ProfileEndpoint = a.RuleEndpoint, a.ProfileEndpoint
+	l, r := prior.Binding, next.Binding
+	r.TailnetID = l.TailnetID
+	if !reflect.DeepEqual(a, b) || !reflect.DeepEqual(l, r) || !slices.Equal(prior.LocalSamples, next.LocalSamples) {
+		return false
+	}
+	if prior.Binding.Role == contract.Administrator {
+		return true
+	}
+	return next.TeamRevision > prior.TeamRevision
+}
+
 func checkChange(uid uint32, o identity.Observation, prior, next Profile, now time.Time) error {
+	if transportChange(prior, next, o, now) {
+		return nil
+	}
 	if len(next.Base.Samples) == 0 {
 		return errors.New("identity change requires a confirmed LAN entrance")
 	}
@@ -223,7 +265,7 @@ func (s Store) PreparedIdentity(uid uint32, o identity.Observation, oldFP string
 }
 
 func (s Store) replacement(old, next rt.Attestation, o identity.Observation, token string, now time.Time) (Profile, error) {
-	if !rt.SameBindingAuthority(old, next) || old.AllowPreservedExit != next.AllowPreservedExit || old.PolicyEpoch == 0 || old.PolicyEpoch == ^uint64(0) || next.PolicyEpoch != old.PolicyEpoch+1 {
+	if !rt.SameObservedBindingAuthority(old, next, o) || old.AllowPreservedExit != next.AllowPreservedExit || old.PolicyEpoch == 0 || old.PolicyEpoch == ^uint64(0) || next.PolicyEpoch != old.PolicyEpoch+1 {
 		return Profile{}, errors.New("invalid identity upgrade authority")
 	}
 	uid := old.UID
@@ -244,10 +286,13 @@ func (s Store) replacement(old, next rt.Attestation, o identity.Observation, tok
 			return p, errors.New("invalid identity rollback baseline")
 		}
 		raw, e := readUserBytes(s, "identity-previous-"+nextFP+".json", maxProfileBytes, uid)
-		if e != nil || json.Unmarshal(raw, &p) != nil || profileDigest(p) != changeDigest(raw) || p.Validate(uid, o, now) != nil || !sameAuthority(current, p) || !AllowedLANChange(p, current) {
+		if e != nil || json.Unmarshal(raw, &p) != nil || profileDigest(p) != changeDigest(raw) || p.Validate(uid, o, now) != nil || !AllowedLANChange(p, current) {
 			return Profile{}, errors.New("matching identity archive unavailable")
 		}
 		p.Preferences = current.Preferences
+		if !sameAuthority(current, p) && !transportChange(p, current, o, now) {
+			return Profile{}, errors.New("matching identity archive authority changed")
+		}
 	} else {
 		var e error
 		p, e = s.PreparedIdentity(uid, o, oldFP, old.PolicyEpoch, token, now)
@@ -311,10 +356,16 @@ func (s Store) commitPlan(old, next rt.Attestation, o identity.Observation, toke
 	if record != nil && (record.BindingFingerprint != rt.BindingFingerprint(old) || record.ExitID != p.Base.ExitID || record.PreferenceRevision > p.Preferences.Revision || p.Preferences.Mode == rt.PreserveExitMode) {
 		return c, prior, p, errors.New("unrelated exit ownership requires explicit recovery")
 	}
+	continuous := transportChange(prior, p, o, now)
 	p.Preferences.Takeover = ""
 	c = commitReceipt{Old: old, Next: next, Token: token, Before: profileDigest(prior), After: profileDigest(p), Ownership: record}
 	if record != nil || prior.Preferences.Takeover != "" {
 		c.Hold = &Ownership{PolicyEpoch: next.PolicyEpoch, BindingFingerprint: rt.BindingFingerprint(next), ExitID: p.Base.ExitID, PreferenceRevision: p.Preferences.Revision, Phase: "manual-hold"}
+		// Keep witnessed ownership for the exact unchanged transport scope.
+		// The agent still checks the currently selected peer before acting.
+		if continuous && record != nil && record.Phase == "owned" && record.PolicyEpoch == old.PolicyEpoch {
+			c.Hold.Phase = "owned"
+		}
 	}
 	return c, prior, p, nil
 }
@@ -364,7 +415,7 @@ func (s Store) readCommit(old, next rt.Attestation, token, pin string) (commitRe
 	var c commitReceipt
 	raw, err := readUserBytes(s, commitReceiptFile, 16384, old.UID)
 	if err != nil || changeDigest(raw) != pin || json.Unmarshal(raw, &c) != nil || !reflect.DeepEqual(c.Old, old) || !reflect.DeepEqual(c.Next, next) || c.Token != token ||
-		!rt.SameBindingAuthority(old, next) || old.PolicyEpoch == 0 || next.PolicyEpoch == 0 || next.PolicyEpoch != old.PolicyEpoch+1 || old.AllowPreservedExit != next.AllowPreservedExit || old.BaseDigest == next.BaseDigest {
+		!rt.SameBindingCore(old, next) || old.PolicyEpoch == 0 || next.PolicyEpoch == 0 || next.PolicyEpoch != old.PolicyEpoch+1 || old.AllowPreservedExit != next.AllowPreservedExit || old.BaseDigest == next.BaseDigest {
 		return commitReceipt{}, errors.New("identity receipt or authority changed")
 	}
 	return c, nil

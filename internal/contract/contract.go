@@ -45,16 +45,17 @@ type NetworkSample struct {
 }
 
 type BaseNetwork struct {
-	Schema       int              `json:"schema"`
-	ID           string           `json:"id"`
-	Name         string           `json:"name"`
-	Samples      []NetworkSample  `json:"samples"`
-	ExitID       string           `json:"exitId"`
-	ExitIPv4     string           `json:"exitIPv4"`
-	Engine       string           `json:"engine"`
-	RuleEndpoint string           `json:"ruleEndpoint"`
-	LAN          []string         `json:"lan"`
-	Identity     *NetworkIdentity `json:"identity,omitempty"`
+	Schema          int              `json:"schema"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Samples         []NetworkSample  `json:"samples"`
+	ExitID          string           `json:"exitId"`
+	ExitIPv4        string           `json:"exitIPv4"`
+	Engine          string           `json:"engine"`
+	RuleEndpoint    string           `json:"ruleEndpoint"`
+	ProfileEndpoint string           `json:"profileEndpoint,omitempty"`
+	LAN             []string         `json:"lan"`
+	Identity        *NetworkIdentity `json:"identity,omitempty"`
 }
 
 type LocalBinding struct {
@@ -70,19 +71,20 @@ type LocalBinding struct {
 }
 
 type TeamProfile struct {
-	Schema       int              `json:"schema"`
-	BaseID       string           `json:"baseId"`
-	Name         string           `json:"name"`
-	Role         Role             `json:"role"`
-	Revision     uint64           `json:"revision"`
-	Issued       int64            `json:"issued"`
-	Expires      int64            `json:"expires"`
-	ExitID       string           `json:"exitId"`
-	ExitIPv4     string           `json:"exitIPv4"`
-	RuleEndpoint string           `json:"ruleEndpoint"`
-	LAN          []string         `json:"lan"`
-	Samples      []NetworkSample  `json:"samples,omitempty"`
-	Identity     *NetworkIdentity `json:"identity,omitempty"`
+	Schema          int              `json:"schema"`
+	BaseID          string           `json:"baseId"`
+	Name            string           `json:"name"`
+	Role            Role             `json:"role"`
+	Revision        uint64           `json:"revision"`
+	Issued          int64            `json:"issued"`
+	Expires         int64            `json:"expires"`
+	ExitID          string           `json:"exitId"`
+	ExitIPv4        string           `json:"exitIPv4"`
+	RuleEndpoint    string           `json:"ruleEndpoint"`
+	ProfileEndpoint string           `json:"profileEndpoint,omitempty"`
+	LAN             []string         `json:"lan"`
+	Samples         []NetworkSample  `json:"samples,omitempty"`
+	Identity        *NetworkIdentity `json:"identity,omitempty"`
 }
 
 type RuleSnapshot struct {
@@ -182,6 +184,36 @@ func ValidateRuleEndpoint(raw string) error {
 	}
 	return nil
 }
+
+// TeamRuleAddress accepts the certificate-free protocol only on the exact
+// bound Tailscale peer and an explicit private proxy port. It does not by
+// itself establish that the peer is authenticated; the transport must do so.
+func TeamRuleAddress(raw, exitIP string) (string, error) {
+	return teamArtifactAddress(raw, exitIP, "/v1/rules")
+}
+func TeamProfileAddress(raw, exitIP string) (string, error) {
+	return teamArtifactAddress(raw, exitIP, "/v1/profile")
+}
+func teamArtifactAddress(raw, exitIP, path string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Path != path || u.Opaque != "" || u.Hostname() != exitIP {
+		return "", errors.New("invalid team rule endpoint")
+	}
+	ip, err := netip.ParseAddr(exitIP)
+	if err != nil || !ip.Is4() || !tailPrefix.Contains(ip) || ip.String() == "100.100.100.100" {
+		return "", errors.New("invalid Tailnet peer")
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1024 || port > 65535 || strconv.Itoa(port) != u.Port() || u.Host != net.JoinHostPort(exitIP, u.Port()) {
+		return "", errors.New("invalid private rule port")
+	}
+	return u.Host, nil
+}
+func (b BaseNetwork) UsesTeamTransport() bool {
+	_, e := TeamRuleAddress(b.RuleEndpoint, b.ExitIPv4)
+	return e == nil
+}
+
 func (b BaseNetwork) Validate() error {
 	if b.Schema != Schema || !idPattern.MatchString(b.ID) || !validName(b.Name) || !validExit(b.ExitID, b.ExitIPv4) || !validLAN(b.LAN) || len(b.Samples) > 16 {
 		return errors.New("invalid base network")
@@ -201,7 +233,15 @@ func (b BaseNetwork) Validate() error {
 	if e := b.validateIdentity(); e != nil {
 		return e
 	}
-	if b.RuleEndpoint != "" {
+	if b.ProfileEndpoint != "" {
+		if !b.UsesTeamTransport() {
+			return errors.New("legacy Base cannot use team profile endpoint")
+		}
+		if _, e := TeamProfileAddress(b.ProfileEndpoint, b.ExitIPv4); e != nil {
+			return e
+		}
+	}
+	if b.RuleEndpoint != "" && !b.UsesTeamTransport() {
 		return ValidateRuleEndpoint(b.RuleEndpoint)
 	}
 	return nil
@@ -225,7 +265,7 @@ func validTimes(issued, expires int64, now time.Time, limit time.Duration) bool 
 // accepting a document must authenticate it with VerifyTeam first.
 func (p TeamProfile) MemberBase() BaseNetwork {
 	return BaseNetwork{Schema: p.Schema, ID: p.BaseID, Name: p.Name, Samples: p.Samples, ExitID: p.ExitID, ExitIPv4: p.ExitIPv4,
-		Engine: "cidr-https", RuleEndpoint: p.RuleEndpoint, LAN: p.LAN, Identity: p.Identity}
+		Engine: "cidr-https", RuleEndpoint: p.RuleEndpoint, ProfileEndpoint: p.ProfileEndpoint, LAN: p.LAN, Identity: p.Identity}
 }
 
 func (p TeamProfile) Validate(now time.Time) error {
@@ -236,7 +276,18 @@ func (p TeamProfile) Validate(now time.Time) error {
 	if p.Identity != nil && (p.Role != TeamMember || p.Identity.ObservedAt > p.Issued) {
 		return errors.New("invalid signed network identity")
 	}
-	return p.MemberBase().Validate()
+	base := p.MemberBase()
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	if base.UsesTeamTransport() {
+		rules, _ := TeamRuleAddress(p.RuleEndpoint, p.ExitIPv4)
+		profile, e := TeamProfileAddress(p.ProfileEndpoint, p.ExitIPv4)
+		if e != nil || (p.Role == SharedExit && profile != rules) || (p.Role == TeamMember && profile == rules) {
+			return errors.New("team profile must use its authorized role endpoint")
+		}
+	}
+	return nil
 }
 func prefixList(list []string, emptyOK bool) error {
 	if list == nil || len(list) > 14000 || (!emptyOK && len(list) == 0) {
@@ -352,6 +403,19 @@ func SignTeam(p TeamProfile, key ed25519.PrivateKey, now time.Time) ([]byte, err
 		return nil, err
 	}
 	return sign("team", p, key)
+}
+
+// HistoricalTeam is only for the publisher's previously signed configuration
+// and the renewal path; an expired document is never an active grant.
+func HistoricalTeam(raw []byte, pinned ed25519.PublicKey, baseID string, now time.Time) (TeamProfile, error) {
+	var p TeamProfile
+	if e := verify(raw, "team", pinned, &p); e != nil {
+		return TeamProfile{}, e
+	}
+	if p.BaseID != baseID || p.Issued > now.Unix() || p.Validate(time.Unix(p.Issued, 0)) != nil {
+		return TeamProfile{}, errors.New("invalid historical team profile")
+	}
+	return p, nil
 }
 func VerifyTeam(raw []byte, pinned ed25519.PublicKey, baseID string, after uint64, now time.Time) (TeamProfile, error) {
 	var p TeamProfile

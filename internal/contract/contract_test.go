@@ -155,3 +155,30 @@ func TestCanonicalPayloadRejectsSignedUnknownField(t *testing.T) {
 		t.Fatal("unknown field accepted despite signature")
 	}
 }
+
+func TestTeamProfileReadOnlyRoleBoundary(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	p := fixture(now)
+	p.RuleEndpoint = "http://100.101.102.1:18443/v1/rules"
+	p.ProfileEndpoint = "http://100.101.102.1:18443/v1/profile"
+	if err := p.Validate(now); err != nil {
+		t.Fatal(err)
+	}
+	p.Role = TeamMember
+	if err := p.Validate(now); err == nil {
+		t.Fatal("private team metadata could be served on shared rule port")
+	}
+	p.ProfileEndpoint = "http://100.101.102.1:18444/v1/profile"
+	if err := p.Validate(now); err != nil {
+		t.Fatal(err)
+	}
+	p.Role = SharedExit
+	if err := p.Validate(now); err == nil {
+		t.Fatal("shared profile may not use team-only port")
+	}
+	p.ProfileEndpoint = "http://100.101.102.1:18443/v1/profile"
+	p.LAN = []string{"192.168.6.0/24"}
+	if err := p.Validate(now); err == nil {
+		t.Fatal("shared profile may not include LAN")
+	}
+}

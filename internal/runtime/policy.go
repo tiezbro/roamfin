@@ -348,5 +348,22 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 // hash. An upgrade may authorize a newly verified BaseDigest, but it may not
 // change login, account, Base ID, role or publisher under an old approval.
 func SameBindingAuthority(a, b Attestation) bool {
-	return a.Protocol == Protocol && b.Protocol == Protocol && a.UID == b.UID && a.BaseID == b.BaseID && a.DeviceID == b.DeviceID && a.TailnetID == b.TailnetID && a.Role == b.Role && len(a.PublisherKey) == ed25519.PublicKeySize && len(b.PublisherKey) == ed25519.PublicKeySize && string(a.PublisherKey) == string(b.PublisherKey)
+	return SameBindingCore(a, b) && a.TailnetID == b.TailnetID
+}
+
+// SameBindingCore is not authorization. Only a verified transport migration
+// or its already pinned commit receipt may use it without SameBindingAuthority.
+func SameBindingCore(a, b Attestation) bool {
+	return a.Protocol == Protocol && b.Protocol == Protocol && a.UID == b.UID && a.BaseID == b.BaseID && a.DeviceID == b.DeviceID && a.Role == b.Role && len(a.PublisherKey) == ed25519.PublicKeySize && len(b.PublisherKey) == ed25519.PublicKeySize && string(a.PublisherKey) == string(b.PublisherKey)
+}
+
+// SameObservedBindingAuthority permits the one-time legacy fingerprint
+// replacement only with BOTH identities independently observed on this login.
+func SameObservedBindingAuthority(a, b Attestation, o identity.Observation) bool {
+	if SameBindingAuthority(a, b) {
+		return true
+	}
+	stable := o.BindingID(true)
+	return o.Online && stable != "" && stable != o.TailnetID && a.DeviceID == o.DeviceID && SameBindingCore(a, b) &&
+		(a.TailnetID == o.TailnetID && b.TailnetID == stable || a.TailnetID == stable && b.TailnetID == o.TailnetID)
 }

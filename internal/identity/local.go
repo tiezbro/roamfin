@@ -60,6 +60,10 @@ func ObserveLocal() (User, Observation, error) {
 		return u, Observation{}, errors.New("Tailscale status unavailable")
 	}
 	obs, e := ParseStatus(out.Bytes())
+	if e == nil {
+		prefs, _ := userCommand(u, "debug", "prefs")
+		obs = ScopeControl(obs, prefs)
+	}
 	return u, obs, e
 }
 
@@ -94,6 +98,14 @@ func ObserveAsUID(uid uint32) (Observation, ExitObservation, error) {
 		return Observation{}, ExitObservation{}, e
 	}
 	exit, _ := ParseSelectedExit(out.Bytes())
+	// Use the same attested UID for the control-plane observation.
+	prefs := exec.CommandContext(ctx, tailscaleCLI, "debug", "prefs")
+	prefs.Env, prefs.SysProcAttr, prefs.WaitDelay = cmd.Env, cmd.SysProcAttr, cmd.WaitDelay
+	var prefsOut limitedBuffer
+	prefs.Stdout, prefs.Stderr = &prefsOut, io.Discard
+	if prefs.Run() == nil {
+		o = ScopeControl(o, prefsOut.Bytes())
+	}
 	return o, exit, nil
 }
 

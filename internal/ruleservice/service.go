@@ -98,41 +98,53 @@ type Authorizer interface {
 
 func (p *Publisher) Handler(acl Authorizer, clock func() time.Time) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.Path != "/v1/rules" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 || len(r.TLS.PeerCertificates) == 0 || acl == nil || clock == nil {
-			http.Error(w, "device authentication required", http.StatusUnauthorized)
-			return
-		}
-		leaf := r.TLS.VerifiedChains[0][0]
-		if !leaf.Equal(r.TLS.PeerCertificates[0]) {
-			http.Error(w, "device authentication required", http.StatusUnauthorized)
-			return
-		}
-		now := clock()
-		// A renewed grant can reuse the key on an existing TLS connection.
-		// Its new expiry must not extend the original certificate.
-		if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) || !acl.Allowed(KeyFingerprint(leaf.RawSubjectPublicKeyInfo), p.base, now) {
-			http.Error(w, "device not authorized", http.StatusForbidden)
-			return
-		}
-		raw, e := p.currentAt(now)
-		if e != nil {
-			http.Error(w, "no valid rules", http.StatusServiceUnavailable)
-			return
-		}
-		// No user-controlled paths, account identifiers, scripts or directory listing.
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(raw)
+		p.serveRules(w, r, clock, func(now time.Time) int {
+			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 || len(r.TLS.PeerCertificates) == 0 || acl == nil {
+				return http.StatusUnauthorized
+			}
+			leaf := r.TLS.VerifiedChains[0][0]
+			if !leaf.Equal(r.TLS.PeerCertificates[0]) {
+				return http.StatusUnauthorized
+			}
+			if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) || !acl.Allowed(KeyFingerprint(leaf.RawSubjectPublicKeyInfo), p.base, now) {
+				return http.StatusForbidden
+			}
+			return 0
+		})
 	})
+}
+
+// One read-only response path for both transports. Legacy mTLS still calls
+// its original per-device authorizer; the team transport uses a private proxy.
+func (p *Publisher) serveRules(w http.ResponseWriter, r *http.Request, clock func() time.Time, authorize func(time.Time) int) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path != "/v1/rules" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if clock == nil {
+		http.Error(w, "clock unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	now := clock()
+	if authorize != nil {
+		if code := authorize(now); code != 0 {
+			http.Error(w, "device not authorized", code)
+			return
+		}
+	}
+	raw, e := p.currentAt(now)
+	if e != nil {
+		http.Error(w, "no valid rules", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(raw)
 }
 
 func ValidateBind(address string) error {

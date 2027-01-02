@@ -395,3 +395,40 @@ func TestMemberIdentityRenewal(t *testing.T) {
 		t.Fatal("unsigned identity revision accepted")
 	}
 }
+
+func TestMemberTransportMigrationKeepsSignedScope(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	d := demo(now)
+	d.RuleEndpoint = "https://100.101.102.1:18443/v1/rules"
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	raw, e := contract.SignTeam(d, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	o := identityFixture()
+	o.StableID, o.ControlBound = "new-stable", true
+	p, e := Join(raw, pub, d.BaseID, 503, o, nil, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p.LocalSamples = nil // canonical storage omits empty local samples
+	d.Revision++
+	d.RuleEndpoint = "http://100.101.102.1:18443/v1/rules"
+	d.ProfileEndpoint = "http://100.101.102.1:18444/v1/profile"
+	raw, e = contract.SignTeam(d, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next, e := Join(raw, pub, d.BaseID, 503, o, &p, now)
+	if e != nil || next.Binding.TailnetID != o.BindingID(true) || next.Preferences != p.Preferences {
+		t.Fatal("exact signed migration blocked", e)
+	}
+	d.LAN = []string{"192.168.51.0/24"}
+	raw, e = contract.SignTeam(d, key, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = Join(raw, pub, d.BaseID, 503, o, &p, now); e == nil {
+		t.Fatal("migration silently expanded LAN")
+	}
+}

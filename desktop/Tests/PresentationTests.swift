@@ -258,6 +258,7 @@ import Foundation
         check(complete.actualMode==nil,"unknown IPv4 path")
         complete.branch="utun7"
         check(complete.actualMode == .full && complete.headline=="全量出口","verified full")
+        check(complete.splitDisplayHealth == .standby && complete.agentDisplayHealth == .normal,"full: split service standby")
         complete.conflicts=[.init(target:.google,branch:.foreign,ip:"8.8.8.8",viaExit:true):Reading.evidenceTime]
         check(complete.actualMode==nil,"topology conflict still presented as full")
         complete.conflicts=[:]
@@ -276,6 +277,7 @@ import Foundation
         complete.public6="utun7"
         complete.internet6="en0"
         check(complete.actualMode==nil && complete.agentHealth == .normal && complete.workerHealth == .normal,"green service cannot prove a path")
+        check(complete.splitDisplayHealth == .failed && complete.agentDisplayHealth != .normal,"actual degraded path overrides green service")
         complete.genericProfile=try status(["runtimeState":"cleanup-failed"])
         check(complete.actualMode==nil && complete.workerHealth == .failed,"cleanup")
         var manual=try reading(selected:false)
@@ -291,6 +293,7 @@ import Foundation
         held.branch="—"
         check(held.overviewStatus=="默认路由经出口 · 保留手动选择","default alone claimed both paths")
         check(held.agentHealth == .normal && held.workerHealth == .normal,"manual standby is service health only")
+        check(held.splitDisplayHealth == .standby && held.agentDisplayHealth == .standby,"manual hold not active green")
         check((try? ModePresentation(reading:held).request(.split))==nil,"manual selection silently taken over")
         let offer=String(repeating:"a",count:64)
         let offered=heldFields.merging(["takeoverOffer":offer,"profileLocation":"waiting","ruleRevision":0,"ruleExpires":0]){_,v in v}

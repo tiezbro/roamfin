@@ -20,11 +20,17 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
+## v0.2.8 受控试用预览
+
+已有 Base Network 可通过 Tailscale 已授权连接同步签名规则，无需额外设备证书。概览按真实路径显示健康状态，并保留最近的有效延迟。已核对的迁移保持原身份、权限范围和模式偏好。
+
+详见 [v0.2.8 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.8)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.8-acceptance.md)。仍为受控预览，不代表全面生产验收。
+
 ## v0.2.7 受控试用预览
 
 首次确认网络模式、实际模式变化或点击标题栏刷新时各测量一轮，不再定时测量延迟。同一已核实路径保留上次测量，健康检查仍独立报告真实故障。
 
-详见 [v0.2.7 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.7)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.7-acceptance.md)。仍为受控预览，不代表全面生产验收。
+详见 [v0.2.7 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.7)、[英文说明](docs/release-v0.2.7.md)及[离线验收矩阵](docs/v0.2.7-acceptance.md)。仍为受控预览，不代表全面生产验收。
 
 ## v0.2.6 受控试用预览
 
@@ -61,7 +67,7 @@
 - 概览区分服务状态与实际路径。页面可见且路径确认后测量百度和 Google 的 HTTPS 耗时，以及已授权路由器的 RTT。证据不足或冲突时不显示旧数值；分流覆盖不完整或全量出口路径存在冲突时，显示异常而非已生效。未绑定设备保持只读。
 - 管理员可用独立核对的 SSH 主机密钥暂存 Linux/OpenWrt 规则服务，确认精确部署计划后安装，并核查独立回滚结果。需要已有获批的 Tailscale 出口和兼容 OpenClash；不擅自修改其网络策略。
 - 独立签名规则更新，支持 OpenClash 生效规则观察、可信 CIDR 文件、钉住证书公钥的 HTTPS 来源。失败保留最后有效快照，超过有效期不继续使用。
-- 有时效的团队签名配置和设备绑定 mTLS 证书。成员无需 SSH；仅共享出口的配置不授予内网范围。实际 Tailnet 访问权限仍须独立核对。
+- 现有团队权限下的签名公网 IPv4 规则，默认仅开放规则访问。旧证书机制仅用于迁移兼容；Tailscale 是网络访问权威，发布团队内网配置前须独立核对权限。
 - 公开 DMG 与 PKG 仅安装客户端。路由组件的本机安装、旧版迁移、停用、归档与回退须单独核验和明确授权；安装或打开公开 App 不启动后台。
 
 本更新仅供受控生产试用，不代表全面真机验收。原 v0.2.0 现场验收报告已完整通过 18 项中的 3 项；后续候选增加真实恢复与原生交互证据，仍不能认定新版本全部验收通过。迁移前须保留现有获批网关及已核验的本地回退路径。详见[v0.2.1 验证与未闭合场景](docs/v0.2.1-acceptance-status.md)、[发布说明](docs/release-v0.2.2.md)及[v0.2.0 开发验证](docs/v0.2-development.md)。

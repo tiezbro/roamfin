@@ -204,7 +204,32 @@ struct PathSample:Sendable {
     }
 }
 
+extension PathSample {
+    // Historic values are not evidence of current connectivity. Keep them
+    // visible (explicitly labelled) during a health gap on the same network.
+    // A different peer, physical network or registered router cannot inherit them.
+    func historicalMatch(_ point:RouteMap.Point,in r:Reading,at now:Date)->Bool {
+        guard milliseconds != nil,at<=now,let p=r.genericProfile,p.saved,
+              p.deviceId==plan.localID,p.profileExitId==plan.peerID,p.profileExitIPv4==plan.peerIP,
+              !plan.mac.isEmpty,!plan.prefix.isEmpty,r.mac==plan.mac,r.physicalPrefix==plan.prefix,
+              r.device==plan.device else{return false}
+        switch point {
+        case .china:return target == .baidu && branch == .domestic
+        case .internet:return target == .google && branch == .foreign
+        case .base,.lan:
+            guard !plan.router.isEmpty,p.canTrustEntrance,p.trustedRouter==plan.router,p.routerLan==plan.lan,
+                  p.profileLan?.contains(plan.lan)==true,target == .router(plan.router) else{return false}
+            return true
+        default:return false
+        }
+    }
+}
+
 extension RouteMap {
+    func historicalSample(for point:Point,from samples:[PathSample],in reading:Reading,now:Date)->PathSample? {
+        samples.filter{$0.historicalMatch(point,in:reading,at:now)}.max{$0.at<$1.at}
+    }
+
     func sample(for point:Point,from samples:[PathSample],plan:ProbePlan,now:Date)->PathSample? {
         guard let target=plan.target(point),
               let value=samples.filter({$0.target==target && $0.matchesDisplay(plan,at:now)}).max(by:{$0.at<$1.at}) else{return nil}

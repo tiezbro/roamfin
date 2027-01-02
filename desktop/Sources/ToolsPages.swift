@@ -55,9 +55,9 @@ struct DiagnosticsPage:View {
                 Line()
                 Item("实际网络模式",s.last.locationSummary){Tail(s.last.headline)}
                 Line()
-                Item("分流服务",s.genericProfile?.coverageDetail ?? "尚未激活"){Tail(s.last.workerHealth.rawValue)}
+                Item("分流服务",s.genericProfile?.coverageDetail ?? "尚未激活"){Tail(s.last.splitDisplayHealth.rawValue)}
                 Line()
-                Item("自动切换服务",s.genericProfile?.agentState ?? "尚未激活"){Tail(s.last.agentHealth.rawValue)}
+                Item("自动切换服务",s.genericProfile?.agentState ?? "尚未激活"){Tail(s.last.agentDisplayHealth.rawValue)}
             }
             }else{
             BoxGroup("旧版后台服务",foot:"更换组件仅限 Base Network，并且不能正在使用出口。移除操作会保留配置和日志。"){

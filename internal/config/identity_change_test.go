@@ -351,3 +351,71 @@ func TestIdentityCommitCrash(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamTransportMigrationPreservesExactAuthorityAndMode(t *testing.T) {
+	s, home, uid := changeStore(t)
+	now := time.Unix(1000000, 0)
+	o := identityFixture()
+	o.StableID, o.ControlBound = "observed-control-scoped", true
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	d := demo(now)
+	p := Profile{Schema: 1, Base: contract.BaseNetwork{Schema: 1, ID: d.BaseID, Name: d.Name, Engine: "openclash", ExitID: d.ExitID, ExitIPv4: d.ExitIPv4, LAN: d.LAN, RuleEndpoint: "https://100.101.102.1:18443/v1/rules", Identity: &contract.NetworkIdentity{Version: 1, Revision: 1, ObservedAt: now.Unix(), Complete: true, RouterPin: strings.Repeat("a", 64)}, Samples: []contract.NetworkSample{{Gateway: "192.168.50.2", MAC: "02:00:00:00:50:01", CIDR: "192.168.50.0/24", Role: "lan", Source: "dhcp"}}}, Binding: contract.LocalBinding{Schema: 1, BaseID: d.BaseID, UID: uid, DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, PublisherKey: pub}, Preferences: Preferences{Mode: "full", Revision: 6, NetworkPolicy: true}}
+	if e := s.CreateAdmin(p, uid, o, now); e != nil {
+		t.Fatal(e)
+	}
+	q, e := TeamTransportMigration(p, o, "http://100.101.102.1:18443/v1/rules", "http://100.101.102.1:18444/v1/profile", now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, bad := range []func(*Profile){
+		func(x *Profile) { x.Base.LAN = []string{"192.168.51.0/24"} },
+		func(x *Profile) { x.Base.ExitID = "nDifferent" },
+		func(x *Profile) { x.Binding.PublisherKey = make([]byte, 32) },
+		func(x *Profile) { x.Binding.TailnetID = "different" },
+		func(x *Profile) { x.Preferences.Mode = "auto" },
+		func(x *Profile) { x.Base.RuleEndpoint = "http://100.101.102.1:18445/v1/rules" },
+	} {
+		v := q
+		bad(&v)
+		if _, e = s.StageIdentity(uid, o, p, v, 4, now); e == nil {
+			t.Fatal("migration changed authority or network")
+		}
+	}
+	a, b := changeAttestation(t, p, 4), changeAttestation(t, q, 5)
+	record := Ownership{PolicyEpoch: 4, BindingFingerprint: rt.BindingFingerprint(a), ExitID: p.Base.ExitID, PreferenceRevision: 6, Phase: "owned"}
+	if e = s.WriteOwnership(uid, record); e != nil {
+		t.Fatal(e)
+	}
+	token, e := s.StageIdentity(uid, o, p, q, 4, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	wrong := o
+	wrong.StableID = "unrelated"
+	if e = VerifyIdentityChange(home, a, b, wrong, token, now); e == nil {
+		t.Fatal("unrelated control authority accepted")
+	}
+	if e = VerifyIdentityChange(home, a, b, o, token, now); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.CommitIdentityChange(a, b, o, token, now); e != nil {
+		t.Fatal(e)
+	}
+	got, e := s.Load(uid, o, now)
+	if e != nil || profileDigest(got) != profileDigest(q) {
+		t.Fatal("commit mismatch", e)
+	}
+	rec, e := s.ReadOwnership(uid)
+	if e != nil || rec.Phase != "owned" || rec.PolicyEpoch != 5 || rec.BindingFingerprint != rt.BindingFingerprint(b) {
+		t.Fatal("ownership reset", rec, e)
+	}
+	back := a
+	back.PolicyEpoch = 6
+	if e = s.CommitIdentityChange(b, back, o, "rollback", now); e != nil {
+		t.Fatal("rollback", e)
+	}
+	got, e = s.Load(uid, o, now)
+	if e != nil || profileDigest(got) != profileDigest(p) {
+		t.Fatal("rollback mismatch", e)
+	}
+}

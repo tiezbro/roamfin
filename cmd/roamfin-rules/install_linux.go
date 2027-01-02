@@ -282,11 +282,12 @@ func reload(ctx context.Context, manager string) error {
 }
 
 type LinuxInstaller struct {
-	ctx    context.Context
-	image  []byte
-	cred   *syscall.Credential
-	lock   *os.File
-	health []byte
+	ctx       context.Context
+	image     []byte
+	cred      *syscall.Credential
+	lock      *os.File
+	priorLock *os.File
+	health    []byte
 }
 
 func (l *LinuxInstaller) close() {
@@ -294,8 +295,16 @@ func (l *LinuxInstaller) close() {
 		l.lock.Close()
 		l.lock = nil
 	}
+	if l.priorLock != nil {
+		l.priorLock.Close()
+		l.priorLock = nil
+	}
 }
 func (l *LinuxInstaller) preflight(p gs.InstallPlan) error {
+	if p.Previous != nil {
+		_, _, _, e := upgradeBaseline(p)
+		return e
+	}
 	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
 	if e != nil {
 		return e
@@ -323,14 +332,38 @@ func (l *LinuxInstaller) preflight(p gs.InstallPlan) error {
 	}
 	return nil
 }
-func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) error {
+func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) (err error) {
 	if e := l.preflight(p); e != nil {
 		return e
+	}
+	var previousImage, previousConfig []byte
+	var created os.FileInfo
+	if p.Previous != nil {
+		var archive string
+		archive, previousImage, previousConfig, err = l.archiveUpgrade(p)
+		if archive != "" {
+			defer func() {
+				if err != nil {
+					if l.lock != nil {
+						l.lock.Close()
+						l.lock = nil
+					}
+					restoreUnarmed(context.Background(), p, archive, created)
+				}
+			}()
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if e := os.Mkdir(txnDir, 0700); e != nil {
 		return e
 	}
 	var e error
+	created, e = os.Lstat(txnDir)
+	if e != nil {
+		return e
+	}
 	l.lock, e = os.OpenFile(txnDir+"/lock", os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if e != nil {
 		return e
@@ -351,7 +384,14 @@ func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) error {
 		}
 	}
 	guard := guardFile(p.Manager)
-	if e = writeNew(unitPath(p.Manager, guard.Name), []byte(guard.Contents), os.FileMode(guard.Mode)); e != nil {
+	if p.Previous != nil {
+		if e = writeNew(txnDir+"/previous-binary", previousImage, 0600); e != nil {
+			return e
+		}
+		if e = writeNew(txnDir+"/previous-config", previousConfig, 0600); e != nil {
+			return e
+		}
+	} else if e = writeNew(unitPath(p.Manager, guard.Name), []byte(guard.Contents), os.FileMode(guard.Mode)); e != nil {
 		return e
 	}
 	if e = reload(l.ctx, p.Manager); e != nil {
@@ -373,6 +413,9 @@ func (l *LinuxInstaller) Arm(p gs.InstallPlan, deadline time.Time) error {
 	return errors.New("rollback guard did not acknowledge")
 }
 func (l *LinuxInstaller) Install(p gs.InstallPlan) error {
+	if p.Previous != nil {
+		return l.installUpgrade(p)
+	}
 	if e := mkdirNew(filepath.Dir(gs.Binary), 0755); e != nil {
 		return e
 	}
@@ -395,8 +438,10 @@ func (l *LinuxInstaller) Install(p gs.InstallPlan) error {
 	if _, e := trustedCommand(l.ctx, gs.Binary, []string{"init-key", "--state", gs.StateDir}, l.cred, 8*time.Second); e != nil {
 		return e
 	}
-	if _, e := trustedCommand(l.ctx, gs.Binary, []string{"init-tls", "--state", gs.StateDir, "--endpoint", p.Config.Endpoint}, l.cred, 8*time.Second); e != nil {
-		return e
+	if !p.Config.TeamTransport() {
+		if _, e := trustedCommand(l.ctx, gs.Binary, []string{"init-tls", "--state", gs.StateDir, "--endpoint", p.Config.Endpoint}, l.cred, 8*time.Second); e != nil {
+			return e
+		}
 	}
 	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
 	if e != nil {
@@ -430,7 +475,7 @@ func (l *LinuxInstaller) Verify(p gs.InstallPlan, deadline time.Time) error {
 		}
 		time.Sleep(2 * time.Second)
 	}
-	return errors.New("gateway mTLS health not verified")
+	return errors.New("gateway signed rule health not verified")
 }
 func (l *LinuxInstaller) Enable(p gs.InstallPlan) error {
 	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
@@ -502,6 +547,9 @@ func archiveDirectory(src, primary, fallback string, rename func(string, string)
 func rollbackGateway(ctx context.Context, p gs.InstallPlan) error {
 	if !absent(txnDir + "/committed") {
 		return errors.New("successful installation is not an interrupted transaction")
+	}
+	if p.Previous != nil {
+		return rollbackUpgrade(ctx, p)
 	}
 	files, e := gs.ServiceFiles(p.Manager, p.Config.Source)
 	if e != nil {
@@ -716,29 +764,34 @@ func provisionAccount(ctx context.Context, manager string) error {
 	return e
 }
 func transactionStatus(digest string) (map[string]any, error) {
-	raw, e := readBounded(txnDir+"/plan.json", 32768)
-	if e != nil {
-		return nil, e
-	}
-	p, e := gs.DecodePlan(raw)
+	dir := txnDir
+	p, e := planAt(dir)
 	if e != nil {
 		return nil, e
 	}
 	actual, e := p.Digest()
 	if e != nil || actual != digest {
-		return nil, errors.New("transaction differs from confirmed plan")
+		previous, previousDir, err := activeCommit()
+		if err != nil {
+			return nil, errors.New("transaction differs from confirmed plan")
+		}
+		d, _ := previous.Digest()
+		if d != digest {
+			return nil, errors.New("transaction differs from confirmed plan")
+		}
+		p, dir = previous, previousDir
 	}
 	status := "guard-not-acknowledged"
-	if !absent(txnDir + "/guard-ready") {
+	if !absent(dir + "/guard-ready") {
 		status = "pending-recovery-or-install"
 	}
-	if !absent(txnDir + "/rolled-back") {
+	if !absent(dir + "/rolled-back") {
 		status = "rolled-back"
 	}
 	result := map[string]any{"status": status, "taskId": p.Task}
-	if !absent(txnDir + "/committed") {
+	if !absent(dir + "/committed") {
 		result["status"] = "committed"
-		health, e := readBounded(txnDir+"/health.json", 65536)
+		health, e := readBounded(dir+"/health.json", 65536)
 		if e != nil {
 			return nil, e
 		}
@@ -765,13 +818,13 @@ func gatewayInstallCommand(ctx context.Context, command string, args []string, o
 		if e != nil || status["status"] != "committed" {
 			return errors.New("gateway install not committed")
 		}
-		raw, e := readBounded(txnDir+"/plan.json", 32768)
+		p, _, e := activeCommit()
 		if e != nil {
 			return e
 		}
-		p, e := gs.DecodePlan(raw)
-		if e != nil {
-			return e
+		planDigest, _ := p.Digest()
+		if planDigest != *d {
+			return errors.New("active committed gateway differs")
 		}
 		cfg, e := readServiceConfig()
 		if e != nil || cfg != p.Config {
@@ -866,7 +919,16 @@ func gatewayInstallCommand(ctx context.Context, command string, args []string, o
 		if e != nil {
 			return e
 		}
-		p, e := gs.NewInstallPlan(manager, runtime.GOARCH, target, hashBytes(image), c, time.Now())
+		var p gs.InstallPlan
+		if !absent(txnDir) {
+			old, _, err := activeCommit()
+			if err != nil {
+				return err
+			}
+			p, e = gs.NewTransportUpgrade(old, manager, runtime.GOARCH, target, hashBytes(image), c, time.Now())
+		} else {
+			p, e = gs.NewInstallPlan(manager, runtime.GOARCH, target, hashBytes(image), c, time.Now())
+		}
 		if e != nil {
 			return e
 		}

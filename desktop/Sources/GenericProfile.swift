@@ -21,37 +21,21 @@ struct GenericRulesSync: View {
             }.value
             if let result,result.protocolVersion==1 {
                 if result.tcp != "reachable" { message="本机无法连接规则端口；检查 Tailnet 路由、监听和防火墙。未修改防火墙。" }
-                else if result.rules=="verified" { message="端口可达，mTLS 与签名规则均已核验；未写入缓存或改变路由。" }
-                else if result.rules=="not-tested" { message="端口可达；设备证书未核实，尚未验证 mTLS 及访问权限。" }
-                else { message="端口可达，但 mTLS、服务授权或签名快照验证失败。" }
+                else if result.rules=="verified" { message=result.enrollment=="tailnet-managed" ? "团队授权通道与签名规则已核验；未写入缓存或改变路由。":"端口可达，mTLS 与签名规则均已核验；未写入缓存或改变路由。" }
+                else if result.rules=="not-tested" { message="规则端口可达；旧版规则通道待迁移。" }
+                else { message="端口可达，但访问权限或签名规则未验证。" }
             } else {message="无法核验本机配置或身份。"}
             busy=false
         }
     }
-    private func enrollmentLabel(_ value: GenericProfileStatus) -> String {
-        switch value.enrollmentStatus {
-        case "locally-verified": return "已核验"
-        case "renewal-needed": return "即将到期"
-        case "expired": return "已到期"
-        case "invalid": return "无效"
-        default: return "未授权"
-        }
-    }
-    private func enrollmentDetail(_ value: GenericProfileStatus) -> String {
-        let expiry = value.enrollmentExpires.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? ""
-        switch value.enrollmentStatus {
-        case "locally-verified": return "本机证书已核验 · 到期 "+expiry+"；仍需服务端授权"
-        case "renewal-needed", "expired": return "到期 "+expiry+"；重新导出申请，管理员签发后导入新证书"
-        case "invalid": return "证书或设备绑定无效；请核验后重新授权"
-        default: return "尚未完成设备证书授权"
-        }
-    }
     var body: some View {
         if let value=s.genericProfile, value.saved {
-            BoxGroup("签名规则同步",foot:"仅与已配置、已核实且完成本机证书授权的规则服务连接。失败保留上一次有效规则；本操作不应用路由。"){
-                Item("规则证书", enrollmentDetail(value)){Tail(enrollmentLabel(value))}
-                Line()
-                RuleEnrollmentControls()
+            BoxGroup("签名规则同步",foot:"通过已核实的 Base 规则服务获取签名快照；失败保留上一次有效规则。"){
+                if value.enrollmentStatus=="tailnet-managed" {
+                    Item("团队授权","由 Tailscale 管理，无需 Roamfin 设备证书。"){Tail("Tailscale")}
+                } else {
+                    Item("旧版规则通道","需要迁移到 Tailscale 授权，不需要重新签发证书。"){Tail("待升级")}
+                }
                 Line()
                 Item("有效直连快照",value.ruleRevision.map{"Revision "+String($0)} ?? "没有有效快照"){Tail(value.ruleCount.map{String($0)+" 条"} ?? "—")}
                 Line()
@@ -64,7 +48,7 @@ struct GenericRulesSync: View {
                                 guard let (rc,_)=try? Local.call(Local.resource("roamfinctl").path,["sync-rules"],timeout:18) else{return false}
                                 return rc==0
                             }.value
-                            message=ok ? "已核实签名规则；未更改路由":"同步未完成，请检查证书、权限与服务。"
+                            message=ok ? "已核实签名规则；未更改路由":"同步未完成，请检查团队权限与规则服务。"
                             s.refresh()
                             busy=false
                         }
@@ -251,7 +235,7 @@ struct AdminProfileSetup: View {
                 }.labelsHidden().frame(width:230)
             }
             Line()
-            Item("规则服务 HTTPS 端点","使用 Tailscale IPv4 地址，路径为 /v1/rules"){TextField("https://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
+            Item("规则服务端点","使用当前 Tailscale IPv4 地址和已授权端口"){TextField("http://…/v1/rules",text:$deployment.inputs.endpoint).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
             Item("获批内网范围","多个 CIDR 用英文逗号分隔。留空时可通过 SSH 尝试发现标准 LAN，需核对后批准。"){TextField("IPv4 CIDR",text:$lan).textFieldStyle(.roundedBorder).frame(width:230)}
             Line()
@@ -347,14 +331,14 @@ struct GenericInstallControls: View {
         let planDigest:String
         let helperBuild:String
     }
-    private func prepare(migration:Bool=false,upgrade:Bool=false,preserveExit:Bool=false,identity:String?=nil){
+    private func prepare(migration:Bool=false,upgrade:Bool=false,identity:String?=nil){
         guard !s.preview,!busy,identity == nil || (upgrade && s.genericProfile?.identityDigest == identity) else{return}
         let panel=NSSavePanel();panel.nameFieldStringValue=upgrade ? "Roamfin-Generic-Upgrade.pkg" : migration ? "Roamfin-Legacy-Migration.pkg":"Roamfin-Generic-Setup.pkg"
         panel.allowedContentTypes=[UTType(filenameExtension:"pkg") ?? .data]
         guard panel.runModal() == .OK,let url=panel.url else{return}
         busy=true;package=nil
         let request=[upgrade ? "prepare-upgrade" : migration ? "prepare-migration":"prepare-install","--output",url.path]
-            + (preserveExit ? ["--allow-preserved-exit"] : []) + (identity.map{["--identity",$0]} ?? [])
+            + (identity.map{["--identity",$0]} ?? [])
         Task{
             let result=await Task.detached(priority:.utility){() -> Candidate? in
                 guard let(rc,text)=try? Local.call(Local.resource("roamfinctl").path,request,timeout:60),
@@ -398,15 +382,11 @@ struct GenericInstallControls: View {
                 Item("准备安装包",message,"shippingbox"){
                     Menu("生成候选…"){
                         Button("干净安装"){prepare()}
-                        Button("干净安装 · 授权保留出口"){
-                            s.confirm("授权受限公网分流候选？","仅适用于已经单独安全停用其他路线控制器的 Mac。仅供兼容已有保留出口策略，不能据此取得出口所有权。不会自动接管既有退出节点所有权。",action:"生成"){prepare(preserveExit:true)}
-                        }
+
                         Button("通用升级 / 重新授权"){
                             s.confirm("生成通用升级候选？","核对已安装组件与旧策略代数，备份后替换。须先停用旧用户代理；不会改变账号、发布者或 Base Network 身份。失败时恢复原组件。",action:"生成"){prepare(upgrade:true)}
                         }
-                        Button("通用升级 · 授权保留出口"){
-                            s.confirm("重新授权受限公网分流候选？","确认其他控制器已停用。经管理员安装后，允许保留现有已选出口并只应用签名公网 IPv4 前缀。",action:"生成"){prepare(upgrade:true,preserveExit:true)}
-                        }
+
                         Button("迁移旧版站点安装"){
                             s.confirm("创建旧版迁移候选？","固定当前旧版组件摘要；必须先在原版中停用并移除旧用户代理，确认活动路由已恢复。生成包本身不改系统。",action:"生成"){prepare(migration:true)}
                         }

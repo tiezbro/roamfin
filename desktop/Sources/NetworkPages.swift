@@ -269,7 +269,7 @@ struct OfficePage:View {
                     Button("编辑识别条件…"){s.sheet = .network}.disabled(!s.last.isCurrent)
                 }
             }
-            BaseConnections()
+            Hint("旧版站点仅保留现有网络。需要通用配置时使用创建或加入 Base Network。")
             }
             Integration()
         }

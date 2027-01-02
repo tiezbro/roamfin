@@ -955,9 +955,34 @@ struct GenericProfileStatus: Decodable, Sendable {
 }
 
 enum ServiceHealth:String {
-    case normal="正常", failed="故障", unknown="未确认"
+    case normal="正常", failed="故障", unknown="未确认", standby="待命"
 }
 extension Reading {
+    // Service health is not proof of an applied path. The overview uses the
+    // same effective-mode evidence as its topology instead of process presence.
+    var splitDisplayHealth:ServiceHealth {
+        if workerHealth == .failed {return .failed}
+        guard genericProfile?.saved==true else{return .unknown}
+        switch runtime {
+        case .split:return .normal
+        case .direct,.full,.manual:return workerHealth == .normal ? .standby:.unknown
+        case .degraded:return .failed
+        default:
+            if genericProfile?.profileLocation=="away",
+               ["auto","split"].contains(genericProfile?.profileMode ?? ""),
+               genericProfile?.pendingTakeover != nil || genericProfile?.agentState=="degraded-full" {return .failed}
+            return .unknown
+        }
+    }
+    var agentDisplayHealth:ServiceHealth {
+        if agentHealth != .normal {return agentHealth}
+        if ["exit retry backoff","exit change not confirmed"].contains(genericProfile?.agentState ?? "") {return .failed}
+        switch runtime {
+        case .direct,.split,.full:return .normal
+        case .manual:return .standby
+        default:return .unknown
+        }
+    }
     var agentHealth:ServiceHealth {
         guard let p=genericProfile,p.saved,p.agentFresh(),let state=p.agentState else{return .unknown}
         if state.contains("cannot ") || state.contains("invalid") || state.contains("another policy") || state.contains("exhausted") {return .failed}

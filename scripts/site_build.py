@@ -9,6 +9,9 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 # Compile inputs only. Never recursively copy a checkout, a home, or build output.
 FILES = (
+    "internal/contract/team_delivery.go", "internal/identity/rule_peer.go", "internal/identity/rule_tunnel_darwin.go", "internal/identity/rule_tunnel_other.go",
+    "internal/ruleservice/team_join.go", "internal/ruleservice/team_profile.go", "internal/ruleservice/team_transport.go",
+    "cmd/roamfin-rules/upgrade_linux.go", "cmd/roamfin-rules/team_listener_linux.go", "cmd/roamfin-rules/team_listener_other.go",
     "internal/config/identity_change.go", "internal/contract/network_identity.go",
     "internal/gateway/lan.go", "internal/gateway/lan.sh", "cmd/roamfinctl/network_identity.go",
     "go.mod", "route/Makefile", "route/msroute.c",
@@ -46,7 +49,7 @@ FILES = (
     "desktop/Sources/ModePresentation.swift", "desktop/Sources/TopologyProbe.swift",
     "desktop/Sources/NetworkModel.swift", "desktop/Sources/Tailnet.swift",
     "desktop/Sources/TailnetPage.swift", "desktop/Sources/ToolsPages.swift",
-    "desktop/Sources/BaseOrigin.swift", "desktop/Sources/BaseSetup.swift",
+    "desktop/Sources/BaseSetup.swift",
     "desktop/Sources/FinPlayback.swift", "desktop/Sources/FinScene.swift",
     "desktop/Sources/GenericProfile.swift", "desktop/Sources/GatewayDeployment.swift",
     "desktop/Sources/GatewayDeploymentState.swift", "desktop/Sources/Topology.swift", "desktop/Sources/TopologyView.swift",

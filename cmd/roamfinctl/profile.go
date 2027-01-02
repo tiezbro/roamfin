@@ -27,6 +27,7 @@ func (observations modeObservations) profileCommand(command string, args []strin
 	exitID := f.String("exit-id", "", "exit identity")
 	exitIP := f.String("exit-ip", "", "exit IPv4")
 	endpoint := f.String("endpoint", "", "rule endpoint")
+	profileEndpoint := f.String("profile-endpoint", "", "team-only profile endpoint")
 	engine := f.String("engine", "openclash", "rule engine")
 	lan := f.String("lan", "", "authorized LAN prefixes")
 	router := f.String("ssh-router", "", "trusted local SSH alias")
@@ -91,14 +92,14 @@ func (observations modeObservations) profileCommand(command string, args []strin
 			if *lan != "" {
 				ranges = strings.Split(*lan, ",")
 			}
-			b = contract.BaseNetwork{Schema: contract.Schema, ID: *baseID, Name: *name, ExitID: *exitID, ExitIPv4: *exitIP, RuleEndpoint: *endpoint, Engine: *engine, LAN: ranges, Samples: []contract.NetworkSample{}}
+			b = contract.BaseNetwork{Schema: contract.Schema, ID: *baseID, Name: *name, ExitID: *exitID, ExitIPv4: *exitIP, RuleEndpoint: *endpoint, ProfileEndpoint: *profileEndpoint, Engine: *engine, LAN: ranges, Samples: []contract.NetworkSample{}}
 		}
 
 		pub, e := hex.DecodeString(*publisher)
 		if e != nil || len(pub) != ed25519.PublicKeySize {
 			return errors.New("publisher key not pinned")
 		}
-		result = config.Profile{Schema: config.Schema, Base: b, Binding: contract.LocalBinding{Schema: contract.Schema, BaseID: b.ID, UID: uint32(u.UID), DeviceID: o.DeviceID, TailnetID: o.TailnetID, Role: contract.Administrator, SSHRouter: *router, SSHExit: *exit, PublisherKey: pub}, Preferences: config.Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}}
+		result = config.Profile{Schema: config.Schema, Base: b, Binding: contract.LocalBinding{Schema: contract.Schema, BaseID: b.ID, UID: uint32(u.UID), DeviceID: o.DeviceID, TailnetID: o.BindingID(b.UsesTeamTransport()), Role: contract.Administrator, SSHRouter: *router, SSHExit: *exit, PublisherKey: pub}, Preferences: config.Preferences{Mode: "auto", NetworkPolicy: true, Revision: 1}}
 		if e = result.Validate(uint32(u.UID), o, now); e != nil {
 			return e
 		}

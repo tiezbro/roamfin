@@ -61,3 +61,33 @@ func TestExactApprovalAndIndependentGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleOnlyTransportUpgradePinsExactPredecessor(t *testing.T) {
+	now := time.Now()
+	old, e := NewInstallPlan("procd", "amd64", strings.Repeat("a", 64), strings.Repeat("b", 64), fixture(), now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next := old.Config
+	next.Endpoint = strings.Replace(next.Endpoint, "https://", "http://", 1)
+	p, e := NewTransportUpgrade(old, "procd", "amd64", strings.Repeat("c", 64), strings.Repeat("d", 64), next, now)
+	if e != nil || p.Previous == nil {
+		t.Fatal(p, e)
+	}
+	d, _ := old.Digest()
+	if p.Previous.Digest != d || p.Previous.Artifact != old.Artifact {
+		t.Fatal("predecessor not pinned")
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Base = "11111111111111111111111111111111" },
+		func(c *Config) { c.Endpoint = "http://100.101.102.9:18443/v1/rules" },
+		func(c *Config) { c.ProfileEndpoint = "http://100.101.102.1:18444/v1/profile" },
+		func(c *Config) { c.IntervalSeconds++ },
+	} {
+		c := next
+		change(&c)
+		if _, e = NewTransportUpgrade(old, "procd", "amd64", p.Target, p.Artifact, c, now); e == nil {
+			t.Fatal("migration expanded scope")
+		}
+	}
+}

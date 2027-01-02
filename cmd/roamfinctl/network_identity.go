@@ -9,7 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"github.com/tiezbro/roamfin/internal/contract"
 	"github.com/tiezbro/roamfin/internal/gateway"
 	"github.com/tiezbro/roamfin/internal/identity"
+	"github.com/tiezbro/roamfin/internal/ruleservice"
 	rt "github.com/tiezbro/roamfin/internal/runtime"
 )
 
@@ -206,7 +209,7 @@ func (ops modeObservations) routerEvidence(ctx context.Context, req identityRequ
 		return gateway.LANReport{}, err
 	}
 	digest, err := plan.Digest()
-	if err != nil || digest != req.digest || plan.Host.Fingerprint != pin || plan.Plan.Config.Base != next.Base.ID || plan.Plan.Config.Endpoint != next.Base.RuleEndpoint {
+	if err != nil || digest != req.digest || plan.Host.Fingerprint != pin || plan.Plan.Config.Base != next.Base.ID || plan.Plan.Config.Endpoint != next.Base.RuleEndpoint || plan.Plan.Config.ProfileEndpoint != next.Base.ProfileEndpoint {
 		return gateway.LANReport{}, errors.New("deployment pin, scope or proposal changed")
 	}
 	return ops.directLAN(ctx, plan.Host, req.keyPath, next.Base.LAN)
@@ -617,4 +620,50 @@ func (ops modeObservations) exportBase(args []string, out io.Writer, probe ident
 		return e
 	}
 	return json.NewEncoder(out).Encode(map[string]string{"baseId": p.Base.ID, "digest": fmt.Sprintf("%x", sha256.Sum256(raw))})
+}
+
+// prepareTeamMigration reuses the existing identity transaction and does not
+// change routes, authorize an exit or replace the live profile.
+func (ops modeObservations) prepareTeamMigration(out io.Writer, probe identityProbe, now time.Time) error {
+	u, o, e := probe()
+	if e != nil {
+		return e
+	}
+	uid := uint32(u.UID)
+	st, e := config.UserStore(u.Home, uid, false)
+	if e != nil {
+		return e
+	}
+	prior, e := st.RenewalSource(uid, o, now)
+	if e != nil {
+		return e
+	}
+	endpoint, e := url.Parse(prior.Base.RuleEndpoint)
+	if e != nil {
+		return e
+	}
+	port, e := strconv.Atoi(endpoint.Port())
+	if e != nil || port < 1024 || port > 65535 || endpoint.Hostname() != prior.Base.ExitIPv4 || endpoint.Scheme != "https" {
+		return errors.New("existing gateway transport is not directly migratable")
+	}
+	rule := "http://" + net.JoinHostPort(prior.Base.ExitIPv4, strconv.Itoa(port)) + "/v1/rules"
+	profile := "" // ordinary administrator migration publishes rules only
+	next, e := config.TeamTransportMigration(prior, o, rule, profile, now)
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if e = ruleservice.VerifyTeamRules(ctx, u, o, next.Base, ed25519.PublicKey(prior.Binding.PublisherKey), now); e != nil {
+		return errors.New("new gateway rules not verified; retain existing profile")
+	}
+	epoch, e := ops.priorEpoch(prior, now)
+	if e != nil {
+		return e
+	}
+	status, digest, e := ops.replaceIdentity(st, uid, o, prior, next, epoch, now)
+	if e != nil {
+		return e
+	}
+	return json.NewEncoder(out).Encode(map[string]string{"status": status, "identityDigest": digest})
 }

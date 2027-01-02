@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -15,11 +16,26 @@ import (
 const maxStatus = 8 << 20
 
 type Observation struct {
-	DeviceID  string
-	TailnetID string
-	IPv4      netip.Addr
-	Online    bool
+	DeviceID     string
+	TailnetID    string
+	StableID     string
+	ControlBound bool
+	IPv4         netip.Addr
+	Online       bool
 }
+
+// Legacy profiles retain the historical display-name hash. The team
+// transport uses the authenticated account and immutable node identity.
+func (o Observation) BindingID(team bool) string {
+	if team {
+		if !o.ControlBound {
+			return ""
+		}
+		return o.StableID
+	}
+	return o.TailnetID
+}
+
 type status struct {
 	BackendState string
 	Self         *struct {
@@ -31,6 +47,7 @@ type status struct {
 	CurrentTailnet *struct {
 		Name           string
 		MagicDNSSuffix string
+		StableID       string
 	}
 }
 
@@ -48,8 +65,8 @@ func isNodeID(s string) bool {
 
 // ParseStatus reads only known identity fields. The hashed local account and
 // Tailnet observation is a binding key, not a Tailscale-issued immutable
-// Tailnet identifier. A rename intentionally requires rebinding rather than
-// silently treating a changed network as the old one.
+// Tailnet identifier. For new team profiles, the separate immutable node /
+// account / tailnet identity must also be scoped to the local control server.
 func ParseStatus(raw []byte) (Observation, error) {
 	var out Observation
 	var s status
@@ -83,8 +100,31 @@ func ParseStatus(raw []byte) (Observation, error) {
 	digest := sha256.Sum256(material)
 	out.DeviceID = s.Self.ID
 	out.TailnetID = hex.EncodeToString(digest[:])
+	stableMaterial, _ := json.Marshal([]string{"tailscale-node-account-v2", s.CurrentTailnet.StableID, s.Self.ID, strconv.FormatUint(s.Self.UserID, 10)})
+	stableDigest := sha256.Sum256(stableMaterial)
+	if isNodeID(s.CurrentTailnet.StableID) {
+		out.StableID = hex.EncodeToString(stableDigest[:])
+	}
 	out.Online = true
 	return out, nil
+}
+
+// ScopeControl uses the actual local Tailscale preference, not a hostname
+// supplied by a profile or a peer. Missing stable ID or control URL never
+// grants new team authority; legacy status remains usable for migration.
+func ScopeControl(o Observation, prefs []byte) Observation {
+	var p struct{ ControlURL string }
+	if o.StableID == "" || len(prefs) > maxStatus || json.Unmarshal(prefs, &p) != nil {
+		return o
+	}
+	u, e := url.Parse(p.ControlURL)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return o
+	}
+	material, _ := json.Marshal([]string{"tailscale-control-v1", strings.TrimSuffix(p.ControlURL, "/"), o.StableID})
+	digest := sha256.Sum256(material)
+	o.StableID, o.ControlBound = hex.EncodeToString(digest[:]), true
+	return o
 }
 
 // ExitObservation is independent selected-peer evidence from status JSON.

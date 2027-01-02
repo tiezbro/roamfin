@@ -21,8 +21,6 @@ swiftc -swift-version 5 -D SERVICE_CONTROLLER_TESTS Sources/ServiceController.sw
 "$tmp/service"
 swiftc -swift-version 5 -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink,Topology,TopologyProbe}.swift Tests/ModelTests.swift -o "$tmp/models"
 "$tmp/models" "$dist/agent-v2"
-swiftc -swift-version 5 -warnings-as-errors Sources/BaseOrigin.swift Tests/BaseOriginTests.swift -o "$tmp/origin"
-"$tmp/origin"
 swiftc -swift-version 5 -warnings-as-errors Sources/GatewayDeploymentState.swift Tests/GatewayDeploymentTests.swift -o "$tmp/gateway"
 "$tmp/gateway"
 swiftc -swift-version 5 -warnings-as-errors -D RENDER Sources/{NetworkModel,ModePresentation,Store,ServiceController,Tailnet,LocalLink,Topology,TopologyProbe}.swift Tests/TopologyTests.swift -o "$tmp/topology"

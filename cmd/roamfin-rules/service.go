@@ -64,7 +64,13 @@ func configuredService(ctx context.Context, args []string, out io.Writer) error 
 	case "watch":
 		return watchCommand(ctx, cfg.WatchArgs(), out)
 	case "health":
-		v, e := ruleservice.ProbePublished(ctx, gatewayservice.StateDir, cfg.Base, cfg.Endpoint, time.Now())
+		var v ruleservice.Health
+		var e error
+		if cfg.TeamTransport() {
+			v, e = ruleservice.ProbeTeamPublished(ctx, gatewayservice.StateDir, cfg.Base, cfg.Endpoint, time.Now())
+		} else {
+			v, e = ruleservice.ProbePublished(ctx, gatewayservice.StateDir, cfg.Base, cfg.Endpoint, time.Now())
+		}
 		if e != nil {
 			return e
 		}
@@ -79,6 +85,9 @@ func configuredService(ctx context.Context, args []string, out io.Writer) error 
 			return e
 		}
 		poll := publisherPoll(time.Duration(cfg.TTLSeconds)*time.Second, time.Duration(cfg.IntervalSeconds)*time.Second)
+		if cfg.TeamTransport() {
+			return serveTeam(ctx, gatewayservice.StateDir, cfg.Endpoint, cfg.ProfileEndpoint, cfg.Base, pub, poll)
+		}
 		return serve(ctx, gatewayservice.StateDir, bind, cfg.Base, pub, poll)
 	default:
 		return errors.New("unsupported service component")
