@@ -295,3 +295,40 @@ func TestDisjointLANWithoutEntrance(t *testing.T) {
 		t.Fatal("shared exit without LAN", got)
 	}
 }
+
+// Production v0.2.8 migrated the verified profile to the control-scoped ID.
+// The privileged route gate must use exactly the same identity contract as
+// the profile store and agent; the legacy display hash is never authority
+// for the new transport.
+func TestTeamTransportRouteGateUsesControlScopedBinding(t *testing.T) {
+	f := setup(t)
+	f.base.RuleEndpoint = "http://100.101.102.1:18443/v1/rules"
+	f.o.StableID = "stable-scope"
+	f.o.ControlBound = true
+	f.a.TailnetID = f.o.BindingID(true)
+	f.b.TailnetID = f.a.TailnetID
+	d, e := BaseDigest(f.base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.a.BaseDigest = d
+	if c, e := f.authorize(&Gate{Epoch: 2}); e != nil || len(c.Prefixes) == 0 {
+		t.Fatal("new transport worker rejected valid signed rules", e)
+	}
+	renamed := f
+	renamed.o.TailnetID = "different-display"
+	if _, e = renamed.authorize(&Gate{Epoch: 2}); e != nil {
+		t.Fatal("display rename changed actual authority", e)
+	}
+	for _, mutate := range []func(*fixture){
+		func(x *fixture) { x.o.StableID = "different-control" },
+		func(x *fixture) { x.o.ControlBound = false },
+		func(x *fixture) { x.a.TailnetID = x.o.TailnetID; x.b.TailnetID = x.o.TailnetID },
+	} {
+		v := f
+		mutate(&v)
+		if _, e = v.authorize(&Gate{Epoch: 2}); e == nil {
+			t.Fatal("unscoped or unrelated identity authorized")
+		}
+	}
+}

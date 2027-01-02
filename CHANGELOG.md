@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.9 — Consistent rule authorization (controlled preview)
+
+- Correct a migration identity mismatch so valid signed rules can be applied after upgrading. Invalid or unrelated identities remain rejected.
+- Existing v0.2.8 gateway remains compatible; no additional network configuration or certificate is required.
+
 ## v0.2.8 — Simpler rule access and reliable migration (controlled preview)
 
 - Remove duplicate device-certificate enrollment from ordinary rule access; use the existing authenticated Tailnet connection and preserve signed artifacts.

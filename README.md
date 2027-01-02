@@ -20,11 +20,15 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.9 preview for controlled testing
+
+Corrects the identity mismatch discovered in v0.2.8 field verification. The existing gateway stays compatible. See [v0.2.9](https://github.com/tiezbro/roamfin/releases/tag/v0.2.9), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.9-acceptance.md). Actual field acceptance remains separate.
+
 ## v0.2.8 preview for controlled testing
 
 Existing Base Network rules can be synchronized through the authenticated Tailscale connection without a separate device certificate. The overview reflects actual path health and preserves the last valid timing. The reviewed migration retains existing authority and mode preferences.
 
-See the [v0.2.8 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.8), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.8-acceptance.md). This is still a controlled preview, not complete field acceptance.
+See the [v0.2.8 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.8), [release notes](docs/release-v0.2.8.md) and [offline acceptance matrix](docs/v0.2.8-acceptance.md). This is still a controlled preview, not complete field acceptance.
 
 ## v0.2.7 preview for controlled testing
 

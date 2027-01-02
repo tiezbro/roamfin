@@ -275,7 +275,7 @@ func (g *Gate) Authorize(a Attestation, base contract.BaseNetwork, b contract.Lo
 		len(a.PublisherKey) != ed25519.PublicKeySize || !ed25519.PublicKey(a.PublisherKey).Equal(ed25519.PublicKey(b.PublisherKey)) {
 		return out, errors.New("unattested binding")
 	}
-	if !observed.Online || b.Validate(a.UID, observed.DeviceID, observed.TailnetID) != nil || !observed.IPv4.IsValid() || observed.DeviceID == base.ExitID || observed.IPv4.String() == base.ExitIPv4 {
+	if !observed.Online || b.Validate(a.UID, observed.DeviceID, observed.BindingID(base.UsesTeamTransport())) != nil || !observed.IPv4.IsValid() || observed.DeviceID == base.ExitID || observed.IPv4.String() == base.ExitIPv4 {
 		return out, errors.New("local identity changed")
 	}
 	d, e := BaseDigest(base)

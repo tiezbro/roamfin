@@ -246,3 +246,37 @@ func TestPendingLeaseRenewalRequiresBothSnapshotsAndIndependentEvidence(t *testi
 		})
 	}
 }
+
+func TestTeamTransportControllerAppliesAndFailsClosed(t *testing.T) {
+	f := setup(t)
+	f.base.RuleEndpoint = "http://100.101.102.1:18443/v1/rules"
+	f.o.StableID = "control-scoped-identity"
+	f.o.ControlBound = true
+	f.b.TailnetID = f.o.BindingID(true)
+	f.a.TailnetID = f.b.TailnetID
+	var e error
+	f.a.BaseDigest, e = BaseDigest(f.base)
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := f.lease.Encode()
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := &fakeSink{}
+	c := Controller{Floor: Gate{Epoch: f.a.PolicyEpoch}, Sink: s, Persist: func(Gate) error { return nil }}
+	tick := func() error { return c.Tick(f.a, f.base, f.b, f.o, f.l, raw, f.wire, f.now) }
+	if e = tick(); e != nil || s.applies != 1 || len(s.last.Prefixes) == 0 {
+		t.Fatal("new authorization failed to reach route sink", e)
+	}
+	f.now = f.now.Add(time.Second)
+	f.l.ObservedAt = f.now
+	f.lease.Sequence++
+	f.lease.IssuedAt = f.now
+	f.lease.ExpiresAt = f.now.Add(30 * time.Second)
+	raw, _ = f.lease.Encode()
+	f.o.StableID = "different-control"
+	if e = tick(); e == nil || s.clears == 0 {
+		t.Fatal("wrong authority retained route", e)
+	}
+}
