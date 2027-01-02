@@ -11,7 +11,6 @@ struct ProbePlan:Hashable,Sendable {
         }
         var isRouter:Bool {if case .router=self {return true};return false}
     }
-    static let interval:TimeInterval=17
     let epoch:Int
     let pending:Set<Reading.RouteConflict>
     let generation,revision:UInt64
@@ -32,14 +31,21 @@ struct ProbePlan:Hashable,Sendable {
         static func ==(a:Self,b:Self)->Bool {
             let x=a.plan,y=b.plan
             return x.epoch==y.epoch && x.generation==y.generation && x.revision==y.revision &&
-                x.localID==y.localID && x.peerID==y.peerID && x.peerIP==y.peerIP && x.mode==y.mode &&
-                x.device==y.device && x.source==y.source && x.gateway==y.gateway && x.mac==y.mac &&
-                x.prefix==y.prefix && x.tunnel==y.tunnel && x.selected==y.selected &&
-                x.defaultInterface==y.defaultInterface && x.defaultGateway==y.defaultGateway &&
-                x.router==y.router && x.routerInterface==y.routerInterface && x.lan==y.lan &&
-                x.routerTCPPort==y.routerTCPPort &&
-                x.directPrefixes==y.directPrefixes
+                x.sameMeasurementPath(as:y)
         }
+    }
+    // Last measurements are historical, not fresh authority. Keep the value
+    // across heartbeats or wake on the same verified path, but never attribute
+    // one network's measurement to a different path or target.
+    func sameMeasurementPath(as y:ProbePlan)->Bool {
+        let x=self
+        return x.localID==y.localID && x.peerID==y.peerID && x.peerIP==y.peerIP && x.mode==y.mode &&
+            x.device==y.device && x.source==y.source && x.gateway==y.gateway && x.mac==y.mac &&
+            x.prefix==y.prefix && x.tunnel==y.tunnel && x.selected==y.selected &&
+            x.defaultInterface==y.defaultInterface && x.defaultGateway==y.defaultGateway &&
+            x.router==y.router && x.routerInterface==y.routerInterface && x.lan==y.lan &&
+            x.routerTCPPort==y.routerTCPPort &&
+            x.directPrefixes==y.directPrefixes
     }
     var scope:Scope {Scope(plan:self)}
     let targets:[Target]
@@ -151,6 +157,21 @@ struct ProbePlan:Hashable,Sendable {
     }
 }
 
+// Only three triggers: first verified mode, a different verified mode, or
+// explicit refresh. A missing health observation or a tick cannot rearm it.
+struct LatencyRequest {
+    private var started=false
+    private var mode:NetMode?
+    private var requested=false
+    mutating func request(){requested=true}
+    mutating func claim(_ plan:ProbePlan?)->Bool {
+        guard let plan else{return false}
+        guard !started || mode != plan.mode || requested else{return false}
+        started=true;mode=plan.mode;requested=false
+        return true
+    }
+}
+
 struct PathSample:Sendable {
     let plan:ProbePlan
     let target:ProbePlan.Target
@@ -173,8 +194,8 @@ struct PathSample:Sendable {
         route=plan.route(for:target,ip:ip)
     }
     var failed:Bool {skippedReason==nil && milliseconds==nil}
-    func fresh(_ current:ProbePlan?,at now:Date)->Bool {
-        guard let current,plan.scope==current.scope,(0..<20).contains(now.timeIntervalSince(at)) else{return false}
+    func matchesDisplay(_ current:ProbePlan?,at now:Date)->Bool {
+        guard let current,plan.sameMeasurementPath(as:current),at<=now else{return false}
         return current.expires.map{Double($0)>now.timeIntervalSince1970} ?? true
     }
     var label:String {
@@ -186,7 +207,7 @@ struct PathSample:Sendable {
 extension RouteMap {
     func sample(for point:Point,from samples:[PathSample],plan:ProbePlan,now:Date)->PathSample? {
         guard let target=plan.target(point),
-              let value=samples.filter({$0.target==target && $0.fresh(plan,at:now)}).max(by:{$0.at<$1.at}) else{return nil}
+              let value=samples.filter({$0.target==target && $0.matchesDisplay(plan,at:now)}).max(by:{$0.at<$1.at}) else{return nil}
         if value.target.isRouter {
             if point == .lan && (subnet == .unknown || (subnet == .tunnel && !receivedCIDRs.contains(plan.lan))) {return nil}
             return value

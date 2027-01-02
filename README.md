@@ -20,11 +20,17 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
+## v0.2.7 preview for controlled testing
+
+Latency is measured once at the first verified mode, on an actual mode change, or with the toolbar refresh button. There is no periodic latency polling. The overview retains the last measurement for the same verified path, while independent health observations continue to expose actual faults.
+
+See the [v0.2.7 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.7), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.7-acceptance.md). This is a controlled preview, not complete field acceptance.
+
 ## v0.2.6 preview for controlled testing
 
 The overview keeps verified paths stable while latency numbers refresh. Base and authorized LAN access use the unique verified gateway by default; if ICMP is unavailable, a verified TCP timing is labeled separately. The view distinguishes valid idle macOS route observations from a conflicting path. Explicit targets remain supported and multiple gateways require review.
 
-See the [v0.2.6 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.6), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.6-acceptance.md). This is a controlled preview, not complete field acceptance.
+See the [v0.2.6 release](https://github.com/tiezbro/roamfin/releases/tag/v0.2.6), [release notes](docs/release-v0.2.6.md) and [offline acceptance matrix](docs/v0.2.6-acceptance.md). This is a controlled preview, not complete field acceptance.
 
 ## v0.2.5 preview for controlled testing
 

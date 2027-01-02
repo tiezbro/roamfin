@@ -126,11 +126,11 @@ import SwiftUI
         let window=NSWindow(contentRect:bounds,styleMask:[.titled],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
         defer {window.close()}
-        func render(swapped:Bool,ms:Double) throws -> Data {
+        func render(swapped:Bool,ms:Double,age:TimeInterval=0) throws -> Data {
             let values=try [ProbePlan.Target.baidu,.google].map{target in
                 let ip=(target == .baidu) != swapped ? "1.1.1.8":"8.8.8.8"
                 guard let device=plan.publicInterface(ip) else{throw Notice("Missing public path")}
-                return PathSample(plan:plan,target:target,ip:ip,interface:device,at:Reading.evidenceTime,milliseconds:ms)
+                return PathSample(plan:plan,target:target,ip:ip,interface:device,at:Reading.evidenceTime.addingTimeInterval(-age),milliseconds:ms)
             }
             let view=NSHostingView(rootView:TopologyView().environmentObject(store)
                 .environment(\.topologyFixture,values).frame(width:bounds.width,height:bounds.height))
@@ -143,7 +143,11 @@ import SwiftUI
               try render(swapped:false,ms:22) != render(swapped:false,ms:333) else{
             throw Notice(newerEvidence ? "Newer evidence was incorrectly hidden by the animation tick":"Topology timing did not follow the verified split path")
         }
+        guard try render(swapped:false,ms:22,age:300)==render(swapped:false,ms:22) else{
+            throw Notice("Last measured timing disappeared after time elapsed")
+        }
         print(newerEvidence ? "PASS native topology uses current evidence rather than an older animation tick":"PASS  native topology suppresses crossed DNS timings and displays matched paths")
+        print("PASS native last latency remains visible after five minutes")
     }
 
     // A hidden tab stop lets AppKit enter the real card group without activating the app.

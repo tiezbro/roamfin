@@ -83,8 +83,8 @@ struct Dashboard:View{
                     ToolbarItemGroup(placement:.primaryAction){
                         if s.preview && s.page != .overview {Text("示例数据").font(.callout).foregroundStyle(.secondary)}
                         if s.loading || s.busy{ProgressView().controlSize(.small)}
-                        Button{ s.refresh() }label:{Image(systemName:"arrow.clockwise")}
-                            .help("刷新状态 (⌘R)").keyboardShortcut("r").disabled(s.loading || s.busy)
+                        Button{ s.refreshWithLatency() }label:{Image(systemName:"arrow.clockwise")}
+                            .help("刷新状态与延迟 (⌘R)").keyboardShortcut("r").disabled(s.loading || s.busy)
                         if s.page != .tests {
                             Button{s.page = .tests}label:{Label("网络诊断",systemImage:"waveform.path.ecg").labelStyle(.titleAndIcon)}.help("查看网络诊断")
                         }

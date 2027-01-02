@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.7 — On-demand latency measurements (controlled preview)
+
+- Measure once on the first verified mode, an actual mode change and explicit toolbar refresh, instead of periodic probing.
+- Keep the most recent timing on the same verified path across navigation and elapsed time. The previous measurement remains visible during collection, and its timestamp is available in the tooltip.
+- Separate link animation and routine health checks from timing updates. Real route faults remain visible, and historical measurements do not establish current path authority.
+
 ## v0.2.6 — Stable topology and trusted gateway measurements (controlled preview)
 
 - Measure the single verified Base gateway by default. Preserve explicit overrides; when multiple entrances exist, require an explicit measurement target.

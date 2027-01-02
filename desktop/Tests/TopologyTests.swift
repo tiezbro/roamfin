@@ -52,6 +52,14 @@ import Foundation
         precondition(missingHop.runtime == .waiting && ProbePlan(missingHop,epoch:2)==nil)
         let plan=ProbePlan(r,epoch:2)!
         precondition(plan.targets.count==3 && plan.target(.base)==plan.target(.lan) && plan.router==profile.officeGateway)
+        var requests=LatencyRequest()
+        precondition(!requests.claim(nil),"unverified health started a measurement")
+        precondition(requests.claim(plan),"first verified mode did not measure")
+        for _ in 0..<30 {
+            precondition(!requests.claim(plan) && !requests.claim(nil),"routine health rearmed measurement")
+        }
+        requests.request()
+        precondition(!requests.claim(nil) && requests.claim(plan) && !requests.claim(plan),"manual refresh must measure exactly once")
         precondition(plan.router != profile.exitIP && plan.routerInterface=="utun7")
         precondition(map().path(to:.lan)==[.mac,.link,.base,.lan])
         let fake=FakeProbe()
@@ -63,8 +71,9 @@ import Foundation
         precondition(values.count==3 && fake.peak==2 && fake.pings==1)
         for point in [RouteMap.Point.base,.lan,.china,.internet] {
             let sample=values.first{$0.target==plan.target(point)}!
-            precondition(sample.fresh(plan,at:sample.at) && !sample.fresh(plan,at:sample.at.addingTimeInterval(20)))
-            precondition(!sample.fresh(ProbePlan(r,epoch:3),at:sample.at))
+            precondition(sample.matchesDisplay(plan,at:sample.at) && sample.matchesDisplay(plan,at:sample.at.addingTimeInterval(120)),"last measurement expired on the same path")
+            precondition(sample.matchesDisplay(ProbePlan(r,epoch:3),at:sample.at),"same path wake lost historic measurement")
+            precondition(!sample.matchesDisplay(nil,at:sample.at) && !sample.matchesDisplay(plan,at:sample.at.addingTimeInterval(-1)))
             precondition(sample.label == (sample.target.isRouter ? "3 ms":"43 ms"),"latency label")
         }
         let original=evidence
@@ -73,11 +82,11 @@ import Foundation
             evidence["ruleRevision"]=7+i
             evidence["ruleExpires"]=now+3600+Int64(i)
             r.genericProfile=try generic()
-            precondition(measured.fresh(ProbePlan(r,epoch:2),at:measured.at.addingTimeInterval(17)),"renewal erased latency")
+            precondition(measured.matchesDisplay(ProbePlan(r,epoch:2),at:measured.at.addingTimeInterval(17)),"renewal erased latency")
         }
         evidence["directPrefixes"]=["1.1.1.0/24"]
         r.genericProfile=try generic()
-        precondition(!measured.fresh(ProbePlan(r,epoch:2),at:measured.at))
+        precondition(!measured.matchesDisplay(ProbePlan(r,epoch:2),at:measured.at))
         evidence=original;r.genericProfile=try generic()
         let skippedPath=PathSample(plan:plan,target:.google,ip:"",interface:"",at:Date(),milliseconds:nil,skippedReason:"未测量")
         let unmeasured=map()
@@ -111,6 +120,7 @@ import Foundation
         wrong.recordRoutes([crossProbe.sample(plan,.baidu,includeSkipped:true)!])
         wrong.recordRoutes([directGoogle])
         precondition(wrong.routeFaults==[.foreign] && RouteMap(wrong,profile:profile).domestic == .local)
+        await checkManualLatency(r)
         try await checkHealthRecovery(r,signed:evidence)
         let synthetic=FakeProbe()
         synthetic.address="198.19.0.8"
@@ -268,6 +278,8 @@ import Foundation
         direct.genericProfile=try generic()
         direct.tailnet=Tailnet.parse(Data(fake.json.utf8),routes:fake.table,acceptRoutes:true,via:"utun7")
         let directPlan=ProbePlan(direct,epoch:2)!
+        precondition(requests.claim(directPlan) && !requests.claim(directPlan) && requests.claim(plan) && !requests.claim(plan),
+                     "automatic sampling is once per confirmed mode transition")
         precondition(direct.hasRemoteLAN && probe.sample(directPlan,router)?.interface=="utun7")
         precondition(probe.sample(directPlan,.google)?.interface=="en0")
         synthetic.address="198.18.0.3";synthetic.direct=true;synthetic.viaTunnel=false
@@ -525,7 +537,7 @@ import Foundation
         precondition(RouteMap(manual,profile:profile).links==topologyBefore,
                      "latency sample changed verified topology geometry")
 
-        precondition(!tcpSample.fresh(withRouter,at:tcpSample.at),"changed port reused stale timing")
+        precondition(!tcpSample.matchesDisplay(withRouter,at:tcpSample.at),"changed port reused stale timing")
         precondition(tcpProbe.sample(withRouter,router)?.milliseconds==nil && fake.tcpRequests==1,"guessed an unauthorized TCP port")
         var badRouter=manual;badRouter.subnet="en0"
         precondition(ProbePlan(badRouter,epoch:2)?.target(.lan)==nil,"wrong route admitted TCP fallback")
@@ -558,6 +570,35 @@ import Foundation
         r.tailnet=Tailnet(state:.stopped); r.exit="";r.internet="en0";r.managed=0
         precondition(map().base == .unknown && map().egress == .local)
         print("PASS  offline topology, mode-specific HTTP paths, LAN longest-prefix conflicts, refresh and independent direct LAN")
+    }
+
+    @MainActor private static func checkManualLatency(_ reading:Reading) async {
+        let screen=Store()
+        screen.preview=false
+        let fake=FakeProbe()
+        screen.latencyProbe=PathProbe(run:{fake.run($0,$1,$2)})
+        screen.observe(reading)
+        await screen.waitForLatency()
+        precondition(fake.requests==2 && fake.pings==1 && screen.latencySamples.count==3,
+                     "startup must issue exactly one round")
+        let original=screen.latencySamples.map(\.at)
+        // Navigation, ordinary health observations, and time passing do not
+        // trigger another measurement or clear the last values.
+        for page in [Page.mode,.office,.overview,.overview] {
+            screen.page=page
+            screen.observe(reading)
+            await screen.waitForLatency()
+        }
+        precondition(fake.requests==2 && fake.pings==1 && screen.latencySamples.map(\.at)==original)
+        screen.refreshWithLatency()
+        await screen.waitForLatency()
+        precondition(fake.requests==4 && fake.pings==2 && screen.latencySamples.count==3)
+        precondition(screen.latencySamples.map(\.at) != original)
+        let last=screen.latencySamples
+        let plan=ProbePlan(screen.last,epoch:screen.measurementEpoch)!
+        precondition(last.allSatisfy{$0.matchesDisplay(plan,at:$0.at.addingTimeInterval(120))},
+                     "last timing must remain available without periodic sampling")
+        print("PASS startup/explicit refresh exactly once; health and navigation retain timing")
     }
 
     @MainActor private static func checkHealthRecovery(_ r:Reading,signed:[String:Any]) async throws {
@@ -626,12 +667,13 @@ import Foundation
         precondition(screen.last.publicPathConflict,"unknown evidence cleared confirmed mismatch")
         let beforeWake=ProbePlan(screen.last,epoch:screen.measurementEpoch)!
         let oldTiming=PathSample(plan:beforeWake,target:.baidu,ip:"1.1.1.8",interface:"en0",at:Date(),milliseconds:12)
-        precondition(ProbePlan.interval==17 && oldTiming.fresh(beforeWake,at:oldTiming.at.addingTimeInterval(17)))
+        precondition(oldTiming.matchesDisplay(beforeWake,at:oldTiming.at.addingTimeInterval(120)))
         screen.scheduleNetworkRefresh(wake:true)
         await screen.waitForRefresh()
         precondition(screen.last.publicPathConflict && screen.networkEpoch==0)
         let afterWake=ProbePlan(screen.last,epoch:screen.measurementEpoch)
-        precondition(afterWake != nil && !oldTiming.fresh(afterWake,at:Date()))
+        precondition(afterWake != nil && oldTiming.matchesDisplay(afterWake,at:Date()))
+        precondition(afterWake?.scope != beforeWake.scope,"wake must still invalidate in-flight route evidence")
         crossed.extraARP=""
         screen.refresh(healthOnly:true)
         await screen.waitForRefresh()

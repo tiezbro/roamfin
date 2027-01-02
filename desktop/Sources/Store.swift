@@ -125,6 +125,10 @@ enum Sheet:Identifiable {
     @Published var page:Page? = .overview
     @Published var incomingProfileURL: URL?
     @Published var last=Reading()
+    @Published private(set) var latencySamples=[PathSample]()
+    @Published private(set) var latencySampling=false
+    private var latencyRequest=LatencyRequest()
+    private var latencyTask:Task<Void,Never>?
     var genericProfile:GenericProfileStatus? {last.genericProfile}
     @Published var settings=Profile()
     @Published var loading=false
@@ -152,6 +156,10 @@ enum Sheet:Identifiable {
     var healthReport:(@Sendable ([String])->GenericProfileStatus?)?
     var healthOutput:(@Sendable (String,[String])->String)?
     var routeProbe:PathProbe?
+    var latencyProbe:PathProbe?
+    func waitForLatency() async {
+        while let latencyTask {await latencyTask.value}
+    }
     func waitForRefresh() async {
         await pathUpdate?.value
         while let inspection {await inspection.value}
@@ -243,6 +251,54 @@ enum Sheet:Identifiable {
         }
         live.conflicts=retained
         last=live
+        sampleLatencyIfRequested()
+    }
+    // Only the explicit toolbar action requests another measurement; full
+    // refreshes from timers, diagnostics and navigation are health-only here.
+    func refreshWithLatency() {
+        guard !preview else{return}
+        latencyRequest.request()
+        sampleLatencyIfRequested()
+        refresh()
+    }
+    private func sampleLatencyIfRequested() {
+        guard !preview,latencyTask==nil else{return}
+        #if RENDER
+        guard let probe=latencyProbe else{return}
+        #else
+        guard ProcessInfo.processInfo.environment["CI"]==nil else{return}
+        let commands=ProbeCommands()
+        let probe=PathProbe(run:{commands.run($0,$1,$2)},connectTCP:{GatewayTCPProbe.connect($0,$1,$2)})
+        #endif
+        guard let plan=ProbePlan(last,epoch:measurementEpoch),latencyRequest.claim(plan) else{return}
+        latencySampling=true
+        latencyTask=Task {
+            #if RENDER
+            let values=await ProbeScheduler.shared.collect(plan,using:probe,includeSkipped:true)
+            #else
+            let values=await withTaskCancellationHandler {
+                await ProbeScheduler.shared.collect(plan,using:probe,includeSkipped:true)
+            } onCancel:{commands.cancel()}
+            #endif
+            if !Task.isCancelled,let current=ProbePlan(last,epoch:measurementEpoch),current.scope==plan.scope {
+                recordRoutes(values)
+                // A skipped read is not a new timing. Keep the last real
+                // measurement of the same path; an actual failure replaces it.
+                let accepted=values.filter{value in
+                    value.skippedReason==nil || !latencySamples.contains{
+                        $0.target==value.target && $0.milliseconds != nil && $0.matchesDisplay(current,at:Date())
+                    }
+                }
+                if !accepted.isEmpty {
+                    latencySamples=accepted+latencySamples.filter{old in current.targets.contains(old.target) && !accepted.contains{$0.target==old.target}}
+                }
+            }
+            latencySampling=false
+            latencyTask=nil
+            // This only claims an explicit request or a genuinely changed
+            // verified mode during the last round, not a failed collection.
+            sampleLatencyIfRequested()
+        }
     }
     func recordRoutes(_ values:[PathSample]) {
         guard let plan=ProbePlan(last,epoch:measurementEpoch) else{return}

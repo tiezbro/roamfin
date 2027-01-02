@@ -132,17 +132,13 @@ struct TopologyView:View {
     #if RENDER
     @Environment(\.topologyFixture) private var samples
     #else
-    @State private var samples=[PathSample]()
+    private var samples:[PathSample]{s.latencySamples}
     #endif
     @State private var visible=false
     private var r:Reading{s.last}
     private var active:Bool {visible && phase == .active && s.page == .overview && !s.preview}
     private var plan:ProbePlan? {
-        #if RENDER
-        return ProbePlan(r,epoch:s.measurementEpoch)
-        #else
-        return active ? ProbePlan(r,epoch:s.measurementEpoch):nil
-        #endif
+        ProbePlan(r,epoch:s.measurementEpoch)
     }
     private func title(_ point:Point)->String {
         switch point {
@@ -160,9 +156,9 @@ struct TopologyView:View {
             (point == .internet && r.routeFaults.contains(.foreign)) {return "正在复核"}
         if let sample {return sample.label}
         if let plan,let target=plan.target(point) {
-            if !target.isRouter,let sample=samples.first(where:{$0.target==target && $0.fresh(plan,at:now)}),
+            if !target.isRouter,let sample=samples.first(where:{$0.target==target && $0.matchesDisplay(plan,at:now)}),
                let branch=sample.branch,branch != (point == .china ? .domestic:.foreign) {return "目标走其他路径"}
-            return "等待采样"
+            return s.latencySampling ? "采样中":"未采样"
         }
         return ProbePlan.reason(for:point,in:r)
     }
@@ -201,7 +197,7 @@ struct TopologyView:View {
                 .shadow(color:.black.opacity(0.04),radius:4,y:2)
                 .overlay(RoundedRectangle(cornerRadius:14).fill(selectedHere ? Color.accentColor.opacity(0.07) : .clear))
                 .overlay(RoundedRectangle(cornerRadius:14).stroke(failed ? Color.red:selectedHere ? .accentColor:.hair,lineWidth:selectedHere ? 1.3:0.7))
-        }.buttonStyle(.plain).help([targetName(item),label,sample.map{$0.transport == .tcp ? "TCP 连接耗时":$0.target.isRouter ? "ICMP RTT":"HTTPS"},latency].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
+        }.buttonStyle(.plain).help([targetName(item),label,sample.map{$0.transport == .tcp ? "TCP 连接耗时":$0.target.isRouter ? "ICMP RTT":"HTTPS"},latency,sample.map{"上次采样 "+$0.at.formatted(date:.omitted,time:.standard)}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:" · "))
             .accessibilityLabel([title(item),label,latency].compactMap{$0}.joined(separator:"，"))
             .accessibilityAddTraits(selectedHere ? .isSelected:[])
     }
@@ -265,35 +261,10 @@ struct TopologyView:View {
         }
     }
     var body:some View {
-        // Animation ticks may predate the last network observation or probe.
-        // Use the current evidence clock for health and path validity; the tick
-        // only requests a redraw. Actual expiry/fault rules remain unchanged.
-        TimelineView(.animation(minimumInterval:1,paused:!active)){_ in content(Reading.evidenceTime)}
+        // The links keep their own animation clock. The surrounding view
+        // depends on actual evidence and the last requested measurements only.
+        content(Reading.evidenceTime)
             .background(OverviewVisibility(visible:$visible))
-            .onDisappear{
-                visible=false
-                #if !RENDER
-                samples=[]
-                #endif
-            }
-            #if !RENDER
-            .task(id:plan?.scope){
-                guard let key=plan?.scope,ProcessInfo.processInfo.environment["CI"]==nil else{return}
-                let commands=ProbeCommands()
-                let probe=PathProbe(run:{commands.run($0,$1,$2)},connectTCP:{GatewayTCPProbe.connect($0,$1,$2)})
-                await withTaskCancellationHandler {
-                    while !Task.isCancelled,let current=plan,current.scope==key {
-                        let start=Date()
-                        let values=await ProbeScheduler.shared.collect(current,using:probe,includeSkipped:true)
-                        guard !Task.isCancelled,key==plan?.scope else{return}
-                        s.recordRoutes(values)
-                        if !values.isEmpty {
-                            samples=values+samples.filter{old in old.fresh(current,at:Date()) && !values.contains{$0.target==old.target}}
-                        }
-                        do {try await Task.sleep(for:.seconds(values.isEmpty ? 1:max(1,ProbePlan.interval-Date().timeIntervalSince(start))))} catch{return}
-                    }
-                } onCancel: {commands.cancel()}
-            }
-            #endif
+            .onDisappear{visible=false}
     }
 }

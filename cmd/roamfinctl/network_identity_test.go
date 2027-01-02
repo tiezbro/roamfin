@@ -303,8 +303,10 @@ func TestAdditionalLANRequiresScopedEntrance(t *testing.T) {
 	r := f.preview(args...)
 	f.reject(append(args, "--confirm", r.Confirmation)...)
 	manual := []string{"trust-sample", "--lan", f.path.Prefix, "--gateway", f.path.Gateway, "--mac", f.path.MAC}
-	// The physical pair spans a second boundary during confirmation.
-	f.now = f.now.Truncate(time.Second).Add(990 * time.Millisecond)
+	// The physical pair spans the next second boundary during confirmation.
+	// Move strictly forward; rounding the current second to .990 could put
+	// the already attested worker observation in the future.
+	f.now = f.now.Truncate(time.Second).Add(time.Second + 990*time.Millisecond)
 	v := f.confirm(f.preview(manual...), manual...)
 	if v.Status != "identity-staged" || len(v.LAN) != 3 || len(f.current().Base.LAN) != 2 {
 		t.Fatal("new LAN was not staged independently")
