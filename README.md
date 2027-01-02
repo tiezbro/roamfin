@@ -20,9 +20,9 @@ A Mac on hotel Wi-Fi can reach an office server through Tailscale while a domest
 | Check the current network, inspect Tailscale peers and exit state, run diagnostics | [Public dashboard for Apple silicon](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg) · read-only for network management |
 | Switch automatically, synchronize OpenClash direct routes or use the route helper | [Build locally for a single site](docs/site-build.md) · requires your own gateway, approved Tailscale exit and private configuration |
 
-## v0.2.9 preview for controlled testing
+## v0.2.10 preview for controlled testing
 
-Corrects the identity mismatch discovered in v0.2.8 field verification. The existing gateway stays compatible. See [v0.2.9](https://github.com/tiezbro/roamfin/releases/tag/v0.2.9), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.9-acceptance.md). Actual field acceptance remains separate.
+Corrects false full-exit warnings when the Mac’s own addresses terminate locally. Existing gateway and network preferences remain compatible. See [v0.2.10](https://github.com/tiezbro/roamfin/releases/tag/v0.2.10), [release notes](docs/release.md) and [offline acceptance matrix](docs/v0.2.10-acceptance.md). Actual field acceptance remains separate.
 
 ## v0.2.8 preview for controlled testing
 

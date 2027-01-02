@@ -207,9 +207,21 @@ func DualStackTunnel(ip string) bool {
 			if f[1] != device {
 				return false
 			}
+			addrs, err := net.InterfaceAddrs()
+			if err != nil {
+				return false
+			}
+			local := make(map[netip.Addr]struct{}, len(addrs))
+			for _, addr := range addrs {
+				if n, ok := addr.(*net.IPNet); ok {
+					if ip, ok := netip.AddrFromSlice(n.IP); ok {
+						local[ip.Unmap()] = struct{}{}
+					}
+				}
+			}
 			for _, family := range []string{"inet", "inet6"} {
 				table, err := localRun(3, "/usr/sbin/netstat", "-rn", "-f", family)
-				if err != nil || !publicRoutesTunneled(table, device, family == "inet6") {
+				if err != nil || !publicRoutesTunneled(table, device, family == "inet6", local) {
 					return false
 				}
 			}
@@ -222,7 +234,7 @@ func DualStackTunnel(ip string) bool {
 // Default routes alone cannot rule out a more-specific public exception.
 // Ignore interface-scoped entries (including the physical default) that do
 // not participate in unbound lookups. Do not remove any foreign routes.
-func publicRoutesTunneled(table, device string, v6 bool) bool {
+func publicRoutesTunneled(table, device string, v6 bool, local map[netip.Addr]struct{}) bool {
 	found := false
 	for _, line := range strings.Split(table, "\n") {
 		f := strings.Fields(line)
@@ -262,6 +274,15 @@ func publicRoutesTunneled(table, device string, v6 bool) bool {
 				return false
 			}
 			if nonPublic(ip, bits) {
+				continue
+			}
+			// Darwin installs host routes to the Mac's own global addresses
+			// on lo0. Receipt at a local address is not external egress.
+			// Require exact assigned address, host/LLINFO flags and no
+			// forwarding, reject or blackhole flag; never exempt a subnet.
+			if _, own := local[ip]; own && bits == ip.BitLen() && f[3] == "lo0" &&
+				strings.Contains(f[2], "H") && strings.Contains(f[2], "L") &&
+				!strings.ContainsAny(f[2], "GRB") {
 				continue
 			}
 		}

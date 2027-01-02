@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.10 — Accurate full-exit status (controlled preview)
+
+- Correct false full-exit warnings caused by addresses belonging to the Mac itself, while retaining verification of every external path.
+- Keep the previous gateway, network preferences and on-demand measurements unchanged.
+
 ## v0.2.9 — Consistent rule authorization (controlled preview)
 
 - Correct a migration identity mismatch so valid signed rules can be applied after upgrading. Invalid or unrelated identities remain rejected.

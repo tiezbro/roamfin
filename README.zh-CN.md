@@ -20,9 +20,9 @@
 | 查看网络、Tailscale 设备与出口，执行连通性诊断 | [下载公开版 DMG](https://github.com/tiezbro/roamfin/releases/download/v0.1.1/Roamfin-0.1.1-arm64.dmg)。网络管理默认只读 |
 | 自动切换出口、同步 OpenClash 规则、启用国内直连 | [本地构建专用版](docs/site-build.md)。需自行准备网关、获批的 Tailscale 出口和直连地址库 |
 
-## v0.2.9 受控试用预览
+## v0.2.10 受控试用预览
 
-修复 v0.2.8 现场复验发现的身份校验不一致，使有效签名规则正确生效；原网关兼容。详见 [v0.2.9 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.9)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.9-acceptance.md)，生产验收仍须独立验证。
+修复全量出口将 Mac 自身地址误判为外部绕行的问题，保持原网关和网络模式设置兼容。详见 [v0.2.10 发布](https://github.com/tiezbro/roamfin/releases/tag/v0.2.10)、[英文说明](docs/release.md)及[离线验收矩阵](docs/v0.2.10-acceptance.md)，生产验收仍须独立验证。
 
 ## v0.2.8 受控试用预览
 

@@ -1,6 +1,9 @@
 package identity
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+)
 
 func TestFullPublicRoutes(t *testing.T) {
 	for _, test := range []struct {
@@ -11,11 +14,11 @@ func TestFullPublicRoutes(t *testing.T) {
 		{true, "fe80::%en0/64 link#1 UCI en0\n::1 ::1 UH lo0\nff00::/8 ::1 UmCI lo0\nfd00::/8 link#7 UCS utun7", "2606:4700::/32"},
 	} {
 		base := "default link#7 UCSg utun7\ndefault link#1 UGScIg en0\n" + test.good + "\n"
-		if !publicRoutesTunneled(base, "utun7", test.v6) || publicRoutesTunneled(test.good, "utun7", test.v6) {
+		if !publicRoutesTunneled(base, "utun7", test.v6, nil) || publicRoutesTunneled(test.good, "utun7", test.v6, nil) {
 			t.Fatal("default or private routes", test)
 		}
 		for _, row := range []string{test.bad + " link#1 UGSc en0", test.bad + " link#2 UCS utun8", test.bad + " link#7 UR utun7", "default link#1 UGSc en0", "malformed link#1 UCS en0"} {
-			if publicRoutesTunneled(base+row, "utun7", test.v6) {
+			if publicRoutesTunneled(base+row, "utun7", test.v6, nil) {
 				t.Error("accepted", row)
 			}
 		}
@@ -66,6 +69,31 @@ func TestGatewayRouteRejectsStaleARPAndForwarding(t *testing.T) {
 	for _, bad := range []string{direct + "gateway: 192.168.50.9", direct + "gateway: 2:0:0:0:50:2", direct + "interface: en1", "interface: en0\nflags: <UP,GATEWAY>", "interface: en0", "interface: en1\nflags: <UP>"} {
 		if directGateway(bad, p) {
 			t.Fatal(bad)
+		}
+	}
+}
+
+func TestFullPublicRoutesDoesNotCountOwnIPv6LoopbackAsEgress(t *testing.T) {
+	const base = "default link#7 UCSg utun7\n"
+	const own = "2001:db8:1::8 ab:cd:ef:01:02:03 UHL lo0\n"
+	local := map[netip.Addr]struct{}{netip.MustParseAddr("2001:db8:1::8"): {}}
+	if !publicRoutesTunneled(base+own, "utun7", true, local) {
+		t.Fatal("own IPv6 loopback host route is not public egress")
+	}
+	if publicRoutesTunneled(base+own, "utun7", true, nil) {
+		t.Fatal("unverified local address accepted")
+	}
+	for _, row := range []string{
+		"2001:db8:1::9 ab:cd:ef:01:02:03 UHL lo0",
+		"2001:db8:1::8/64 ab:cd:ef:01:02:03 UHL lo0",
+		"2001:db8:1::8 ab:cd:ef:01:02:03 UHL en0",
+		"2001:db8:1::8 ab:cd:ef:01:02:03 UGHL lo0",
+		"2001:db8:1::8 ab:cd:ef:01:02:03 UHLR lo0",
+		"2001:db8:1::8 ab:cd:ef:01:02:03 UH lo0",
+		"2606:4700::/32 link#1 UGSc en0",
+	} {
+		if publicRoutesTunneled(base+row+"\n", "utun7", true, local) {
+			t.Error("accepted nonlocal or unverified route", row)
 		}
 	}
 }
